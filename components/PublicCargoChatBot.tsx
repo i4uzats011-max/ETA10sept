@@ -17,21 +17,24 @@ import {
 } from 'lucide-react';
 
 export interface IPublicChatReceiptContext {
-  receiptNo?: string;
-  receipt?: string;
-  marka?: string;
-  party?: string;
-  itemName?: string;
-  commodity?: string;
-  english?: string;
-  ctn?: string | number;
-  quantity?: string | number;
-  cartons?: string | number;
-  cbm?: string | number;
-  weight?: string | number;
-  status?: string;
-  containerNo?: string;
-  container?: string;
+  receiptNo?: string | null;
+  receipt?: string | null;
+  marka?: string | null;
+  party?: string | null;
+  itemName?: string | null;
+  commodity?: string | null;
+  english?: string | null;
+  ctn?: string | number | null;
+  quantity?: string | number | null;
+  cartons?: string | number | null;
+  cbm?: string | number | null;
+  weight?: string | number | null;
+  status?: string | null;
+  containerNo?: string | null;
+  container?: string | null;
+  date?: string | null;
+  createdAt?: string | Date | null;
+  markedDate?: string | null;
   eta?: string | null;
   previousEta?: string | null;
   isEtaUpdated?: boolean;
@@ -240,12 +243,11 @@ export default function PublicCargoChatBot({
     } catch (_) {}
   };
 
-  // Quick Action Buttons
+  // Quick Action Buttons (Smart, clean questions only)
   const quickActions = [
-    { label: '📦 Status & ETA', prompt: 'What is the current status and ETA of my cargo?' },
-    { label: '❓ Why is cargo late?', prompt: 'Why is my container or cargo delayed, and when will it arrive?' },
-    { label: '📋 Items & CTN count', prompt: 'Can you show me the description of goods and carton quantity?' },
-    { label: '🔒 Container / BL info', prompt: 'Can you provide the actual container number and BL number?' },
+    { label: '📦 Cargo Status', prompt: 'What is the status of my cargo?' },
+    { label: '📋 Goods Description', prompt: 'Can you show me the description of goods on my receipt?' },
+    { label: '📦 Carton Count (CTN)', prompt: 'How many packages or cartons are on my receipt?' },
   ];
 
   // If user removed the chatbot, render a tiny unobtrusive restore pill or nothing
@@ -254,7 +256,7 @@ export default function PublicCargoChatBot({
       <div className="fixed bottom-4 right-4 z-40 group">
         <button
           onClick={handleRestoreBot}
-          title="Restore AI Cargo Support Chatbot"
+          title="Open Cargo Support Chat"
           className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800/80 hover:bg-slate-900 text-white text-xs font-semibold rounded-full shadow-lg border border-slate-700/60 backdrop-blur-sm transition-all opacity-40 hover:opacity-100 cursor-pointer"
         >
           <Bot className="w-3.5 h-3.5 text-blue-400" />
@@ -272,7 +274,7 @@ export default function PublicCargoChatBot({
           {/* Subtle Attention Bubble */}
           <div className="bg-slate-900 text-white text-xs px-3.5 py-1.5 rounded-2xl shadow-xl border border-slate-700 flex items-center gap-1.5 animate-fade-in hidden sm:flex">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-            <span className="font-medium">Cargo Support AI Online</span>
+            <span className="font-medium">Live Cargo Desk</span>
             <button
               onClick={() => setIsRemoved(true)}
               title="Hide Chatbot"
@@ -322,7 +324,7 @@ export default function PublicCargoChatBot({
                 <div className="flex items-center gap-1.5">
                   <span className="font-bold text-sm tracking-wide">Cargo Assistant</span>
                   <span className="text-[10px] px-1.5 py-0.2 bg-blue-500/20 text-blue-300 border border-blue-400/30 rounded-md font-semibold">
-                    AI Support
+                    Support Desk
                   </span>
                 </div>
                 <span className="text-[11px] text-slate-300 flex items-center gap-1">
@@ -518,7 +520,7 @@ export default function PublicCargoChatBot({
 
               {/* Bottom Footer Info */}
               <div className="bg-slate-50 dark:bg-slate-950 px-3 py-1 text-[10px] text-center text-slate-400 dark:text-slate-500 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                <span>US International Logistics Support</span>
+                <span>Cargo Support Desk</span>
                 <button
                   type="button"
                   onClick={() => setAutoHideOnceLoaded(!autoHideOnceLoaded)}
