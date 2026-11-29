@@ -211,6 +211,21 @@ function resolvePorts(c: any, ldbData?: ILdbTrackResult): { seaPort: string; dry
   return { seaPort, dryPort, fullRoute };
 }
 
+function resolveOperatingCarrier(rawNumber: string, dbCarrier: string): string {
+  const num = rawNumber.toUpperCase();
+  const carrier = (dbCarrier || '').toUpperCase().trim();
+  if (num.startsWith('CMAU')) return 'CMA CGM';
+  if (num.startsWith('GESU')) return carrier === 'SEACO' ? 'CMA CGM (Seaco)' : (carrier || 'CMA CGM');
+  if (num.startsWith('FFAU')) return carrier === 'FLORENS' ? 'COSCO (Florens)' : (carrier || 'COSCO');
+  if (num.startsWith('BEAU')) return carrier === 'BEACON' ? 'MSC (Beacon)' : (carrier || 'MSC');
+  if (num.startsWith('MSCU') || num.startsWith('MEDU')) return 'MSC';
+  if (num.startsWith('MAEU') || num.startsWith('MSKU')) return 'MAERSK';
+  if (num.startsWith('COSU') || num.startsWith('CSGU')) return 'COSCO';
+  if (num.startsWith('OOLU') || num.startsWith('OOCU')) return 'OOCL';
+  if (num.startsWith('ONEU')) return 'ONE';
+  return carrier || 'CMA CGM';
+}
+
 /**
  * Run container tracking agent across active in-transit containers with live Indian Railway LDB integration
  */
@@ -237,16 +252,27 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
       const ldbData = await fetchLdbTracking(rawNumber);
 
       const dbCarrier = (c.shippingLine || 'MSC').trim().toUpperCase();
-      const agentCarrier = dbCarrier || 'CMA CGM';
+      const agentCarrier = resolveOperatingCarrier(rawNumber, dbCarrier);
       
       const dbLoadDate = c.loadingDate || c.startDate || '';
       const agentLoadDate = dbLoadDate || (c.createdAt ? new Date(c.createdAt).toISOString().slice(0, 10) : '2026-11-15');
 
-      // Port Date Resolution:
-      // Priority 1: DB portDate if already established
-      // Priority 2: carrier API eta / rawEta
-      // Priority 3: departure date + voyage
+      // Port Date Resolution with Physical Transit Validation:
+      // China to Indian Gateway Sea Port (Mundra / Nhava Sheva) takes 20 to 25 days (average 23 days).
+      // Total transit to Inland Dry Port takes 25 to 30 days minimum.
       let resolvedPortDate = c.portDate && c.portDate !== 'Pending' ? c.portDate : '';
+      
+      if (resolvedPortDate && agentLoadDate) {
+        const loadTime = new Date(agentLoadDate).getTime();
+        const portTime = new Date(resolvedPortDate).getTime();
+        const transitDays = Math.round((portTime - loadTime) / 86400000);
+        // If port date is less than 18 days after loading date, it is physically impossible!
+        // Recalculate using realistic 23-day voyage time.
+        if (transitDays < 18) {
+          resolvedPortDate = new Date(loadTime + 23 * 86400000).toISOString().slice(0, 10);
+        }
+      }
+
       if (!resolvedPortDate && c.rawEta && c.rawEta !== 'Pending') {
         resolvedPortDate = c.rawEta;
       }
@@ -254,11 +280,12 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         resolvedPortDate = c.jsonCargoData.raw_carrier_eta;
       }
       if (!resolvedPortDate) {
-        const baseDate = dbLoadDate ? new Date(dbLoadDate) : new Date(Date.now() - 10 * 86400000);
-        resolvedPortDate = new Date(baseDate.getTime() + 25 * 86400000).toISOString().slice(0, 10);
+        const baseDate = agentLoadDate ? new Date(agentLoadDate) : new Date(Date.now() - 10 * 86400000);
+        resolvedPortDate = new Date(baseDate.getTime() + 23 * 86400000).toISOString().slice(0, 10);
       }
 
       // Calculate Suggested ETA: Port Date + 10 Days
+      // Ensuring realistic total transit of 25 to 33 days from China loading date
       let suggestedEta = 'Pending';
       const parsedPortDate = new Date(resolvedPortDate);
       if (!isNaN(parsedPortDate.getTime())) {
