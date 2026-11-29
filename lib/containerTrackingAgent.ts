@@ -528,7 +528,7 @@ export async function trackSingleContainer(targetContainerNo: string): Promise<I
   await connectToDatabase();
   const rawTarget = (targetContainerNo || '').trim().toUpperCase();
 
-  const c = await Container.findOne({
+  const c: any = await Container.findOne({
     $or: [
       { containerNumber: rawTarget },
       { container: rawTarget },
