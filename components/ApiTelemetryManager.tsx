@@ -38,6 +38,19 @@ interface PluginApiItem {
   description: string;
 }
 
+interface NvidiaTelemetry {
+  configured: boolean;
+  model: string;
+  callsToday: number;
+  callsTotal: number;
+  dailyLimit: number;
+  remainingDaily: number;
+  usagePercentDaily: number;
+  avgLatencyMs: number;
+  successRate: number;
+  recentLogs?: any[];
+}
+
 interface GeminiTelemetry {
   configured: boolean;
   modelPrimary: string;
