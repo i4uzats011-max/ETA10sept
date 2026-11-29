@@ -7,6 +7,7 @@ import Shipment from '@/models/Shipment';
 import { resolveLiveReceiptsForTrackingDoc } from '@/lib/liveTrackingResolver';
 import { getSmartExcuse, getLatestTradeNewsForContext } from '@/lib/tradeNewsService';
 import { callGeminiForChat } from '@/lib/geminiChatFallback';
+import ApiUsageLog from '@/models/ApiUsageLog';
 
 export const dynamic = 'force-dynamic';
 
@@ -448,6 +449,7 @@ ${cargoContextString}
           },
         };
 
+        const nvidiaStartTime = Date.now();
         const response = await axios.post(NVIDIA_INVOKE_URL, payload, {
           headers: {
             Authorization: `Bearer ${nvidiaApiKey.trim()}`,
@@ -456,6 +458,20 @@ ${cargoContextString}
           },
           timeout: 25000,
         });
+        const nvidiaLatencyMs = Date.now() - nvidiaStartTime;
+
+        ApiUsageLog.create({
+          apiName: 'nvidia',
+          action: 'public_support_chat',
+          endpoint: 'v1/chat/completions',
+          model: nvidiaModel,
+          status: 'success',
+          latencyMs: nvidiaLatencyMs,
+          itemCount: cleanMessages.length,
+          tokensPrompt: response.data?.usage?.prompt_tokens || 0,
+          tokensResponse: response.data?.usage?.completion_tokens || 0,
+          tokensTotal: response.data?.usage?.total_tokens || 0,
+        }).catch(() => {});
 
         const choice = response.data?.choices?.[0];
         let assistantReply = choice?.message?.content || choice?.text || '';
@@ -470,6 +486,15 @@ ${cargoContextString}
         }
       } catch (nvidiaErr: any) {
         console.warn('[NVIDIA API Error - Falling back to Gemini]:', nvidiaErr?.message || nvidiaErr);
+        ApiUsageLog.create({
+          apiName: 'nvidia',
+          action: 'public_support_chat',
+          endpoint: 'v1/chat/completions',
+          model: nvidiaModel,
+          status: 'error',
+          errorMessage: nvidiaErr?.message || 'NVIDIA API request failed',
+          itemCount: cleanMessages.length,
+        }).catch(() => {});
       }
     }
 

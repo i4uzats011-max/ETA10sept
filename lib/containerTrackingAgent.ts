@@ -1,5 +1,6 @@
 import { connectToDatabase } from '@/lib/mongodb';
 import Container, { IContainer } from '@/models/Container';
+import ApiUsageLog from '@/models/ApiUsageLog';
 
 export interface ILdbTrackResult {
   found: boolean;
@@ -100,6 +101,7 @@ export async function fetchLdbTracking(containerNumber: string): Promise<ILdbTra
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 4500);
 
+    const ldbStartTime = Date.now();
     const res = await fetch(`https://ldb.co.in/api/gatishakti/v1.0/search/container?containerNumber=${encodeURIComponent(rawNumber)}`, {
       headers: {
         'Accept': 'application/json, text/plain, */*',
@@ -108,6 +110,17 @@ export async function fetchLdbTracking(containerNumber: string): Promise<ILdbTra
       signal: controller.signal,
     });
     clearTimeout(timeout);
+    const ldbLatency = Date.now() - ldbStartTime;
+
+    ApiUsageLog.create({
+      apiName: 'ldb_gatishakti',
+      action: 'container_rail_track',
+      endpoint: 'api/gatishakti/v1.0/search/container',
+      status: res.ok ? 'success' : 'error',
+      latencyMs: ldbLatency,
+      itemCount: 1,
+      metadata: { containerNumber: rawNumber },
+    }).catch(() => {});
 
     if (res.ok) {
       const json = await res.json();
