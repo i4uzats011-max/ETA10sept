@@ -33,7 +33,7 @@ export async function GET(req: NextRequest) {
     }).lean();
 
     // LATE CONTAINER DETECTION (UNDELIVERED ONLY)
-    // An active container/shipment is "late" if turnaround from receipt date to ETA > 35 days, or elapsed from receipt date > 35 days
+    // An active container/shipment is "late" if turnaround from receipt date to ETA > 45 days, or elapsed from receipt date > 45 days
     const lateContainers: any[] = [];
     allShipments.forEach((s: any) => {
       // Exclude any delivered cargo or cargo belonging to delivered containers
@@ -46,7 +46,7 @@ export async function GET(req: NextRequest) {
 
       const elapsedFromReceipt = Math.ceil((now.getTime() - receiptDate.getTime()) / (1000 * 60 * 60 * 24));
       const daysToDeliver = calculateDaysToDeliver(s.date, s.eta, s.uploadedAt);
-      const isLate = (daysToDeliver !== null && daysToDeliver > 35) || elapsedFromReceipt > 35;
+      const isLate = (daysToDeliver !== null && daysToDeliver > 45) || elapsedFromReceipt > 45;
 
       if (isLate) {
         const effectiveDays = daysToDeliver !== null ? Math.max(daysToDeliver, elapsedFromReceipt) : elapsedFromReceipt;
