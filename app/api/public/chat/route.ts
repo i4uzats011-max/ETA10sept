@@ -13,6 +13,21 @@ export const dynamic = 'force-dynamic';
 const NVIDIA_INVOKE_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
 const DEFAULT_NVIDIA_MODEL = 'nvidia/nemotron-3.5-bolt-e4b';
 
+// Rolling 1-minute rate limiter for NVIDIA (Strictly 4 requests per minute limit)
+const nvidiaMinuteWindow: number[] = [];
+
+function checkNvidiaRateLimit(): boolean {
+  const now = Date.now();
+  while (nvidiaMinuteWindow.length > 0 && now - nvidiaMinuteWindow[0] > 60000) {
+    nvidiaMinuteWindow.shift();
+  }
+  if (nvidiaMinuteWindow.length >= 4) {
+    return false; // Limit reached (4 calls consumed in the last 60s) -> Route to Gemini
+  }
+  nvidiaMinuteWindow.push(now);
+  return true;
+}
+
 /**
  * Rich library of realistic, smart excuses based on:
  * - Current China-to-India Trade Policy (Indian Customs RMS, BIS QCO, X-ray scanning, ICEGATE)
@@ -408,8 +423,15 @@ ${cargoContextString}
     const nvidiaApiKey = process.env.NVIDIA_API_KEY;
     const nvidiaModel = process.env.NVIDIA_MODEL || DEFAULT_NVIDIA_MODEL;
 
-    // 7. Attempt NVIDIA Nemotron API invocation first
-    if (nvidiaApiKey && nvidiaApiKey.trim() !== '' && !nvidiaApiKey.includes('$NVIDIA_API_KEY')) {
+    // 7. Prioritize NVIDIA Nemotron API (4 calls/minute limit)
+    const isNvidiaAllowedByRateLimit = checkNvidiaRateLimit();
+
+    if (
+      isNvidiaAllowedByRateLimit &&
+      nvidiaApiKey &&
+      nvidiaApiKey.trim() !== '' &&
+      !nvidiaApiKey.includes('$NVIDIA_API_KEY')
+    ) {
       try {
         const payload = {
           model: nvidiaModel,

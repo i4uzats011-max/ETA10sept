@@ -1,3 +1,4 @@
+import ContainerTrackingAgentComparison from '@/components/ContainerTrackingAgentComparison';
 'use client';
 
 import { useState, useEffect, useMemo, useRef } from 'react';
@@ -52,6 +53,7 @@ import {
   ArrowRight,
   Globe,
   Anchor,
+  Ship,
   Navigation,
   Activity,
   Zap,
@@ -264,7 +266,7 @@ export default function AdminDashboardPage() {
   };
 
   // Modern Modular Menu Bar Tabs state
-  type AdminTab = 'loader-hub' | 'china-sync' | 'shipping-lines' | 'notifications' | 'customer-queries' | 'shipments' | 'containers' | 'manual-eta' | 'api-sync' | 'alerts' | 'users' | 'edit-logs' | 'api-telemetry';
+  type AdminTab = 'tracking-agent' | 'loader-hub' | 'china-sync' | 'shipping-lines' | 'notifications' | 'customer-queries' | 'shipments' | 'containers' | 'manual-eta' | 'api-sync' | 'alerts' | 'users' | 'edit-logs' | 'api-telemetry';
   const [pendingCustomerQueriesCount, setPendingCustomerQueriesCount] = useState<number>(0);
 
   const fetchAdminQueriesBadge = async () => {
@@ -1608,6 +1610,19 @@ export default function AdminDashboardPage() {
 
             <button
               type="button"
+              onClick={() => setActiveAdminTab('tracking-agent')}
+              className={`px-3 py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1.5 w-full ${
+                activeAdminTab === 'tracking-agent'
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200'
+              }`}
+            >
+              <Ship className="w-4 h-4 shrink-0" />
+              <span className="truncate">Port Date Agent vs ETA</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveAdminTab('manual-eta')}
               className={`px-3 py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1.5 w-full ${
                 activeAdminTab === 'manual-eta'
@@ -1693,7 +1708,7 @@ export default function AdminDashboardPage() {
               >
                 <div className="flex items-center space-x-2">
                   <AlertTriangle className="w-4 h-4 text-red-600" />
-                  <span className="font-black text-sm text-red-800">Late Containers (Undelivered Cargo Overdue &gt; 35 Days)</span>
+                  <span className="font-black text-sm text-red-800">Late Containers (Undelivered Cargo Overdue &gt; 45 Days)</span>
                   {lateContainersLoading ? (
                     <span className="text-[11px] text-red-400">Loading...</span>
                   ) : (
@@ -1703,7 +1718,7 @@ export default function AdminDashboardPage() {
                   )}
                 </div>
                 <div className="flex items-center space-x-2 text-xs text-red-600 font-semibold">
-                  <span>ETA &gt; 35 days from receipt</span>
+                  <span>ETA &gt; 45 days from receipt</span>
                   <span>{showLatePanel ? '▲' : '▼'}</span>
                 </div>
               </div>
@@ -1799,6 +1814,11 @@ export default function AdminDashboardPage() {
               />
             </ReduxProvider>
           </div>
+        )}
+
+        {/* ── TAB: CONTAINER TRACKING AGENT VS PORT DATE COMPARISON ── */}
+        {activeAdminTab === 'tracking-agent' && (
+          <ContainerTrackingAgentComparison />
         )}
 
         {/* ── TAB 3: MANUAL ETA & CONTAINER CONTROL (ZERO API DEPENDENCY) ── */}
@@ -3294,7 +3314,7 @@ export default function AdminDashboardPage() {
                   }`}
                 >
                   <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
-                  <span>Late Only (&gt;35d)</span>
+                  <span>Late Only (&gt;45d)</span>
                 </button>
 
                 <button
