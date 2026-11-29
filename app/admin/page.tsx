@@ -1,5 +1,6 @@
-import ContainerTrackingAgentComparison from '@/components/ContainerTrackingAgentComparison';
 'use client';
+
+import ContainerTrackingAgentComparison from '@/components/ContainerTrackingAgentComparison';
 
 import { useState, useEffect, useMemo, useRef } from 'react';
 import * as XLSX from 'xlsx';
@@ -1536,19 +1537,6 @@ export default function AdminDashboardPage() {
 
             <button
               type="button"
-              onClick={() => setActiveAdminTab('notifications')}
-              className={`px-3 py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1.5 w-full ${
-                activeAdminTab === 'notifications'
-                  ? 'bg-emerald-600 text-white shadow-sm'
-                  : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200'
-              }`}
-            >
-              <MessageSquare className="w-4 h-4 shrink-0" />
-              <span className="truncate">Party Messages</span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => setActiveAdminTab('customer-queries')}
               className={`px-3 py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1.5 w-full ${
                 activeAdminTab === 'customer-queries'
@@ -1606,19 +1594,6 @@ export default function AdminDashboardPage() {
                   {containerFleet.length}
                 </span>
               )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveAdminTab('tracking-agent')}
-              className={`px-3 py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1.5 w-full ${
-                activeAdminTab === 'tracking-agent'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200'
-              }`}
-            >
-              <Ship className="w-4 h-4 shrink-0" />
-              <span className="truncate">Port Date Agent vs ETA</span>
             </button>
 
             <button
@@ -1814,11 +1789,6 @@ export default function AdminDashboardPage() {
               />
             </ReduxProvider>
           </div>
-        )}
-
-        {/* ── TAB: CONTAINER TRACKING AGENT VS PORT DATE COMPARISON ── */}
-        {activeAdminTab === 'tracking-agent' && (
-          <ContainerTrackingAgentComparison />
         )}
 
         {/* ── TAB 3: MANUAL ETA & CONTAINER CONTROL (ZERO API DEPENDENCY) ── */}
@@ -2967,201 +2937,9 @@ export default function AdminDashboardPage() {
         )}
 
 
-        {/* ── TAB 5: CONTAINER MAPPING (INTERNAL ALIAS TO CARRIER NUMBER) ── */}
+        {/* ── TAB 5: CONTAINER MAPPING (AGENT VS ACTUAL PORT DATE & DESTINATION COMPARISON) ── */}
         {activeAdminTab === 'api-sync' && (
-          <div className="max-w-2xl mx-auto space-y-6 animate-fadeIn">
-            {/* 3-Column Mapping Form */}
-            <div className="bg-white rounded-2xl shadow-md border border-slate-200 p-6 space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div className="flex items-center space-x-2">
-                  <Box className="w-5 h-5 text-blue-600" />
-                  <h2 className="font-bold text-slate-900 text-base">Update Actual Container, BL No & Shipping Line</h2>
-                </div>
-                <span className="text-xs text-slate-400">Container Mapping</span>
-              </div>
-
-              {containerUpdateStatus && (
-                <div
-                  className={`p-3.5 rounded-xl text-xs font-medium flex items-start space-x-2 ${
-                    containerUpdateStatus.type === 'success'
-                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                      : containerUpdateStatus.type === 'warning'
-                      ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                      : 'bg-red-50 text-red-800 border border-red-200'
-                  }`}
-                >
-                  {containerUpdateStatus.type === 'success' ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" />
-                  ) : (
-                    <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
-                  )}
-                  <span>{containerUpdateStatus.message}</span>
-                </div>
-              )}
-
-              <form onSubmit={handleUpdateContainer} className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                  {/* Column 1: Public Container Alias Dropdown */}
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-                      1. Select Container
-                    </label>
-                    <select
-                      value={selectedContainer}
-                      onChange={(e) => {
-                        setSelectedContainer(e.target.value);
-                        handleContainerSelectionChange(e.target.value);
-                      }}
-                      className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      required
-                    >
-                      <option value="">-- Select Container --</option>
-                      {distinctContainers.map((alias) => (
-                        <option key={alias} value={alias}>
-                          {alias}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {/* Column 2: Actual Container Number Input */}
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
-                        2. Actual Container No
-                      </label>
-                      {actualContainerNo && (
-                        <a
-                          href={getLdbRailwayTrackingUrl(actualContainerNo)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => {
-                            if (navigator.clipboard) navigator.clipboard.writeText(actualContainerNo);
-                          }}
-                          className="text-[11px] font-bold text-emerald-700 hover:text-emerald-900 hover:underline flex items-center space-x-0.5"
-                          title="Track on Indian Railway LDB (ldb.co.in) - Copies container no to clipboard & opens LDB"
-                        >
-                          <span>Rail (LDB)</span>
-                          <ExternalLink className="w-2.5 h-2.5" />
-                        </a>
-                      )}
-                    </div>
-                    <input
-                      type="text"
-                      value={actualContainerNo}
-                      onChange={(e) => setActualContainerNo(e.target.value)}
-                      placeholder="e.g. MSCU1234567"
-                      className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-mono font-medium text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 uppercase"
-                      required
-                    />
-                  </div>
-
-                  {/* Column 3: BL No. (Bill of Lading) Input */}
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
-                        3. BL No. (Bill of Lading)
-                      </label>
-                      <span className="text-[10px] text-slate-400">Common for 1+ cont.</span>
-                    </div>
-                    <input
-                      type="text"
-                      value={blNumber}
-                      onChange={(e) => setBlNumber(e.target.value.toUpperCase())}
-                      placeholder="e.g. MEDU12345678"
-                      className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-mono font-medium text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 uppercase"
-                    />
-                  </div>
-
-                  {/* Column 4: Shipping Line Dropdown */}
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
-                        4. Shipping Line
-                      </label>
-                      {shippingLine && (
-                        <a
-                          href={getCarrierTrackingUrl(shippingLine, actualContainerNo)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-[11px] font-bold text-blue-600 hover:text-blue-800 hover:underline flex items-center space-x-0.5"
-                          title={`Open ${shippingLine} tracking site`}
-                        >
-                          <span>Track</span>
-                          <ExternalLink className="w-2.5 h-2.5" />
-                        </a>
-                      )}
-                    </div>
-                    <select
-                      value={shippingLine}
-                      onChange={(e) => setShippingLine(e.target.value)}
-                      className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-800 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    >
-                      {dynamicShippingLines.map((line) => (
-                        <option key={line} value={line}>
-                          {line}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                {/* Direct Live Tracking Shortcuts */}
-                {(actualContainerNo || selectedContainer) && (
-                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs animate-fadeIn">
-                    <span className="text-slate-600 font-semibold">Live Tracking Portals:</span>
-                    <div className="flex items-center gap-2">
-                      {shippingLine && (
-                        <a
-                          href={getCarrierTrackingUrl(shippingLine, actualContainerNo)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-300 rounded-lg font-bold flex items-center space-x-1 transition"
-                          title={`Track on official ${shippingLine} carrier website`}
-                        >
-                          <span>Ocean ({shippingLine})</span>
-                          <ExternalLink className="w-3 h-3 text-blue-600" />
-                        </a>
-                      )}
-                      <a
-                        href={getLdbRailwayTrackingUrl(actualContainerNo)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={() => {
-                          if (actualContainerNo && navigator.clipboard) {
-                            navigator.clipboard.writeText(actualContainerNo);
-                          }
-                        }}
-                        className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg font-bold flex items-center space-x-1 transition"
-                        title="Track container on Indian Railway LDB (ldb.co.in) - Copies container no to clipboard & opens LDB"
-                      >
-                        <span>🚆 Indian Railway (LDB)</span>
-                        <ExternalLink className="w-3 h-3 text-emerald-600" />
-                      </a>
-                    </div>
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={isUpdatingContainer}
-                  className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs uppercase tracking-wider rounded-xl transition shadow-md disabled:opacity-50 flex items-center justify-center space-x-2"
-                >
-                  {isUpdatingContainer ? (
-                    <>
-                      <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-                      <span>Saving Container Mapping...</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>Save Container Mapping</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </>
-                  )}
-                </button>
-              </form>
-            </div>
-          </div>
+          <ContainerTrackingAgentComparison />
         )}
 
         {/* ── TAB 0: LOADER HUB (CHINA WAREHOUSE INWARD STOCK & LOADING PLANS) ── */}
@@ -3184,13 +2962,6 @@ export default function AdminDashboardPage() {
         {activeAdminTab === 'shipping-lines' && (
           <div className="animate-fadeIn">
             <ShippingLineManager onLinesUpdated={fetchDynamicShippingLines} />
-          </div>
-        )}
-
-        {/* ── TAB: PARTY ARRIVAL NOTIFICATIONS (WHATSAPP NOTIFICATIONS) ── */}
-        {activeAdminTab === 'notifications' && (
-          <div className="animate-fadeIn">
-            <PartyArrivalNotifications />
           </div>
         )}
 

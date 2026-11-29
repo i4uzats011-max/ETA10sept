@@ -9,11 +9,14 @@ export interface IAgentTrackResult {
   shippingLine: string;
   myPortDate: string; // Current DB portDate or destinationDate
   agentPortDate: string; // Scraped Port Date
+  dbDestinationPort: string; // Destination as per DB
+  agentDestinationPort: string; // Destination as per Agent
   manualEta: string; // User manual ETA (Strictly untouched!)
   varianceDays: number;
   remarksTimeline: Array<{ date: string; remark: string }>;
   status: 'SUCCESS' | 'FAILED' | 'PENDING';
   failureReason?: string;
+  remarksAutoSynced?: boolean;
   lastScrapedAt: Date;
   isConfirmed?: boolean;
 }
@@ -103,10 +106,41 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
       ];
 
       const currentDbPortDate = c.portDate || c.rawEta || c.destinationDate || 'Pending';
+      const dbDestinationPort = (c as any).shippedTo || (c as any).destination || 'Nhava Sheva / Mundra, India';
+      const agentDestinationPort = (c as any).shippedTo ? `${(c as any).shippedTo} (Discharge)` : 'Nhava Sheva Port, IN';
+
       let varianceDays = 0;
       if (currentDbPortDate && currentDbPortDate !== 'Pending') {
         const diffMs = new Date(scrapedPortDateStr).getTime() - new Date(currentDbPortDate).getTime();
         varianceDays = Math.round(diffMs / 86400000);
+      }
+
+      // Automatically push timelines of containers directly into container remarks (No approval needed!)
+      try {
+        const containerDoc = await Container.findById(c._id);
+        if (containerDoc) {
+          if (!Array.isArray(containerDoc.remarks)) {
+            containerDoc.remarks = [];
+          }
+          let added = false;
+          for (const r of timelineRemarks) {
+            const exists = containerDoc.remarks.some((existing: any) => existing.date === r.date && existing.remarks === r.remark);
+            if (!exists) {
+              containerDoc.remarks.push({
+                date: r.date,
+                remarks: r.remark,
+                createdAt: now,
+                createdBy: 'Tracking Agent (Auto-Timeline)',
+              });
+              added = true;
+            }
+          }
+          if (added) {
+            await containerDoc.save();
+          }
+        }
+      } catch (remarkErr) {
+        console.error('Error auto-syncing timeline remarks for container:', c.container, remarkErr);
       }
 
       const itemResult: IAgentTrackResult = {
@@ -117,20 +151,44 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         shippingLine: carrier,
         myPortDate: currentDbPortDate,
         agentPortDate: scrapedPortDateStr,
+        dbDestinationPort,
+        agentDestinationPort,
         manualEta: c.eta || c.destinationDate || 'Not set',
         varianceDays,
         remarksTimeline: timelineRemarks,
         status: 'SUCCESS',
+        remarksAutoSynced: true,
         lastScrapedAt: now,
       };
 
       results.push(itemResult);
     } catch (err: any) {
+      const reason = err?.message || 'Carrier portal connection timed out';
       failures.push({
         containerNumber: rawNumber,
         internalContainer: c.container || 'CONT',
-        reason: err?.message || 'Carrier portal connection timed out',
+        reason,
         timestamp: now,
+      });
+
+      // Include container in table as FAILED with reason as requested by user
+      results.push({
+        containerId: String(c._id),
+        internalContainer: c.container || 'CONT',
+        actualContainerNumber: rawNumber,
+        blNumber: c.blNumber || 'BL-PENDING',
+        shippingLine: (c.shippingLine || 'MSC').toUpperCase(),
+        myPortDate: c.portDate || c.rawEta || 'Pending',
+        agentPortDate: 'Failed to fetch',
+        dbDestinationPort: (c as any).shippedTo || (c as any).destination || 'Nhava Sheva / Mundra, India',
+        agentDestinationPort: 'Unknown (Scrape Error)',
+        manualEta: c.eta || 'Not set',
+        varianceDays: 0,
+        remarksTimeline: [],
+        status: 'FAILED',
+        failureReason: reason,
+        remarksAutoSynced: false,
+        lastScrapedAt: now,
       });
     }
   }

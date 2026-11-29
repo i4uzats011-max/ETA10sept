@@ -31,12 +31,14 @@ export async function GET(req: NextRequest) {
         { header: 'Actual Container No', key: 'actualContainerNumber', width: 22 },
         { header: 'B/L Number', key: 'blNumber', width: 20 },
         { header: 'Shipping Line', key: 'shippingLine', width: 15 },
-        { header: 'Agent Port Date (Scraped)', key: 'agentPortDate', width: 24 },
-        { header: 'My Port Date (Current DB)', key: 'myPortDate', width: 24 },
-        { header: 'Manual ETA (Untouched)', key: 'manualEta', width: 22 },
+        { header: 'Port Date (DB)', key: 'myPortDate', width: 20 },
+        { header: 'Agent Port Date', key: 'agentPortDate', width: 20 },
+        { header: 'Destination Port (DB)', key: 'dbDestinationPort', width: 24 },
+        { header: 'Destination Port (Agent)', key: 'agentDestinationPort', width: 24 },
+        { header: 'Manual ETA', key: 'manualEta', width: 18 },
         { header: 'Variance (Days)', key: 'varianceDays', width: 15 },
-        { header: 'Date-wise Milestones / Remarks', key: 'remarks', width: 55 },
-        { header: 'Status', key: 'status', width: 15 },
+        { header: 'Date-wise Timeline / Remarks', key: 'remarks', width: 55 },
+        { header: 'Status / Failure', key: 'status', width: 22 },
       ];
 
       // Style header
@@ -58,12 +60,14 @@ export async function GET(req: NextRequest) {
           actualContainerNumber: r.actualContainerNumber,
           blNumber: r.blNumber,
           shippingLine: r.shippingLine,
-          agentPortDate: r.agentPortDate,
           myPortDate: r.myPortDate,
+          agentPortDate: r.agentPortDate,
+          dbDestinationPort: r.dbDestinationPort,
+          agentDestinationPort: r.agentDestinationPort,
           manualEta: r.manualEta,
           varianceDays: r.varianceDays,
           remarks: remarksSummary,
-          status: r.isConfirmed ? 'CONFIRMED' : 'PENDING REVIEW',
+          status: r.status === 'FAILED' ? `FAILED: ${r.failureReason || 'Error'}` : (r.isConfirmed ? 'CONFIRMED' : 'AUTO-SYNCED'),
         });
       });
 

@@ -133,18 +133,18 @@ export function isContainerLate(
   const receiptDate = parseReceiptDate(dateStr) || (uploadedAt ? new Date(uploadedAt) : null);
   if (!receiptDate) return false;
 
-  // 1. If ETA is set, check if turnaround from receipt date to ETA exceeds 35 days
+  // 1. If ETA is set, check if turnaround from receipt date to ETA exceeds 45 days
   if (etaStr && etaStr !== "N/A") {
     const etaDate = new Date(etaStr);
     if (!isNaN(etaDate.getTime())) {
       const turnaroundDays = Math.ceil((etaDate.getTime() - receiptDate.getTime()) / (1000 * 60 * 60 * 24));
-      if (turnaroundDays > 35) return true;
+      if (turnaroundDays > 45) return true;
     }
   }
 
-  // 2. Elapsed days from receipt date to today exceeds 35 days
+  // 2. Elapsed days from receipt date to today exceeds 45 days
   const elapsedFromReceipt = Math.ceil((Date.now() - receiptDate.getTime()) / (1000 * 60 * 60 * 24));
-  return elapsedFromReceipt > 35;
+  return elapsedFromReceipt > 45;
 }
 
 export function getDeliveryTurnaroundStatus(
@@ -175,9 +175,9 @@ export function getDeliveryTurnaroundStatus(
     const etaDate = new Date(etaStr);
     if (!isNaN(etaDate.getTime())) {
       const etaDays = Math.ceil((etaDate.getTime() - receiptDate.getTime()) / (1000 * 60 * 60 * 24));
-      const isLate = etaDays > 35 || elapsedFromReceipt > 35;
+      const isLate = etaDays > 45 || elapsedFromReceipt > 45;
       const effectiveDays = Math.max(etaDays, elapsedFromReceipt);
-      const daysOverLimit = effectiveDays > 35 ? effectiveDays - 35 : 0;
+      const daysOverLimit = effectiveDays > 45 ? effectiveDays - 45 : 0;
       return {
         days: etaDays,
         isLate,
@@ -190,8 +190,8 @@ export function getDeliveryTurnaroundStatus(
     }
   }
 
-  const isLate = elapsedFromReceipt > 35;
-  const daysOverLimit = isLate ? elapsedFromReceipt - 35 : 0;
+  const isLate = elapsedFromReceipt > 45;
+  const daysOverLimit = isLate ? elapsedFromReceipt - 45 : 0;
   return {
     days: elapsedFromReceipt,
     isLate,
