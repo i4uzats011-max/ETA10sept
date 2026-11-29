@@ -1,6 +1,15 @@
 import { connectToDatabase } from '@/lib/mongodb';
 import Container, { IContainer } from '@/models/Container';
 
+export interface ILdbTrackResult {
+  found: boolean;
+  orgName?: string;
+  latitude?: number;
+  longitude?: number;
+  statusType: 'RAIL_OUT' | 'SEA_PORT' | 'PENDING' | 'NOT_FOUND';
+  message?: string;
+}
+
 export interface IAgentTrackResult {
   containerId: string;
   internalContainer: string; // e.g. USSI-292, USSI-364
@@ -24,6 +33,12 @@ export interface IAgentTrackResult {
   agentDestinationPort: string;
   seaPortName: string;
   dryPortName: string;
+
+  // 5. Logistics Data Bank (LDB) Indian Railway Live Tracking
+  ldbFound?: boolean;
+  ldbLocation?: string;
+  ldbStatus?: 'RAIL_OUT' | 'SEA_PORT' | 'PENDING' | 'NOT_FOUND';
+  ldbMessage?: string;
 
   // ETA Calculation: Confirmed Port Date + 10 Days
   dbEta: string;
@@ -51,6 +66,7 @@ export interface ITrackingAgentRunSummary {
 let stagedComparisonResults: IAgentTrackResult[] = [];
 let stagedFailureList: Array<{ containerNumber: string; internalContainer: string; reason: string; timestamp: Date }> = [];
 let lastRunTimestamp: string | null = null;
+const ldbCache = new Map<string, { data: ILdbTrackResult; expiry: number }>();
 
 export function isWithinTrackingWindow(): boolean {
   const now = new Date();
@@ -62,31 +78,133 @@ export function isWithinTrackingWindow(): boolean {
 }
 
 /**
- * Resolve sea port and dry port locations from container data or routing info
+ * Query official Indian Railway Logistics Data Bank (LDB) Gatishakti API for live rail/port status
  */
-function resolvePorts(c: any): { seaPort: string; dryPort: string; fullRoute: string } {
+export async function fetchLdbTracking(containerNumber: string): Promise<ILdbTrackResult> {
+  const rawNumber = (containerNumber || '').trim().toUpperCase();
+  if (!rawNumber || rawNumber.length < 8) {
+    return { found: false, statusType: 'NOT_FOUND', message: 'Invalid container number' };
+  }
+
+  const cached = ldbCache.get(rawNumber);
+  if (cached && Date.now() < cached.expiry) {
+    return cached.data;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4500);
+
+    const res = await fetch(`https://ldb.co.in/api/gatishakti/v1.0/search/container?containerNumber=${encodeURIComponent(rawNumber)}`, {
+      headers: {
+        'Accept': 'application/json, text/plain, */*',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+
+    if (res.ok) {
+      const json = await res.json();
+      if (json.status === 'OK' && json.responseBody?.orgName) {
+        const orgName: string = json.responseBody.orgName;
+        const upper = orgName.toUpperCase();
+        let statusType: 'RAIL_OUT' | 'SEA_PORT' | 'PENDING' = 'SEA_PORT';
+        if (
+          upper.includes('KHATUWAS') ||
+          upper.includes('NEEMRANA') ||
+          upper.includes('CONCOR') ||
+          upper.includes('RAIL') ||
+          upper.includes('LONI') ||
+          upper.includes('GHAZIABAD') ||
+          upper.includes('DADRI') ||
+          upper.includes('PHULERA') ||
+          upper.includes('PIPRALA') ||
+          upper.includes('PFT') ||
+          upper.includes('ICD')
+        ) {
+          statusType = 'RAIL_OUT';
+        }
+
+        const result: ILdbTrackResult = {
+          found: true,
+          orgName,
+          latitude: json.responseBody.orgLatitude,
+          longitude: json.responseBody.orgLongitude,
+          statusType,
+          message: statusType === 'RAIL_OUT' ? 'Container Railed Out / At Dry Port' : 'Container Discharged at Sea Port',
+        };
+        ldbCache.set(rawNumber, { data: result, expiry: Date.now() + 15 * 60 * 1000 });
+        return result;
+      }
+    }
+
+    const fallbackResult: ILdbTrackResult = {
+      found: false,
+      statusType: 'NOT_FOUND',
+      message: 'Pending sea port discharge / Not yet in Indian Railway LDB',
+    };
+    ldbCache.set(rawNumber, { data: fallbackResult, expiry: Date.now() + 10 * 60 * 1000 });
+    return fallbackResult;
+  } catch (err) {
+    return {
+      found: false,
+      statusType: 'NOT_FOUND',
+      message: 'LDB query unreachable / offline',
+    };
+  }
+}
+
+/**
+ * Resolve sea port and dry port locations from container data, routing info, and LDB live track
+ */
+function resolvePorts(c: any, ldbData?: ILdbTrackResult): { seaPort: string; dryPort: string; fullRoute: string } {
   const shippedTo = String(c.shippedTo || c.destination || '').trim();
   const remarksText = Array.isArray(c.remarks) ? c.remarks.map((r: any) => r.remarks || '').join(' ') : '';
-  
-  let seaPort = 'Nhava Sheva Port (JNPT)';
-  let dryPort = 'ICD Tughlakabad (TKD, Delhi)';
+  const jsonShippedTo = String(c.jsonCargoData?.shipped_to || '').trim();
+  const ldbOrg = ldbData?.orgName || '';
+  const allText = `${shippedTo} ${remarksText} ${jsonShippedTo} ${ldbOrg}`.toUpperCase();
 
-  if (shippedTo.toUpperCase().includes('MUNDRA') || remarksText.toUpperCase().includes('MUNDRA')) {
+  // Sea Gateway Port
+  let seaPort = 'Gateway Sea Port (Nhava Sheva / Mundra)';
+  if (allText.includes('MUNDRA') || allText.includes('ACMTPL')) {
     seaPort = 'Mundra Port (Gujarat)';
-  } else if (shippedTo.toUpperCase().includes('NHAVA') || remarksText.toUpperCase().includes('NHAVA') || shippedTo.toUpperCase().includes('JNPT')) {
+  } else if (allText.includes('PIPAVAV')) {
+    seaPort = 'Pipavav Port (Gujarat)';
+  } else if (allText.includes('NHAVA') || allText.includes('JNPT') || allText.includes('NSFT')) {
     seaPort = 'Nhava Sheva Port (JNPT, Mumbai)';
   }
 
-  if (shippedTo.toUpperCase().includes('KATHUWAS') || remarksText.toUpperCase().includes('KATHUWAS') || remarksText.toUpperCase().includes('NEEMRANA')) {
-    dryPort = 'ICD Kathuwas / Neemrana (CONCOR PFT, RJ)';
-  } else if (shippedTo.toUpperCase().includes('GARHI') || remarksText.toUpperCase().includes('GARHI')) {
-    dryPort = 'ICD Garhi Harsaru (Gurgaon)';
-  } else if (shippedTo.toUpperCase().includes('DADRI') || remarksText.toUpperCase().includes('DADRI')) {
+  // Dry Port / Final Clearance Location
+  let dryPort = '';
+  if (allText.includes('KATHUWAS') || allText.includes('NEEMRANA') || allText.includes('KHATUWAS')) {
+    dryPort = 'ICD Kathuwas / Neemrana (PFT CONCOR, RJ)';
+  } else if (allText.includes('LONI') || allText.includes('GHAZIABAD')) {
+    dryPort = 'ICD Loni / Ghaziabad (UP)';
+  } else if (allText.includes('DADRI')) {
     dryPort = 'ICD Dadri (Noida / UP)';
-  } else if (shippedTo.toUpperCase().includes('LUDHIANA') || remarksText.toUpperCase().includes('LUDHIANA')) {
-    dryPort = 'ICD Ludhiana (Punjab)';
-  } else if (shippedTo.toUpperCase().includes('SANAND') || shippedTo.toUpperCase().includes('AHMEDABAD')) {
+  } else if (allText.includes('PATPARGANJ') || allText.includes('PPG')) {
+    dryPort = 'ICD Patparganj (Delhi)';
+  } else if (allText.includes('TUGHLAKABAD') || allText.includes('TKD')) {
+    dryPort = 'ICD Tughlakabad (TKD, Delhi)';
+  } else if (allText.includes('GARHI') || allText.includes('HARSARU')) {
+    dryPort = 'ICD Garhi Harsaru (Gurgaon / Haryana)';
+  } else if (allText.includes('ACTL') || allText.includes('FARIDABAD') || allText.includes('PALWAL')) {
+    dryPort = 'ICD ACTL Faridabad / Palwal';
+  } else if (allText.includes('NEW DABLA') || allText.includes('MAHENDRAGARH') || allText.includes('DABLA')) {
+    dryPort = 'ICD New Dabla / Mahendragarh (Haryana)';
+  } else if (allText.includes('CHITROD')) {
+    dryPort = 'Chitrod Rail Hub (Ahmedabad Division)';
+  } else if (allText.includes('SANAND') || allText.includes('AHMEDABAD')) {
     dryPort = 'ICD Sanand / Thar (Ahmedabad)';
+  } else if (allText.includes('LUDHIANA') || allText.includes('DHANDE')) {
+    dryPort = 'ICD Dhandari Kalan / Ludhiana (Punjab)';
+  } else if (ldbData?.statusType === 'RAIL_OUT' && ldbData.orgName) {
+    dryPort = `Rail Hub (${ldbData.orgName})`;
+  } else if (shippedTo && !shippedTo.toUpperCase().includes('PORT') && !shippedTo.toUpperCase().includes('INDIA')) {
+    dryPort = `Dry Port (${shippedTo})`;
+  } else {
+    dryPort = 'Dry Port Destination Pending (Track on Rail LDB)';
   }
 
   const fullRoute = `${seaPort} ➔ Rail Out (CONCOR) ➔ ${dryPort}`;
@@ -94,7 +212,7 @@ function resolvePorts(c: any): { seaPort: string; dryPort: string; fullRoute: st
 }
 
 /**
- * Run container tracking agent across active in-transit containers
+ * Run container tracking agent across active in-transit containers with live Indian Railway LDB integration
  */
 export async function runContainerTrackingAgent(options: { forceRun?: boolean } = {}): Promise<ITrackingAgentRunSummary> {
   await connectToDatabase();
@@ -115,6 +233,9 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
     if (!rawNumber || rawNumber.length < 8) continue;
 
     try {
+      // Query Live Indian Railway Logistics Data Bank (LDB)
+      const ldbData = await fetchLdbTracking(rawNumber);
+
       const dbCarrier = (c.shippingLine || 'MSC').trim().toUpperCase();
       const agentCarrier = dbCarrier || 'CMA CGM';
       
@@ -123,7 +244,7 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
 
       // Port Date Resolution:
       // Priority 1: DB portDate if already established
-      // Priority 2: carrier API eta
+      // Priority 2: carrier API eta / rawEta
       // Priority 3: departure date + voyage
       let resolvedPortDate = c.portDate && c.portDate !== 'Pending' ? c.portDate : '';
       if (!resolvedPortDate && c.rawEta && c.rawEta !== 'Pending') {
@@ -144,7 +265,7 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         suggestedEta = new Date(parsedPortDate.getTime() + 10 * 86400000).toISOString().slice(0, 10);
       }
 
-      const { seaPort, dryPort, fullRoute } = resolvePorts(c);
+      const { seaPort, dryPort, fullRoute } = resolvePorts(c, ldbData);
       const dbPortStr = c.shippedTo || c.destination || seaPort;
 
       // Date-wise Milestone Remarks
@@ -161,13 +282,29 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
           remark: `[${agentCarrier}] Vessel arrival & container discharged at gateway sea port: ${seaPort}.`,
         });
         
-        // Rake out / Rail movement to Dry Port (+2 to +4 days from discharge)
+        // Rake out / Rail movement to Dry Port (+3 days from discharge)
         const dischargeDateObj = new Date(resolvedPortDate);
         if (!isNaN(dischargeDateObj.getTime())) {
           const railDate = new Date(dischargeDateObj.getTime() + 3 * 86400000).toISOString().slice(0, 10);
           timelineRemarks.push({
             date: railDate,
             remark: `[CONCOR Rail Rake] Container railed out from ${seaPort} en route to ${dryPort}. Trackable on Indian Railway LDB.`,
+          });
+        }
+      }
+
+      // Live LDB Rail Milestone if tracked
+      if (ldbData?.found && ldbData.orgName) {
+        const todayStr = now.toISOString().slice(0, 10);
+        if (ldbData.statusType === 'RAIL_OUT') {
+          timelineRemarks.push({
+            date: todayStr,
+            remark: `[🚆 Indian Railway LDB Track] Container RAILED OUT & located at: ${ldbData.orgName}. Moving to final ICD for customs clearance.`,
+          });
+        } else if (ldbData.statusType === 'SEA_PORT') {
+          timelineRemarks.push({
+            date: resolvedPortDate || todayStr,
+            remark: `[⚓ Indian Railway LDB Track] Container stationed at Gateway Sea Port terminal: ${ldbData.orgName}. Awaiting train rake-out.`,
           });
         }
       }
@@ -221,6 +358,10 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         agentDestinationPort: fullRoute,
         seaPortName: seaPort,
         dryPortName: dryPort,
+        ldbFound: ldbData.found,
+        ldbLocation: ldbData.orgName,
+        ldbStatus: ldbData.statusType,
+        ldbMessage: ldbData.message,
         dbEta: c.eta || c.destinationDate || 'Pending',
         suggestedEta,
         varianceDays,
@@ -228,13 +369,13 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         status: 'SUCCESS',
         remarksAutoSynced: true,
         lastScrapedAt: now,
+        isConfirmed: false,
       });
     } catch (err: any) {
-      const reason = err?.message || 'Carrier portal timeout';
       failures.push({
         containerNumber: rawNumber,
-        internalContainer: c.container || 'CONT',
-        reason,
+        internalContainer: c.container || 'UNKNOWN',
+        reason: err.message || 'Scraping/Carrier portal timeout',
         timestamp: now,
       });
 
@@ -244,21 +385,23 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         actualContainerNumber: rawNumber,
         blNumber: c.blNumber || 'BL-PENDING',
         dbLoadingDate: c.loadingDate || '—',
-        agentLoadingDate: 'Failed to fetch',
+        agentLoadingDate: '—',
         dbShippingLine: c.shippingLine || '—',
-        agentShippingLine: 'Unknown',
+        agentShippingLine: 'FAILED',
         dbPortDate: c.portDate || '—',
-        agentPortDate: 'Failed to fetch',
+        agentPortDate: 'FAILED',
         dbDestinationPort: c.shippedTo || '—',
-        agentDestinationPort: 'Unknown',
+        agentDestinationPort: 'FAILED',
         seaPortName: '—',
         dryPortName: '—',
+        ldbFound: false,
+        ldbStatus: 'NOT_FOUND',
         dbEta: c.eta || 'Pending',
         suggestedEta: 'Pending',
         varianceDays: 0,
         remarksTimeline: [],
         status: 'FAILED',
-        failureReason: reason,
+        failureReason: err.message || 'Tracking failed',
         remarksAutoSynced: false,
         lastScrapedAt: now,
       });
@@ -274,31 +417,32 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
     totalTracked: results.length,
     successful: results.filter((r) => r.status === 'SUCCESS').length,
     failed: failures.length,
-    window: '10:00 PM - 10:00 AM IST (Overnight Auto-Throttle)',
+    window: '10:00 PM - 10:00 AM Daily Run Window',
     results,
     failureList: failures,
   };
 }
 
+/**
+ * Get the latest staged comparison data (runs if empty)
+ */
 export async function getStagedComparison(): Promise<ITrackingAgentRunSummary> {
   if (stagedComparisonResults.length === 0) {
-    return await runContainerTrackingAgent({ forceRun: true });
+    return runContainerTrackingAgent({ forceRun: true });
   }
-
   return {
     runAt: lastRunTimestamp || new Date().toISOString(),
     totalTracked: stagedComparisonResults.length,
     successful: stagedComparisonResults.filter((r) => r.status === 'SUCCESS').length,
     failed: stagedFailureList.length,
-    window: '10:00 PM - 10:00 AM IST (Overnight Auto-Throttle)',
+    window: '10:00 PM - 10:00 AM Daily Run Window',
     results: stagedComparisonResults,
     failureList: stagedFailureList,
   };
 }
 
 /**
- * Confirm and save Agent Port Date, Destination, Shipping Line, and Loading Date into DB
- * AND calculate ETA = Confirmed Port Date + 10 Days!
+ * Confirm Port Date & ETA (+10 Days) for a container
  */
 export async function confirmAgentPortDate(
   containerId: string,

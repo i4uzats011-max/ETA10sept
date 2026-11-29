@@ -41,6 +41,10 @@ interface IComparisonRow {
   agentDestinationPort: string;
   seaPortName: string;
   dryPortName: string;
+  ldbFound?: boolean;
+  ldbLocation?: string;
+  ldbStatus?: 'RAIL_OUT' | 'SEA_PORT' | 'PENDING' | 'NOT_FOUND';
+  ldbMessage?: string;
   dbEta: string;
   suggestedEta: string;
   varianceDays: number;
@@ -68,6 +72,16 @@ export default function ContainerTrackingAgentComparison() {
   const [showFailureModal, setShowFailureModal] = useState(false);
   const [expandedRemarks, setExpandedRemarks] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState('');
+  const [copiedContainer, setCopiedContainer] = useState<string | null>(null);
+
+  const handleOpenLdb = (cntrNo: string) => {
+    if (cntrNo && typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(cntrNo);
+      setCopiedContainer(cntrNo);
+      setTimeout(() => setCopiedContainer(null), 3000);
+    }
+    window.open('https://ldb.co.in/ldb/containersearch', '_blank', 'noopener,noreferrer');
+  };
 
   const fetchComparisonData = async (force = false) => {
     setLoading(true);
@@ -338,6 +352,22 @@ export default function ContainerTrackingAgentComparison() {
                           <div className="font-bold text-slate-900 text-xs">{row.internalContainer}</div>
                           <div className="font-mono text-[11px] text-indigo-700 font-semibold">{row.actualContainerNumber}</div>
                           <div className="font-mono text-[10px] text-slate-400">{row.blNumber}</div>
+                          {row.actualContainerNumber && (
+                            <div className="mt-1">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenLdb(row.actualContainerNumber)}
+                                className="text-[10px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded px-1.5 py-0.5 inline-flex items-center gap-1 cursor-pointer transition shadow-2xs"
+                                title="Copy container number and open Indian Railway LDB (ldb.co.in)"
+                              >
+                                <span>🚆 LDB Search</span>
+                                <ExternalLink className="w-2.5 h-2.5 text-emerald-600" />
+                              </button>
+                              {copiedContainer === row.actualContainerNumber && (
+                                <span className="text-[9px] text-emerald-600 font-semibold block animate-pulse">Copied!</span>
+                              )}
+                            </div>
+                          )}
                         </td>
 
                         {/* 1. Loading Date: DB vs Agent */}
@@ -376,6 +406,12 @@ export default function ContainerTrackingAgentComparison() {
                             <Truck className="w-3.5 h-3.5 text-teal-600 shrink-0" />
                             <span>{row.dryPortName} (Clearance)</span>
                           </div>
+                          {row.ldbLocation && (
+                            <div className="mt-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-200 inline-flex items-center gap-1 max-w-full">
+                              <span className="shrink-0">{row.ldbStatus === 'RAIL_OUT' ? '🚆 Rail:' : '⚓ Port:'}</span>
+                              <span className="truncate max-w-[200px]" title={row.ldbLocation}>{row.ldbLocation}</span>
+                            </div>
+                          )}
                         </td>
 
                         {/* ETA: Port Date + 10 Days Buffer */}
