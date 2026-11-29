@@ -42,30 +42,38 @@ export function toCanonicalWarehouse(wh: string): string {
   if (clean === 'RS-21' || clean === 'GZ' || clean === 'GUANGZHOU' || norm === 'RS21' || norm === 'GZ') return 'RS-21';
   if (clean === 'AS-14' || clean === 'YW' || clean === 'YIWU' || norm === 'AS14' || norm === 'YW') return 'AS-14';
   if (clean === 'YW-55' || clean === 'YW55' || norm === 'YW55') return 'YW-55';
-  return wh || 'RS-21';
+  return 'RS-21';
 }
 
 export function getWarehouseCreds(wh: string): { UID: string; PASSWORD: string; CODE: string } {
-  const clean = wh.trim();
-  const upper = clean.toUpperCase();
-  const normalized = upper.replace(/[^A-Z0-9]/g, '');
+  const canonical = toCanonicalWarehouse(wh);
 
-  if (upper === 'RS-21' || upper === 'GZ' || upper === 'GUANGZHOU' || normalized === 'RS21' || normalized === 'GZ') {
-    return { ...CONFIG.CHINA_WH.GZ, CODE: 'RS-21' };
+  if (canonical === 'RS-21') {
+    return {
+      CODE: 'RS-21',
+      UID: process.env.CHINA_WH_RS21_UID || process.env.CHINA_WH_GZ_UID || 'RS-21',
+      PASSWORD: process.env.CHINA_WH_RS21_PWD || process.env.CHINA_WH_GZ_PWD || '123456',
+    };
   }
-  if (upper === 'AS-14' || upper === 'YW' || upper === 'YIWU' || normalized === 'AS14' || normalized === 'YW') {
-    return { ...CONFIG.CHINA_WH.YW, CODE: 'AS-14' };
+  if (canonical === 'AS-14') {
+    return {
+      CODE: 'AS-14',
+      UID: process.env.CHINA_WH_AS14_UID || process.env.CHINA_WH_YW_UID || 'AS-14',
+      PASSWORD: process.env.CHINA_WH_AS14_PWD || process.env.CHINA_WH_YW_PWD || '940426',
+    };
   }
-  if (upper === 'YW-55' || upper === 'YW55' || normalized === 'YW55') {
-    return { ...((CONFIG.CHINA_WH as any).YW55 || (CONFIG.CHINA_WH as any)['YW-55']), CODE: 'YW-55' };
+  if (canonical === 'YW-55') {
+    return {
+      CODE: 'YW-55',
+      UID: process.env.CHINA_WH_YW55_UID || 'YW-55',
+      PASSWORD: process.env.CHINA_WH_YW55_PWD || '157243',
+    };
   }
-  if ((CONFIG.CHINA_WH as any)[clean]) {
-    return (CONFIG.CHINA_WH as any)[clean];
-  }
-  if ((CONFIG.CHINA_WH as any)[upper]) {
-    return (CONFIG.CHINA_WH as any)[upper];
-  }
-  throw new Error(`No credentials configured for China warehouse: ${wh}`);
+  return {
+    CODE: 'RS-21',
+    UID: 'RS-21',
+    PASSWORD: '123456',
+  };
 }
 
 async function fetchWithRetry(url: string, init: RequestInit, retries: number = 3, timeoutMs: number = 30000): Promise<Response> {

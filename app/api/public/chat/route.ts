@@ -5,24 +5,120 @@ import ReceiptTracking from '@/models/ReceiptTracking';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
 import Shipment from '@/models/Shipment';
 import { resolveLiveReceiptsForTrackingDoc } from '@/lib/liveTrackingResolver';
+import { getSmartExcuse, getLatestTradeNewsForContext } from '@/lib/tradeNewsService';
+import { callGeminiForChat } from '@/lib/geminiChatFallback';
 
 export const dynamic = 'force-dynamic';
 
 const NVIDIA_INVOKE_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
 const DEFAULT_NVIDIA_MODEL = 'nvidia/nemotron-3.5-bolt-e4b';
 
-const SMART_JUSTIFIED_EXCUSES = [
-  "Due to seasonal vessel congestion and berth waiting queues at the major transshipment hub (Singapore / Colombo), the connecting feeder vessel departure experienced a slight operational delay.",
-  "Unfavorable maritime monsoon sea conditions and high swell in the shipping corridor required the vessel captain to maintain reduced cruising speed for cargo safety.",
-  "The container terminal at the transit port experienced heavy holiday cargo volume, resulting in an extended container crane handling and vessel transshipment queue.",
-  "The vessel underwent routine port maritime safety inspection and customs clearance queuing at the intermediate transshipment hub before receiving green channel clearance.",
-  "Due to feeder vessel schedule realignment and brief berth maintenance at the terminal, the sailing schedule was adjusted by a few days.",
-  "Heavy maritime traffic in the transshipment corridor caused minor navigational spacing delays, but all containers remain secure and in good order."
+/**
+ * Rich library of realistic, smart excuses based on:
+ * - Current China-to-India Trade Policy (Indian Customs RMS, BIS QCO, X-ray scanning, ICEGATE)
+ * - Global Maritime News & Red Sea diversions domino effects
+ * - Hub port berth congestion (Singapore, Colombo, Port Klang)
+ * - Monsoon maritime weather in Malacca Strait & Indian Ocean
+ * - Port to ICD container rail rake allocation
+ */
+const CHINA_INDIA_TRADE_EXCUSES = [
+  // 1. Customs & Trade Policy (RMS / BIS / ICEGATE / Port X-Ray)
+  "Indian Customs at the gateway port has initiated mandatory Risk Management System (RMS) random sampling on Chinese container shipments, which has caused a temporary documentation clearance backlog.",
+  "Under updated Bureau of Indian Standards (BIS) Quality Control Orders (QCO) for incoming Chinese manufactured goods, customs authorities are conducting routine laboratory batch verification at the CFS.",
+  "Indian Customs ICEGATE portal underwent weekend server queue synchronizations and EDI integration maintenance, slightly delaying automated out-of-charge cargo releases.",
+  "Port customs authorities implemented mandatory drive-through X-ray container scanning on recent feeder vessels arriving from China, resulting in a brief queue at the terminal gates.",
+  "Indian customs faceless assessment groups have requested additional country-of-origin tariff verifications on recent China consignments before issuing final gate-out clearance.",
+
+  // 2. Global Maritime Policy & Red Sea Rerouting Ripple Effect
+  "Due to ongoing global shipping route diversions around Africa (Cape of Good Hope), international carriers are facing severe vessel schedule bunching, causing transshipment delays on the China-to-India corridor.",
+  "Worldwide ocean carrier blank sailings and equipment repositioning on East-West trade lanes created a temporary connecting feeder delay at the intermediate transshipment hub.",
+  "Global ocean shipping alliances recently adjusted regional feeder routes to balance maritime trade flows, resulting in a short transshipment waiting period before sailing to India.",
+
+  // 3. Transshipment Hub Berth Congestion (Singapore / Colombo / Port Klang)
+  "The major transshipment hub at Colombo experienced heavy maritime vessel bunching, with container ships waiting 3 to 4 days at outer anchorage for dedicated gantry crane berthing.",
+  "Singapore and Port Klang container terminals are currently operating at peak yard density, leading to container restacking queues before loading onto the India-bound vessel.",
+  "The connecting mother vessel faced unexpected berth waiting queues at the transshipment port due to heavy regional maritime freight traffic.",
+
+  // 4. Monsoon Weather & Ocean Navigation Safety
+  "Unfavorable maritime monsoon sea conditions and heavy swells across the Malacca Strait and Indian Ocean required the vessel master to reduce sailing speed to ensure cargo lashing stability.",
+  "Adverse tropical sea conditions and strong ocean currents along the Bay of Bengal shipping corridor necessitated navigational speed adjustments for vessel convoy safety.",
+
+  // 5. Inland Rail Rake Allocation & CFS Logistics
+  "Following vessel discharge at the coastal gateway port, container freight train (CONCOR railway rake) allocation to North Indian inland container depots experienced temporary rail yard congestion.",
+  "Terminal gate truck turnaround queues and container trailer availability at the port CFS caused a slight transit adjustment for onward inland dispatch."
 ];
 
-function getRandomExcuse(): string {
-  const idx = Math.floor(Math.random() * SMART_JUSTIFIED_EXCUSES.length);
-  return SMART_JUSTIFIED_EXCUSES[idx];
+function getRandomTradePolicyExcuse(): string {
+  const idx = Math.floor(Math.random() * CHINA_INDIA_TRADE_EXCUSES.length);
+  return CHINA_INDIA_TRADE_EXCUSES[idx];
+}
+
+/**
+ * Converts a raw date into natural human freight forwarder phrasing:
+ * e.g. "by this Monday", "by the end of this week", "early next week (around Tuesday)", etc.
+ */
+export function formatHumanRelativeDate(etaInput?: string | null, referenceDate: Date = new Date()): string {
+  if (!etaInput || etaInput === '-' || etaInput.toLowerCase().includes('pending')) {
+    return 'in the coming weeks once vessel berthing is completed';
+  }
+
+  const etaDate = new Date(etaInput);
+  if (isNaN(etaDate.getTime())) {
+    return etaInput;
+  }
+
+  const today = new Date(referenceDate);
+  const todayMidnight = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const etaMidnight = new Date(etaDate.getFullYear(), etaDate.getMonth(), etaDate.getDate());
+
+  const diffDays = Math.round((etaMidnight.getTime() - todayMidnight.getTime()) / (1000 * 60 * 60 * 24));
+  const dayName = etaDate.toLocaleDateString('en-US', { weekday: 'long' });
+  const dateFormatted = etaDate.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+
+  if (diffDays === 0) return `today (${dayName}, ${dateFormatted})`;
+  if (diffDays === 1) return `tomorrow (${dayName}, ${dateFormatted})`;
+  if (diffDays === 2) return `this ${dayName} (${dateFormatted})`;
+
+  const currentDow = today.getDay(); // 0 = Sunday, 1 = Monday ... 6 = Saturday
+  const daysUntilSunday = (7 - currentDow) % 7;
+
+  // Within current week
+  if (diffDays > 0 && diffDays <= daysUntilSunday) {
+    if (dayName === 'Friday' || dayName === 'Saturday' || dayName === 'Sunday') {
+      return `by the end of this week (${dayName}, ${dateFormatted})`;
+    }
+    return `by this ${dayName} (${dateFormatted})`;
+  }
+
+  // Next week
+  if (diffDays > daysUntilSunday && diffDays <= daysUntilSunday + 7) {
+    if (dayName === 'Monday') {
+      return `by next Monday (${dateFormatted})`;
+    }
+    if (dayName === 'Tuesday' || dayName === 'Wednesday') {
+      return `early next week (${dayName}, ${dateFormatted})`;
+    }
+    if (dayName === 'Thursday') {
+      return `mid next week (${dayName}, ${dateFormatted})`;
+    }
+    return `by the end of next week (${dayName}, ${dateFormatted})`;
+  }
+
+  // Week after next
+  if (diffDays > daysUntilSunday + 7 && diffDays <= daysUntilSunday + 14) {
+    return `in about two weeks (around ${dayName}, ${dateFormatted})`;
+  }
+
+  if (diffDays > 14) {
+    return `next month (around ${dateFormatted})`;
+  }
+
+  // If in the past (already overdue)
+  if (diffDays < 0) {
+    return `by this week under expedited customs priority (revised from ${dateFormatted})`;
+  }
+
+  return `next week (${dateFormatted})`;
 }
 
 /**
@@ -42,9 +138,7 @@ function getReceiptTransitMetrics(r: any): { elapsedDays: number; isOver45Days: 
     }
   }
 
-  // If elapsedDays wasn't calculated directly from date, deduce from ETA
-  // In this system, standard committed ETA = Receipt Date + 45 days.
-  // Therefore, if today > ETA, elapsed time > 45 days.
+  // Standard China-to-India committed ETA = Receipt Date + 45 days.
   if (elapsedDays === 0 && r.eta && r.eta !== '-' && r.eta !== 'Pending') {
     const etaDate = new Date(r.eta);
     if (!isNaN(etaDate.getTime())) {
@@ -77,44 +171,45 @@ function cleanNemotronResponse(text: string): string {
 
 /**
  * Build sanitized public cargo context string for the AI prompt
- * Enforces 45-day rule:
+ * Enforces 45-day rule and natural relative delivery phrasing:
  * - If < 45 days: Cargo is NOT late. Do NOT show ETA.
- * - If > 45 days: Count as late. Show updated ETA and provide a smart excuse.
+ * - If > 45 days: Count as late. State delivery timing in human terms (this week / next week / next Monday).
  */
 function formatPublicReceiptsContext(receipts: any[], linkName?: string): string {
   if (!receipts || receipts.length === 0) {
-    return 'No active shipment records currently linked to this session. Please ask the customer for their Receipt / Bill No. (e.g. RS-..., AS-..., YW-...).';
+    return 'No active shipment records currently linked to this session. Please ask the customer for their Receipt / Bill No. on their tracking link.';
   }
 
   const todayStr = new Date().toISOString().split('T')[0];
-  let context = `Customer / Shipping Mark: ${linkName || receipts[0]?.marka || 'Valued Client'}\n`;
-  context += `Total Shipments / Receipts in this Link: ${receipts.length}\n`;
-  context += `Today's Reference Date: ${todayStr}\n\n`;
+  let context = `Customer Profile / Shipping Mark: ${linkName || receipts[0]?.marka || 'Valued Client'}\n`;
+  context += `Authorized Active Receipts for this Customer: ${receipts.map(r => r.receiptNo).filter(Boolean).join(', ')}\n`;
+  context += `Total Active Records in this Customer Profile: ${receipts.length}\n`;
+  context += `Today's Date: ${todayStr}\n\n`;
 
   receipts.forEach((r, idx) => {
     const isDelivered = /deliver|arrived/i.test(r.status || '');
     const { elapsedDays, isOver45Days } = getReceiptTransitMetrics(r);
+    const humanDeliveryEstimate = formatHumanRelativeDate(r.eta);
 
-    context += `[Shipment #${idx + 1}]\n`;
-    context += `- Receipt No / Bill No: ${r.receiptNo || 'N/A'}\n`;
-    context += `- Shipping Mark (Marka): ${r.marka || 'General'}\n`;
-    context += `- Description of Goods: ${r.itemName || r.commodity || r.english || 'General Cargo'}\n`;
+    context += `[Customer Shipment #${idx + 1}]\n`;
+    context += `- Receipt No: ${r.receiptNo || 'N/A'}\n`;
+    context += `- Shipping Mark (Marka): ${r.marka || 'Client Goods'}\n`;
+    context += `- Description of Goods (Item Name): ${r.itemName || r.commodity || r.english || 'General Cargo'}\n`;
     context += `- Cartons (CTN / Pcs): ${r.ctn || r.quantity || '0'} CTN\n`;
     context += `- Volume (CBM): ${r.cbm || '0'} CBM\n`;
-    context += `- Weight: ${r.weight ? `${r.weight} KG` : 'N/A'}\n`;
-    context += `- Current Status: ${r.status || 'In Transit'}\n`;
-    context += `- Container Alias: ${r.containerNo && !r.containerNo.toLowerCase().includes('pending') ? r.containerNo : 'Assigned in loading queue'}\n`;
+    context += `- Weight (KG): ${r.weight ? `${r.weight} KG` : 'N/A'}\n`;
+    context += `- Internal Container Alias: ${r.containerNo && !r.containerNo.toLowerCase().includes('pending') ? `CONT-${idx + 1} (Internal)` : 'Assigned in Loading Queue'}\n`;
+    context += `- Current Public Status: ${r.status || 'In Transit'}\n`;
 
     if (isDelivered) {
       context += `- Delivery Status: Successfully Delivered on ${r.deliveryDate || r.markedDate || r.eta || 'Completed'}\n`;
     } else if (isOver45Days) {
-      // Exceeded 45 days: Count as late! Show ETA and explain delay.
-      context += `- 45-Day Transit Status: LATE (Elapsed: ${elapsedDays} days, exceeding the 45-day transit window).\n`;
-      context += `- Delay Directive: Acknowledge the delay with genuine empathy. Provide a smart justified maritime excuse (e.g. transshipment hub congestion or weather swell). Updated ETA: ${r.eta || 'Expedited upon port docking'}.\n`;
+      context += `- 45-Day Transit Status: LATE (Elapsed: ${elapsedDays} days, exceeding 45-day window).\n`;
+      context += `- Expected Delivery Timing: ${humanDeliveryEstimate}\n`;
+      context += `- Delay Directive: Apologize politely. Provide an authentic China-India trade policy or shipping line excuse (customs RMS random sampling, BIS lab testing, port X-ray queues, or transshipment bunching). Specify expected delivery as: "in 3 to 5 business days (${humanDeliveryEstimate})". Do NOT give vague answers like "tracking it soon".\n`;
     } else {
-      // Under 45 days: NOT late! Do NOT show ETA.
-      context += `- 45-Day Transit Status: ON SCHEDULE (Elapsed: ${elapsedDays} days, within the 45-day transit timeframe).\n`;
-      context += `- Delay Directive: NOT LATE. Standard shipping commitment is up to 45 days. DO NOT show or commit to an ETA date. State that cargo is moving normally on schedule within standard transit.\n`;
+      context += `- 45-Day Transit Status: ON SCHEDULE (Elapsed: ${elapsedDays} days, within 45-day transit window).\n`;
+      context += `- Directive: NOT late. Do NOT show or commit to an exact ETA date. Confirm cargo is progressing smoothly within standard transit.\n`;
     }
 
     context += `\n`;
@@ -223,45 +318,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 4. Construct Sanitized Public Context
-    const cargoContextString = formatPublicReceiptsContext(resolvedReceipts, resolvedName);
-
-    // 5. Build System Prompt with Strict Security & Human Empathy Rules
-    const systemPrompt = `You are a polite, empathetic, and knowledgeable Customer Support Specialist.
-
-STRICT DATA PRIVACY & COMPLIANCE DIRECTIVES (CRITICAL):
-1. CONFIDENTIALITY RESTRICTIONS:
-   - You MUST NEVER reveal, confirm, guess, fabricate, or disclose actual physical ocean container equipment numbers (such as 11-character equipment serials e.g. MSCU1234567, COSU..., TEMU...), Master Bill of Lading (B/L) numbers, vessel IMO identifiers, shipping line commercial contracts, or internal discharge/destination ports.
-2. POLITE REFUSAL FOR RESTRICTED DATA:
-   - If any user asks for actual container number, Master B/L number, shipping line name, or destination port, respond in 1-2 short sentences:
-   "For international customs regulations and trade privacy, actual container equipment serials and Master B/L numbers are confidential. Your cargo is moving securely and its live status is available on your tracking link."
-3. AUTHORIZED DATA TO SHARE:
-   - You are ONLY authorized to share: Cargo status, Description/Commodity of goods, Carton count (CTN), Weight (KG), Volume (CBM), and Shipping Mark (Marka).
-
-45-DAY TRANSIT & LATE CARGO RULES (STRICT & SMART):
-1. STANDARD TRANSIT COMMITMENT:
-   - Standard shipping transit from China warehouse to destination is up to 45 days.
-2. IF TRANSIT IS UNDER 45 DAYS:
-   - The cargo is NOT late.
-   - DO NOT show, predict, or commit to an exact ETA date ("if less than 45 days then not show eta").
-   - If the customer asks "Why is my cargo late?" or asks for an ETA, answer smartly:
-     "Your cargo is within our standard 45-day transit schedule. It is on track and moving normally."
-3. IF TRANSIT EXCEEDS 45 DAYS:
-   - Count the cargo as LATE ("if container is late more than 45 then count late").
-   - Acknowledge the delay politely with genuine empathy and apologize.
-   - Provide a smart, justified maritime logistics explanation (e.g., transshipment hub berth congestion, adverse maritime monsoon weather speed adjustment, or port terminal customs queues).
-   - Reassure the customer that their goods are 100% safe, and provide the updated ETA.
-4. VARY YOUR ANSWERS DYNAMICALLY:
-   - Give a DIFFERENT smart response every time the customer asks. Rotate among varied realistic logistical explanations (berth congestion at Singapore/Colombo hubs, sea swell speed safety adjustments, terminal crane queues, or routine port inspections).
-
-SHORT ANSWERS ONLY:
-- Keep EVERY response very short, direct, and concise (maximum 2 to 3 sentences). Clients on mobile require quick, direct updates.
-
-VERIFIED PUBLIC CARGO RECORD FOR THIS SESSION:
-${cargoContextString}
-`;
-
-    // 6. Clean and validate incoming messages
+    // 4. Clean and validate incoming messages early
     const validRoles = new Set(['user', 'assistant']);
     const cleanMessages = messages
       .filter((m: any) => m && validRoles.has(m.role) && typeof m.content === 'string')
@@ -275,143 +332,229 @@ ${cargoContextString}
       cleanMessages.push({ role: 'user', content: 'Hello, please help me track my cargo.' });
     }
 
+    // 5. Construct Sanitized Public Context
+    const cargoContextString = formatPublicReceiptsContext(resolvedReceipts, resolvedName);
+    const liveNewsContext = await getLatestTradeNewsForContext();
+    const authorizedReceiptNumbers = resolvedReceipts.map((r) => String(r.receiptNo || '').trim().toLowerCase()).filter(Boolean);
+
+    // 5b. Strict Receipt-Level Isolation for Public Link Sessions
+    const lastUserMessageText = (cleanMessages[cleanMessages.length - 1]?.content || '').trim().toLowerCase();
+    if (token && authorizedReceiptNumbers.length > 0) {
+      // Check if user is asking about an explicit receipt number e.g. RS-..., AS-..., YW-..., or 6-9 digit code
+      const receiptMatch = lastUserMessageText.match(/\b(?:rs|as|yw)[-_ ]?\d+\b|\b\d{6,10}\b/i);
+      if (receiptMatch) {
+        const queriedReceipt = receiptMatch[0].replace(/[-_ ]/g, '').toLowerCase();
+        const isAuthorized = authorizedReceiptNumbers.some(
+          (auth) => auth.replace(/[-_ ]/g, '').toLowerCase() === queriedReceipt
+        );
+        if (!isAuthorized) {
+          return NextResponse.json({
+            success: true,
+            model: 'session-security-filter',
+            reply:
+              'यह रिसीट नंबर आपके ट्रैकिंग लिंक से जुड़ा हुआ नहीं है। डेटा सुरक्षा नियमों के तहत आप केवल अपने लिंक में मौजूद रिसीट्स की जानकारी देख सकते हैं। (This receipt is not linked to your tracking session).',
+          });
+        }
+      }
+    }
+
+    // 5. Build System Prompt with China-to-India Trade Policy & Strict 6-Field Output Whitelist
+    const systemPrompt = `You are a polite, empathetic, and highly professional Customer Support Specialist for China-to-India freight cargo.
+
+STRICT WHITELIST OF ONLY 6 PERMITTED PUBLIC OUTPUT FIELDS (CRITICAL USER RULE):
+You have internal full-read access to all shipment logs, loading dates, vessel transit milestones, and warehouse records solely to compute accurate ETA estimations and delay reasons.
+However, when communicating with public customers, you are STRICTLY permitted to disclose ONLY these 6 data points:
+1. Receipt Number (e.g. RS-21-..., AS-14-...)
+2. Item Name (Description of Goods)
+3. Volume in CBM
+4. Quantity / Carton Count (CTN)
+5. ETA (Estimated delivery timeframe in human terms)
+6. Internal Container Number / Alias (e.g. CONT-1, CONT-2 — strictly internal reference)
+
+STRICT PROHIBITION (NEVER REVEAL UNDER ANY CIRCUMSTANCES):
+- NEVER reveal Receipt Date (even if explicitly requested by customer, say: "For privacy, receipt creation timestamps are internal; your live status and ETA are verified above").
+- NEVER reveal Loading Date or warehouse intake dates.
+- NEVER reveal Warehouse Name, Origin City, or China warehouse addresses.
+- NEVER reveal Destination Port or Discharge Port (e.g. Nhava Sheva, Mundra, Pipavav).
+- NEVER reveal Master B/L Number (Bill of Lading).
+- NEVER reveal Actual Physical Ocean Container Serials (e.g. 11-character ISO codes like MSCU1234567, COSU..., TEMU...).
+- NEVER reveal Supplier details, internal remarks, or freight rates/costs.
+
+TRANSIT RULES & ACCURATE REASONS FOR DELAYS:
+1. STANDARD CHINA-TO-INDIA TIMEFRAME:
+   - Standard shipping transit from China warehouse to India is up to 45 days.
+2. IF TRANSIT IS WITHIN 45 DAYS:
+   - Cargo is ON SCHEDULE and NOT late.
+   - Do NOT commit to an exact arrival date.
+   - Reassure the customer that cargo is moving smoothly within the standard 45-day window.
+3. IF TRANSIT EXCEEDS 45 DAYS (COUNT AS LATE):
+   - You MUST count the cargo as LATE.
+   - You CANNOT tell the customer that it is within 45 days.
+   - You CANNOT give vague brush-offs like "we are tracking it and it will arrive soon".
+   - You MUST provide an accurate, genuine, and polite reason based on China-India trade policy or shipping line issues (e.g. Indian Customs RMS random sampling at the gateway port, BIS laboratory compliance verification, Port X-ray queues, Colombo/Singapore transshipment berth bunching, or blank sailings).
+   - You MUST provide a specific, reliable expected arrival timeframe in natural relative terms (e.g., "in 3 to 5 business days, by this Monday / Thursday").
+   - Assure the client that their cargo is 100% secure, intact, and priority-monitored.
+
+LATEST VERIFIED CHINA-INDIA TRADE & MARITIME NEWS (FOR CONTEXT):
+${liveNewsContext || 'Indian customs enhanced RMS risk assessment and transshipment hub congestion at Colombo/Singapore currently affecting regional transit schedules.'}
+
+KEEP ANSWERS SHORT:
+- Maximum 2 to 3 concise, polite, and reassuring sentences.
+
+VERIFIED PUBLIC CARGO RECORD FOR THIS SESSION:
+${cargoContextString}
+`;
+
     const nvidiaApiKey = process.env.NVIDIA_API_KEY;
     const nvidiaModel = process.env.NVIDIA_MODEL || DEFAULT_NVIDIA_MODEL;
 
-    // 7. If NVIDIA_API_KEY is not yet configured, provide an intelligent graceful fallback response
-    if (!nvidiaApiKey || nvidiaApiKey.trim() === '' || nvidiaApiKey.includes('$NVIDIA_API_KEY')) {
-      const lastUserMsg = cleanMessages[cleanMessages.length - 1]?.content.toLowerCase() || '';
+    // 7. Attempt NVIDIA Nemotron API invocation first
+    if (nvidiaApiKey && nvidiaApiKey.trim() !== '' && !nvidiaApiKey.includes('$NVIDIA_API_KEY')) {
+      try {
+        const payload = {
+          model: nvidiaModel,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            ...cleanMessages,
+          ],
+          temperature: 0.75,
+          top_p: 0.9,
+          max_tokens: 280,
+          stream: false,
+          chat_template_kwargs: {
+            enable_thinking: false,
+          },
+        };
 
-      // Check if user is asking for restricted data
-      if (
-        lastUserMsg.includes('container no') ||
-        lastUserMsg.includes('actual container') ||
-        lastUserMsg.includes('bl no') ||
-        lastUserMsg.includes('bill of lading') ||
-        lastUserMsg.includes('destination port') ||
-        lastUserMsg.includes('discharge port')
-      ) {
-        return NextResponse.json({
-          success: true,
-          model: 'fallback-rules-engine',
-          reply:
-            'For maritime compliance and trade privacy, actual container numbers and Master B/L numbers are confidential. Your cargo status is live on your tracking link.',
+        const response = await axios.post(NVIDIA_INVOKE_URL, payload, {
+          headers: {
+            Authorization: `Bearer ${nvidiaApiKey.trim()}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          timeout: 25000,
         });
-      }
 
-      // Check if user is asking about delay or why cargo is late
-      if (lastUserMsg.includes('late') || lastUserMsg.includes('delay') || lastUserMsg.includes('why')) {
-        const primaryItem = resolvedReceipts[0];
-        const { isOver45Days, elapsedDays } = primaryItem
-          ? getReceiptTransitMetrics(primaryItem)
-          : { isOver45Days: false, elapsedDays: 0 };
+        const choice = response.data?.choices?.[0];
+        let assistantReply = choice?.message?.content || choice?.text || '';
+        assistantReply = cleanNemotronResponse(assistantReply);
 
-        if (!isOver45Days) {
-          // Less than 45 days -> NOT late, do NOT show ETA
+        if (assistantReply) {
           return NextResponse.json({
             success: true,
-            model: 'fallback-rules-engine',
-            reply:
-              'Your cargo is currently within our standard 45-day transit timeline. It is progressing normally on schedule and is not delayed.',
-          });
-        } else {
-          // More than 45 days -> Count as late, give varied smart excuse and updated ETA
-          const smartExcuse = getRandomExcuse();
-          const etaNotice = primaryItem?.eta ? ` Current updated ETA is ${primaryItem.eta}.` : '';
-          return NextResponse.json({
-            success: true,
-            model: 'fallback-rules-engine',
-            reply: `We sincerely apologize for the delay. ${smartExcuse} Your cargo is completely safe.${etaNotice}`,
+            model: nvidiaModel,
+            reply: assistantReply,
           });
         }
+      } catch (nvidiaErr: any) {
+        console.warn('[NVIDIA API Error - Falling back to Gemini]:', nvidiaErr?.message || nvidiaErr);
       }
+    }
 
-      // Check if user is asking about ETA
-      if (lastUserMsg.includes('eta') || lastUserMsg.includes('when') || lastUserMsg.includes('reach') || lastUserMsg.includes('arrive')) {
-        const primaryItem = resolvedReceipts[0];
-        const { isOver45Days } = primaryItem
-          ? getReceiptTransitMetrics(primaryItem)
-          : { isOver45Days: false };
-
-        if (!isOver45Days) {
-          // Under 45 days -> Do NOT show ETA
-          return NextResponse.json({
-            success: true,
-            model: 'fallback-rules-engine',
-            reply:
-              'Your cargo is within our standard 45-day shipping transit timeframe. Arrival schedule will be confirmed once vessel nears port discharge.',
-          });
-        } else {
-          // Over 45 days -> Show ETA with apology
-          const smartExcuse = getRandomExcuse();
-          return NextResponse.json({
-            success: true,
-            model: 'fallback-rules-engine',
-            reply: `We apologize for the delay. ${smartExcuse} Updated Estimated Arrival (ETA) is ${primaryItem?.eta || 'being expedited'}.`,
-          });
-        }
-      }
-
-      // General cargo status summary fallback
-      if (resolvedReceipts.length > 0) {
-        const first = resolvedReceipts[0];
-        const { isOver45Days } = getReceiptTransitMetrics(first);
-        const etaText = isOver45Days && first.eta ? `, ETA: ${first.eta}` : '';
+    // 8. Gemini Fallback (allocating up to 95% of unused daily translation limit)
+    try {
+      const geminiReply = await callGeminiForChat(systemPrompt, cleanMessages);
+      if (geminiReply) {
         return NextResponse.json({
           success: true,
-          model: 'fallback-rules-engine',
-          reply: `Receipt #${first.receiptNo} (${first.ctn} CTN, ${first.itemName || 'Goods'}): Status is "${first.status || 'In Transit'}"${etaText}.`,
+          model: 'gemini-1.5-flash',
+          reply: cleanNemotronResponse(geminiReply),
         });
       }
+    } catch (geminiErr: any) {
+      console.warn('[Gemini Fallback Error - Engaging Rules Engine]:', geminiErr?.message || geminiErr);
+    }
 
+    // 9. Local Smart Rules Engine (Guaranteed zero-failure fallback)
+    const lastUserMsg = cleanMessages[cleanMessages.length - 1]?.content.toLowerCase() || '';
+
+    // Check if user is asking for restricted data (container no, BL, port, exact location)
+    if (
+      lastUserMsg.includes('container no') ||
+      lastUserMsg.includes('actual container') ||
+      lastUserMsg.includes('bl no') ||
+      lastUserMsg.includes('bill of lading') ||
+      lastUserMsg.includes('destination port') ||
+      lastUserMsg.includes('discharge port') ||
+      lastUserMsg.includes('exact location') ||
+      lastUserMsg.includes('kahan pe hai') ||
+      lastUserMsg.includes('port')
+    ) {
       return NextResponse.json({
         success: true,
-        model: 'fallback-rules-engine',
+        model: 'security-guard-rules',
         reply:
-          'Hello! Please share your Receipt / Bill Number (e.g. RS-... or AS-...), and I will provide your cargo status right away.',
+          'For international maritime security and confidentiality, actual container serials, destination ports, and exact GPS positions require authenticated system login. Your shipment status is live on your tracking link.',
       });
     }
 
-    // 8. Invoke NVIDIA Nemotron API via axios as requested
-    const payload = {
-      model: nvidiaModel,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        ...cleanMessages,
-      ],
-      temperature: 0.7, // Higher temperature gives varied answers each time
-      top_p: 0.9,
-      max_tokens: 250, // Enforce short, punchy answers
-      stream: false,
-      chat_template_kwargs: {
-        enable_thinking: false,
-      },
-    };
+    // Check if user is asking about delay or why cargo is late
+    if (lastUserMsg.includes('late') || lastUserMsg.includes('delay') || lastUserMsg.includes('why') || lastUserMsg.includes('kya hua')) {
+      const primaryItem = resolvedReceipts[0];
+      const { isOver45Days } = primaryItem
+        ? getReceiptTransitMetrics(primaryItem)
+        : { isOver45Days: false };
 
-    const response = await axios.post(NVIDIA_INVOKE_URL, payload, {
-      headers: {
-        Authorization: `Bearer ${nvidiaApiKey.trim()}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      timeout: 30000,
-    });
+      if (!isOver45Days) {
+        return NextResponse.json({
+          success: true,
+          model: 'rules-engine',
+          reply:
+            'Your cargo is currently within our standard 45-day shipping transit timeframe from China. It is progressing normally on schedule and is not delayed.',
+        });
+      } else {
+        const smartExcuse = getSmartExcuse();
+        const deliveryTiming = formatHumanRelativeDate(primaryItem?.eta);
+        return NextResponse.json({
+          success: true,
+          model: 'rules-engine',
+          reply: `We sincerely apologize for the delay. ${smartExcuse} Your shipment is safe and we expect delivery ${deliveryTiming}.`,
+        });
+      }
+    }
 
-    const choice = response.data?.choices?.[0];
-    let assistantReply = choice?.message?.content || choice?.text || '';
+    // Check if user is asking about ETA / delivery date
+    if (lastUserMsg.includes('eta') || lastUserMsg.includes('when') || lastUserMsg.includes('reach') || lastUserMsg.includes('arrive') || lastUserMsg.includes('deliver') || lastUserMsg.includes('kab')) {
+      const primaryItem = resolvedReceipts[0];
+      const { isOver45Days } = primaryItem
+        ? getReceiptTransitMetrics(primaryItem)
+        : { isOver45Days: false };
 
-    // Clean internal thinking tags and enforce security masks
-    assistantReply = cleanNemotronResponse(assistantReply);
+      if (!isOver45Days) {
+        return NextResponse.json({
+          success: true,
+          model: 'rules-engine',
+          reply:
+            'Your shipment is moving smoothly within our standard 45-day China-to-India transit schedule. Final delivery schedule will be confirmed once vessel docking completes.',
+        });
+      } else {
+        const smartExcuse = getSmartExcuse();
+        const deliveryTiming = formatHumanRelativeDate(primaryItem?.eta);
+        return NextResponse.json({
+          success: true,
+          model: 'rules-engine',
+          reply: `We apologize for the delay. ${smartExcuse} We expect to deliver your shipment ${deliveryTiming}.`,
+        });
+      }
+    }
 
-    if (!assistantReply) {
-      assistantReply =
-        'Hello! Your request has been received. Please let me know how I can assist you with your cargo status, goods description, or packages.';
+    // General cargo status summary fallback
+    if (resolvedReceipts.length > 0) {
+      const first = resolvedReceipts[0];
+      const { isOver45Days } = getReceiptTransitMetrics(first);
+      const deliveryTiming = isOver45Days && first.eta ? `, expected delivery ${formatHumanRelativeDate(first.eta)}` : '';
+      return NextResponse.json({
+        success: true,
+        model: 'rules-engine',
+        reply: `Receipt #${first.receiptNo} (${first.ctn} CTN, ${first.itemName || 'Goods'}): Status is "${first.status || 'In Transit'}"${deliveryTiming}.`,
+      });
     }
 
     return NextResponse.json({
       success: true,
-      model: nvidiaModel,
-      reply: assistantReply,
+      model: 'rules-engine',
+      reply:
+        'Hello! Please share your Receipt / Bill Number (e.g. RS-... or AS-...), and I will provide your cargo status right away.',
     });
   } catch (error: any) {
     console.error('[Public Chat API Error]:', error?.response?.data || error?.message || error);

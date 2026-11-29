@@ -38,11 +38,6 @@ export default function RootLayout({
           <AppNotificationManager />
           {children}
         </ReduxProvider>
-        {/* Chatwith.tools AI Chatbot Widget */}
-        <Script
-          src="https://chatwith.tools/chatbot/371ff58c-8f67-4972-bd88-14386b4e1c1f.js"
-          strategy="afterInteractive"
-        />
       </body>
     </html>
   );

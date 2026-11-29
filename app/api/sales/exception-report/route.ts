@@ -260,6 +260,19 @@ export async function GET(req: NextRequest) {
         continue;
       }
 
+      // CRITICAL USER DIRECTIVE:
+      // An item is an Exception ONLY if at least 1 or 2 parameters (Carton, CBM, Weight) is ZERO.
+      // If none of the parameters are zero (e.g. received has CBM, Weight, CTN > 0 and loaded has CBM, Weight, CTN > 0),
+      // it is NOT part of the Exceptions Report and must be excluded!
+      const isWarehouseAnyZero = receivedQty <= 0 || receivedCbm <= 0.0001 || receivedWeight <= 0.001;
+      const isLoadedAnyZero = item.loadedQty <= 0 || item.loadedCbm <= 0.0001 || item.loadedWeight <= 0.001;
+      const qualifiesAsZeroException = isWarehouseAnyZero || isLoadedAnyZero || evalResult.hasZeroException;
+
+      if (!qualifiesAsZeroException) {
+        cStats.matchedCount += 1;
+        continue;
+      }
+
       // Mismatch detected!
       cStats.mismatchCount += 1;
       const catKey = evalResult.categoryGroup || 'Multi-Metric Mismatch';

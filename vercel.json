@@ -1,3 +1,12 @@
 {
-  "crons": []
+  "crons": [
+    {
+      "path": "/api/cron/news-sync",
+      "schedule": "30 18 * * *"
+    },
+    {
+      "path": "/api/cron/china-sync",
+      "schedule": "0 1 * * *"
+    }
+  ]
 }

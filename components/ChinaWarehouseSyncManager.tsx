@@ -70,14 +70,14 @@ export default function ChinaWarehouseSyncManager() {
   const [error, setError] = useState<string | null>(null);
 
   // Filters for Mismatch List
-  const [selectedWarehouse, setSelectedWarehouse] = useState<'ALL' | 'RS-21' | 'AS-14' | 'YW-55' | 'GZ' | 'YW'>('ALL');
+  const [selectedWarehouse, setSelectedWarehouse] = useState<'ALL' | 'RS-21' | 'AS-14' | 'YW-55'>('ALL');
   const [selectedStatus, setSelectedStatus] = useState<'PENDING' | 'RESOLVED' | 'IGNORED' | 'ALL'>('PENDING');
   const [selectedPeriod, setSelectedPeriod] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
   // 1-Click Single Receipt Fetch state
   const [fetchReceiptInput, setFetchReceiptInput] = useState('');
-  const [fetchWhInput, setFetchWhInput] = useState<'ALL' | 'RS-21' | 'AS-14' | 'YW-55' | 'GZ' | 'YW'>('ALL');
+  const [fetchWhInput, setFetchWhInput] = useState<'ALL' | 'RS-21' | 'AS-14' | 'YW-55'>('ALL');
   const [isFetchingSingle, setIsFetchingSingle] = useState(false);
   const [singleFetchResult, setSingleFetchResult] = useState<any | null>(null);
 
