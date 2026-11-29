@@ -85,6 +85,7 @@ export default function ApiTelemetryManager() {
   const [error, setError] = useState<string | null>(null);
   const [pluginApis, setPluginApis] = useState<PluginApiItem[]>([]);
   const [gemini, setGemini] = useState<GeminiTelemetry | null>(null);
+  const [nvidia, setNvidia] = useState<NvidiaTelemetry | null>(null);
   const [lastRefreshed, setLastRefreshed] = useState<string>('');
 
   const fetchTelemetry = useCallback(async (isSilent = false) => {
@@ -100,6 +101,7 @@ export default function ApiTelemetryManager() {
       const data = await res.json();
       setPluginApis(data.pluginApis || []);
       setGemini(data.gemini || null);
+      setNvidia(data.nvidia || null);
       setLastRefreshed(new Date().toLocaleTimeString());
       setError(null);
     } catch (err: any) {
