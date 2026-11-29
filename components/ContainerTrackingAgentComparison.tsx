@@ -66,6 +66,7 @@ export default function ContainerTrackingAgentComparison() {
   const [loading, setLoading] = useState(false);
   const [runningAgent, setRunningAgent] = useState(false);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [retryingContainer, setRetryingContainer] = useState<string | null>(null);
   const [data, setData] = useState<IComparisonRow[]>([]);
   const [failures, setFailures] = useState<IFailureItem[]>([]);
   const [runInfo, setRunInfo] = useState<{ runAt: string; window: string } | null>(null);
@@ -164,6 +165,29 @@ export default function ContainerTrackingAgentComparison() {
       console.error('Confirmation error:', err);
     } finally {
       setConfirmingId(null);
+    }
+  };
+
+  const handleRetrySingle = async (containerIdent: string) => {
+    setRetryingContainer(containerIdent);
+    try {
+      const res = await fetch('/api/admin/tracking-agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'retry-single', containerNumber: containerIdent }),
+      });
+      const json = await res.json();
+      if (json.success) {
+        setData(json.results || []);
+        setFailures(json.failureList || []);
+      } else {
+        alert(json.error || 'Failed to re-track container');
+      }
+    } catch (err: any) {
+      console.error('Error retrying container tracking:', err);
+      alert('Network or server error while retrying container');
+    } finally {
+      setRetryingContainer(null);
     }
   };
 
@@ -540,7 +564,16 @@ export default function ContainerTrackingAgentComparison() {
                               Saved in DB
                             </span>
                           ) : isFailed ? (
-                            <span className="text-[11px] text-slate-400">—</span>
+                            <button
+                              type="button"
+                              onClick={() => handleRetrySingle(row.actualContainerNumber || row.internalContainer)}
+                              disabled={retryingContainer === (row.actualContainerNumber || row.internalContainer)}
+                              className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition shadow-xs disabled:opacity-50"
+                              title="Fetch data for this single container without re-syncing the entire batch"
+                            >
+                              <RefreshCw className={`w-3 h-3 ${retryingContainer === (row.actualContainerNumber || row.internalContainer) ? 'animate-spin' : ''}`} />
+                              <span>{retryingContainer === (row.actualContainerNumber || row.internalContainer) ? 'Retrying...' : 'Retry'}</span>
+                            </button>
                           ) : (
                             <button
                               type="button"
@@ -624,17 +657,38 @@ export default function ContainerTrackingAgentComparison() {
                 }))).map((f, i) => (
                   <div
                     key={i}
-                    className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs flex items-center justify-between"
+                    className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs flex items-center justify-between gap-3"
                   >
                     <div>
                       <span className="font-bold text-rose-900">
                         {f.internalContainer} ({f.containerNumber})
                       </span>
                       <p className="text-[11px] text-rose-700 mt-0.5">{f.reason}</p>
+                      <span className="text-[10px] text-slate-500 block mt-1">
+                        {new Date(f.timestamp).toLocaleTimeString()}
+                      </span>
                     </div>
-                    <span className="text-[10px] text-slate-500 shrink-0">
-                      {new Date(f.timestamp).toLocaleTimeString()}
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleRetrySingle(f.containerNumber || f.internalContainer)}
+                        disabled={retryingContainer === (f.containerNumber || f.internalContainer)}
+                        className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition shadow-xs disabled:opacity-50"
+                        title="Fetch data for this single container without re-syncing the entire batch"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${retryingContainer === (f.containerNumber || f.internalContainer) ? 'animate-spin' : ''}`} />
+                        <span>{retryingContainer === (f.containerNumber || f.internalContainer) ? 'Fetching...' : 'Retry 1-by-1'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenLdb(f.containerNumber)}
+                        className="text-[10px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-xl px-2 py-1.5 inline-flex items-center gap-1 cursor-pointer transition"
+                        title="Open Indian Railway LDB"
+                      >
+                        <span>🚆 LDB</span>
+                        <ExternalLink className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
                   </div>
                 ))
               )}

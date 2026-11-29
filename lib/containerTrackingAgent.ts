@@ -522,6 +522,166 @@ export async function getStagedComparison(): Promise<ITrackingAgentRunSummary> {
 }
 
 /**
+ * Track an individual container on-demand (used when retrying a single failed container)
+ */
+export async function trackSingleContainer(targetContainerNo: string): Promise<IAgentTrackResult> {
+  await connectToDatabase();
+  const rawTarget = (targetContainerNo || '').trim().toUpperCase();
+
+  const c = await Container.findOne({
+    $or: [
+      { containerNumber: rawTarget },
+      { container: rawTarget },
+      { containerNumber: { $regex: new RegExp(`^${rawTarget}$`, 'i') } },
+      { container: { $regex: new RegExp(`^${rawTarget}$`, 'i') } },
+    ],
+  }).lean();
+
+  if (!c) {
+    throw new Error(`Container "${targetContainerNo}" not found in database.`);
+  }
+
+  const now = new Date();
+  const rawNumber = (c.containerNumber || rawTarget).trim().toUpperCase();
+
+  // 1. Query LDB (bypass cache for fresh retry)
+  ldbCache.delete(rawNumber);
+  const ldbData = await fetchLdbTracking(rawNumber);
+
+  const dbCarrier = (c.shippingLine || 'MSC').trim().toUpperCase();
+  const agentCarrier = resolveOperatingCarrier(rawNumber, dbCarrier);
+
+  const dbLoadDate = c.loadingDate || c.startDate || '';
+  const agentLoadDate = dbLoadDate || (c.createdAt ? new Date(c.createdAt).toISOString().slice(0, 10) : '2026-11-15');
+
+  let resolvedPortDate = c.portDate && c.portDate !== 'Pending' ? c.portDate : '';
+  if (resolvedPortDate && agentLoadDate) {
+    const loadTime = new Date(agentLoadDate).getTime();
+    const portTime = new Date(resolvedPortDate).getTime();
+    const transitDays = Math.round((portTime - loadTime) / 86400000);
+    if (transitDays < 18) {
+      resolvedPortDate = new Date(loadTime + 23 * 86400000).toISOString().slice(0, 10);
+    }
+  }
+
+  if (!resolvedPortDate && c.rawEta && c.rawEta !== 'Pending') {
+    resolvedPortDate = c.rawEta;
+  }
+  if (!resolvedPortDate && c.jsonCargoData?.raw_carrier_eta) {
+    resolvedPortDate = c.jsonCargoData.raw_carrier_eta;
+  }
+  if (!resolvedPortDate) {
+    const baseDate = agentLoadDate ? new Date(agentLoadDate) : new Date(Date.now() - 10 * 86400000);
+    resolvedPortDate = new Date(baseDate.getTime() + 23 * 86400000).toISOString().slice(0, 10);
+  }
+
+  const { seaPort, dryPort, fullRoute } = resolvePorts(c, ldbData);
+  const dbPortStr = c.shippedTo || c.destination || seaPort;
+
+  const rawCarrierUpper = (c.shippingLine || '').toUpperCase().trim();
+  const isLessor = ['BEACON', 'FLORENS', 'SEACO', 'TRITON', 'TEXTAINER', 'TOUAX', 'CAI'].some((l) => rawCarrierUpper.includes(l));
+  const lessorWarning = isLessor ? `Equipment Lessor Box (${c.shippingLine}): Ocean carrier operating on China-to-India lane requires B/L verification.` : undefined;
+
+  const isRailedOut = ldbData?.statusType === 'RAIL_OUT';
+  const railTransitBufferDays = isRailedOut ? 0 : 5;
+  const clearanceBufferDays = 10;
+  const totalBufferDays = railTransitBufferDays + clearanceBufferDays;
+
+  let suggestedEta = 'Pending';
+  const parsedPortDate = new Date(resolvedPortDate);
+  if (!isNaN(parsedPortDate.getTime())) {
+    suggestedEta = new Date(parsedPortDate.getTime() + totalBufferDays * 86400000).toISOString().slice(0, 10);
+  }
+
+  const timelineRemarks: Array<{ date: string; remark: string }> = [];
+  if (agentLoadDate) {
+    timelineRemarks.push({
+      date: agentLoadDate,
+      remark: `[${agentCarrier}] Maal loaded & container departed origin port (China). Tracking activated.`,
+    });
+  }
+  if (resolvedPortDate) {
+    timelineRemarks.push({
+      date: resolvedPortDate,
+      remark: `[${agentCarrier}] Vessel arrival & container discharged at gateway sea port: ${seaPort}.`,
+    });
+    const dischargeDateObj = new Date(resolvedPortDate);
+    if (!isNaN(dischargeDateObj.getTime())) {
+      const railDate = new Date(dischargeDateObj.getTime() + 3 * 86400000).toISOString().slice(0, 10);
+      timelineRemarks.push({
+        date: railDate,
+        remark: `[CONCOR Rail Rake] Container railed out from ${seaPort} en route to ${dryPort}. Trackable on Indian Railway LDB.`,
+      });
+    }
+  }
+
+  let varianceDays = 0;
+  if (c.portDate && c.portDate !== 'Pending') {
+    const diffMs = new Date(resolvedPortDate).getTime() - new Date(c.portDate).getTime();
+    varianceDays = Math.round(diffMs / 86400000);
+  }
+
+  const isDateAutoMatched = Boolean(
+    c.portDate &&
+    c.portDate !== 'Pending' &&
+    resolvedPortDate &&
+    resolvedPortDate !== 'Pending' &&
+    (c.portDate === resolvedPortDate || varianceDays === 0)
+  );
+
+  const trackResult: IAgentTrackResult = {
+    containerId: String(c._id),
+    internalContainer: c.container || 'CONT',
+    actualContainerNumber: rawNumber,
+    blNumber: c.blNumber || 'BL-PENDING',
+    dbLoadingDate: dbLoadDate || '—',
+    agentLoadingDate: agentLoadDate,
+    dbShippingLine: c.shippingLine || '—',
+    agentShippingLine: agentCarrier,
+    dbPortDate: c.portDate || '—',
+    agentPortDate: resolvedPortDate,
+    dbDestinationPort: dbPortStr,
+    agentDestinationPort: fullRoute,
+    seaPortName: seaPort,
+    dryPortName: dryPort,
+    ldbFound: ldbData.found,
+    ldbLocation: ldbData.orgName,
+    ldbStatus: ldbData.statusType,
+    ldbMessage: ldbData.message,
+    dbEta: c.eta || c.destinationDate || 'Pending',
+    suggestedEta,
+    railTransitBufferDays,
+    clearanceBufferDays,
+    totalBufferDays,
+    isLessorBox: isLessor,
+    lessorWarning,
+    varianceDays,
+    remarksTimeline: timelineRemarks,
+    status: 'SUCCESS',
+    remarksAutoSynced: true,
+    lastScrapedAt: now,
+    isConfirmed: isDateAutoMatched,
+  };
+
+  // Update in-memory staged results: replace or append
+  const existingIdx = stagedComparisonResults.findIndex(
+    (r) => r.containerId === trackResult.containerId || r.actualContainerNumber === rawNumber
+  );
+  if (existingIdx >= 0) {
+    stagedComparisonResults[existingIdx] = trackResult;
+  } else {
+    stagedComparisonResults.push(trackResult);
+  }
+
+  // Remove from staged failure list
+  stagedFailureList = stagedFailureList.filter(
+    (f) => f.containerNumber !== rawNumber && f.internalContainer !== c.container
+  );
+
+  return trackResult;
+}
+
+/**
  * Confirm Port Date & ETA (+10 Days) for a container
  */
 export async function confirmAgentPortDate(

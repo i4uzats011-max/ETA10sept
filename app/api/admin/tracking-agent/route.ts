@@ -4,6 +4,7 @@ import {
   getStagedComparison,
   runContainerTrackingAgent,
   confirmAgentPortDate,
+  trackSingleContainer,
 } from '@/lib/containerTrackingAgent';
 import ExcelJS from 'exceljs';
 
@@ -125,6 +126,16 @@ export async function POST(req: NextRequest) {
     if (action === 'run-now') {
       const summary = await runContainerTrackingAgent({ forceRun: true });
       return NextResponse.json({ success: true, ...summary });
+    }
+
+    if (action === 'retry-single' || action === 'track-single') {
+      const target = body.containerNumber || body.internalContainer || containerId;
+      if (!target) {
+        return NextResponse.json({ error: 'Container number or ID is required for single tracking' }, { status: 400 });
+      }
+      const trackResult = await trackSingleContainer(target);
+      const summary = await getStagedComparison();
+      return NextResponse.json({ success: true, result: trackResult, ...summary });
     }
 
     return NextResponse.json({ error: 'Invalid action' }, { status: 400 });
