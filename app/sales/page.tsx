@@ -31,6 +31,7 @@ import {
   Bell,
   X,
   Tag,
+  Copy,
 } from 'lucide-react';
 import SalesWhatsAppChat from '@/components/SalesWhatsAppChat';
 import SalesDiscrepancyModal from '@/components/SalesDiscrepancyModal';
@@ -84,6 +85,7 @@ export default function SalesPortalPage() {
   const [loadingData, setLoadingData] = useState(false);
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [mobileReceiptsView, setMobileReceiptsView] = useState<'cards' | 'table'>('cards');
 
   // Notifications State (Receipt-wise on login)
   const [notifications, setNotifications] = useState<any[]>([]);
@@ -712,7 +714,7 @@ export default function SalesPortalPage() {
             </div>
 
             {isSalesHeadOrDev && (
-              <div className="bg-slate-800 p-0.5 rounded-lg flex items-center border border-slate-700 text-xs shrink-0 overflow-x-auto">
+              <div className="hidden sm:flex bg-slate-800 p-0.5 rounded-lg items-center border border-slate-700 text-xs shrink-0 overflow-x-auto">
                 <button
                   onClick={() => setActiveTab('sheet')}
                   className={`px-3 py-1 rounded-md font-medium transition flex items-center space-x-1.5 shrink-0 ${
@@ -774,19 +776,19 @@ export default function SalesPortalPage() {
             {currentUser?.role === 'developer' && (
               <Link
                 href="/admin"
-                className="text-xs text-slate-300 hover:text-white px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded border border-slate-700 transition shrink-0"
+                className="hidden md:inline-flex text-xs text-slate-300 hover:text-white px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded border border-slate-700 transition shrink-0"
               >
                 Admin Dashboard
               </Link>
             )}
 
             {/* User Profile Pill */}
-            <div className="flex items-center space-x-2 bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700 text-xs shrink-0">
+            <div className="flex items-center space-x-2 bg-slate-800/80 px-2 py-1 rounded-lg border border-slate-700 text-xs shrink-0">
               <div className="w-6 h-6 rounded-full bg-emerald-600/30 text-emerald-400 flex items-center justify-center font-bold text-[11px]">
                 {(currentUser?.name || currentUser?.username || 'U')[0].toUpperCase()}
               </div>
-              <div className="flex flex-col text-left">
-                <span className="text-slate-200 font-semibold leading-tight text-[11px] truncate max-w-[110px]">
+              <div className="hidden xs:flex flex-col text-left">
+                <span className="text-slate-200 font-semibold leading-tight text-[11px] truncate max-w-[90px] sm:max-w-[110px]">
                   {currentUser?.name || currentUser?.username}
                 </span>
                 <span className="text-[9px] text-emerald-400 font-mono">
@@ -802,14 +804,74 @@ export default function SalesPortalPage() {
             {/* SOLID HIGH-PROMINENCE RED LOGOUT BUTTON */}
             <button
               onClick={() => setShowLogoutConfirm(true)}
-              className="px-3 py-1.5 bg-red-600 hover:bg-red-500 active:bg-red-700 text-white font-bold border border-red-500 rounded-lg text-xs transition flex items-center space-x-1.5 shadow-md shrink-0 cursor-pointer"
+              className="px-2.5 sm:px-3 py-1.5 bg-red-600 hover:bg-red-500 active:bg-red-700 text-white font-bold border border-red-500 rounded-lg text-xs transition flex items-center space-x-1 shadow-md shrink-0 cursor-pointer"
               title="Logout from Sales Portal"
             >
               <LogOut className="w-3.5 h-3.5 text-white" />
-              <span>Logout</span>
+              <span className="hidden xs:inline">Logout</span>
             </button>
           </div>
         </div>
+
+        {/* Mobile Sub-Navigation Bar (< sm screens) */}
+        {isSalesHeadOrDev && (
+          <div className="sm:hidden flex items-center space-x-1.5 overflow-x-auto scrollbar-none pt-2 mt-2 border-t border-slate-800">
+            <button
+              onClick={() => setActiveTab('sheet')}
+              className={`px-3 py-1.5 rounded-lg font-bold text-xs whitespace-nowrap transition flex items-center space-x-1.5 shrink-0 ${
+                activeTab === 'sheet'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-300 bg-slate-800 hover:text-white'
+              }`}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Working Sheet</span>
+            </button>
+            <button
+              onClick={() => setActiveTab('team')}
+              className={`px-3 py-1.5 rounded-lg font-bold text-xs whitespace-nowrap transition flex items-center space-x-1.5 shrink-0 ${
+                activeTab === 'team'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-300 bg-slate-800 hover:text-white'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>Team</span>
+            </button>
+            <button
+              onClick={() => setActiveTab('mismatch')}
+              className={`px-3 py-1.5 rounded-lg font-bold text-xs whitespace-nowrap transition flex items-center space-x-1.5 shrink-0 ${
+                activeTab === 'mismatch'
+                  ? 'bg-amber-600 text-white shadow-xs font-bold'
+                  : 'text-amber-400 bg-slate-800 hover:text-amber-200'
+              }`}
+            >
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-300" />
+              <span>Exception</span>
+              {mismatchBadgeCount > 0 && (
+                <span className="ml-1 px-1.5 py-0.2 bg-rose-600 text-white text-[10px] rounded-full font-bold">
+                  {mismatchBadgeCount}
+                </span>
+              )}
+            </button>
+            <button
+              onClick={() => setActiveTab('queries')}
+              className={`px-3 py-1.5 rounded-lg font-bold text-xs whitespace-nowrap transition flex items-center space-x-1.5 shrink-0 ${
+                activeTab === 'queries'
+                  ? 'bg-indigo-600 text-white shadow-xs font-bold'
+                  : 'text-indigo-300 bg-slate-800 hover:text-white'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5 text-indigo-300" />
+              <span>Queries</span>
+              {pendingQueriesCount > 0 && (
+                <span className="ml-1 px-1.5 py-0.2 bg-amber-500 text-white text-[10px] rounded-full font-bold animate-pulse">
+                  {pendingQueriesCount}
+                </span>
+              )}
+            </button>
+          </div>
+        )}
       </header>
 
       {/* Main Content Area */}
@@ -1058,58 +1120,148 @@ export default function SalesPortalPage() {
                 </div>
               </div>
 
-              {/* Quick Search within Loaded Data Bar */}
+              {/* Quick Search & Summary Metrics Bar */}
               {hasLoadedOnce && receipts.length > 0 && (
-                <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <span className="font-semibold text-slate-900">
-                      Loaded Receipts: <strong className="text-emerald-700">{summary.totalReceipts}</strong>
-                    </span>
-                    <span>|</span>
-                    <span>
-                      Total CTN: <strong>{summary.totalCtn}</strong>
-                    </span>
-                    <span>|</span>
-                    <span>
-                      Total CBM: <strong>{summary.totalCbm} m³</strong>
-                    </span>
-                    <span>|</span>
-                    <span>
-                      Total Wt: <strong>{summary.totalWeight} KG</strong>
-                    </span>
-                    <span>|</span>
-                    <span className="text-amber-800 font-semibold bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                      Avg KGS/CBM: <strong className="text-amber-900">{summary.avgKgsPerCbm}</strong>
-                    </span>
-                    <span>|</span>
-                    <span className="text-emerald-700 font-semibold">
-                      Available: {summary.availableCount}
-                    </span>
-                    <span>|</span>
-                    <span className="text-rose-700 font-semibold">
-                      On Hold: {summary.holdCount}
-                    </span>
+                <div className="pt-2 border-t border-slate-200 space-y-2.5">
+                  {/* MOBILE SUMMARY CARDS (< md screens) */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 md:hidden">
+                    <div className="bg-emerald-50/80 border border-emerald-200/80 p-2 rounded-xl text-center">
+                      <span className="text-[10px] text-emerald-800 font-bold uppercase block">Receipts</span>
+                      <span className="text-sm font-mono font-black text-emerald-950">{summary.totalReceipts}</span>
+                      <span className="text-[10px] text-slate-500 block font-mono">({summary.totalCtn} CTN)</span>
+                    </div>
+
+                    <div className="bg-slate-100/80 border border-slate-200 p-2 rounded-xl text-center">
+                      <span className="text-[10px] text-slate-600 font-bold uppercase block">CBM & Weight</span>
+                      <span className="text-xs font-mono font-bold text-slate-900 block">{summary.totalCbm} m³</span>
+                      <span className="text-[10px] font-mono text-slate-600 block">{summary.totalWeight} KG</span>
+                    </div>
+
+                    <div className={`p-2 rounded-xl text-center border ${
+                      summary.heavyCount > 0
+                        ? 'bg-amber-50 border-amber-300'
+                        : 'bg-slate-100/80 border-slate-200'
+                    }`}>
+                      <span className="text-[10px] text-amber-900 font-bold uppercase block">Avg KGS/CBM</span>
+                      <span className="text-sm font-mono font-black text-amber-950">{summary.avgKgsPerCbm}</span>
+                      {summary.heavyCount > 0 && (
+                        <span className="text-[9px] text-rose-700 font-bold block">{summary.heavyCount} Heavy</span>
+                      )}
+                    </div>
+
+                    <div className="bg-slate-100/80 border border-slate-200 p-2 rounded-xl text-center">
+                      <span className="text-[10px] text-slate-600 font-bold uppercase block">Status</span>
+                      <div className="text-[11px] font-bold">
+                        <span className="text-emerald-700">{summary.availableCount} Avail</span>
+                        <span className="mx-1 text-slate-300">/</span>
+                        <span className="text-rose-700">{summary.holdCount} Hold</span>
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="flex items-center space-x-2">
-                    <div className="relative w-48 sm:w-64">
-                      <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-slate-400" />
+                  {/* MOBILE CONTROLS ROW (< md screens) */}
+                  <div className="flex flex-col gap-2 md:hidden">
+                    <div className="relative w-full">
+                      <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
                       <input
                         type="text"
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="Type-search in sheet..."
-                        className="w-full pl-8 pr-3 py-1 bg-white border border-slate-300 rounded text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                        placeholder="Search receipt, marka, item, container..."
+                        className="w-full pl-9 pr-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-medium focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                       />
                     </div>
-                    <button
-                      onClick={handleExportExcel}
-                      className="px-3 py-1 bg-white hover:bg-slate-100 border border-slate-300 rounded text-xs font-semibold text-slate-700 flex items-center space-x-1 shadow-2xs transition"
-                      title="Download as Excel Sheet"
-                    >
-                      <Download className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>Export</span>
-                    </button>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="inline-flex rounded-lg border border-slate-300 p-0.5 bg-slate-100 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setMobileReceiptsView('cards')}
+                          className={`px-3 py-1 rounded-md font-bold text-xs transition ${
+                            mobileReceiptsView === 'cards'
+                              ? 'bg-emerald-600 text-white shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          📱 Cards
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMobileReceiptsView('table')}
+                          className={`px-3 py-1 rounded-md font-bold text-xs transition ${
+                            mobileReceiptsView === 'table'
+                              ? 'bg-emerald-600 text-white shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          📊 Table
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleExportExcel}
+                        className="px-3 py-1.5 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 flex items-center space-x-1.5 shadow-2xs transition"
+                        title="Download as Excel Sheet"
+                      >
+                        <Download className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Export Excel</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* DESKTOP SUMMARY & SEARCH BAR (>= md screens) */}
+                  <div className="hidden md:flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="font-semibold text-slate-900">
+                        Loaded Receipts: <strong className="text-emerald-700">{summary.totalReceipts}</strong>
+                      </span>
+                      <span>|</span>
+                      <span>
+                        Total CTN: <strong>{summary.totalCtn}</strong>
+                      </span>
+                      <span>|</span>
+                      <span>
+                        Total CBM: <strong>{summary.totalCbm} m³</strong>
+                      </span>
+                      <span>|</span>
+                      <span>
+                        Total Wt: <strong>{summary.totalWeight} KG</strong>
+                      </span>
+                      <span>|</span>
+                      <span className="text-amber-800 font-semibold bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                        Avg KGS/CBM: <strong className="text-amber-900">{summary.avgKgsPerCbm}</strong>
+                      </span>
+                      <span>|</span>
+                      <span className="text-emerald-700 font-semibold">
+                        Available: {summary.availableCount}
+                      </span>
+                      <span>|</span>
+                      <span className="text-rose-700 font-semibold">
+                        On Hold: {summary.holdCount}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center space-x-2">
+                      <div className="relative w-48 sm:w-64">
+                        <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-slate-400" />
+                        <input
+                          type="text"
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          placeholder="Type-search in sheet..."
+                          className="w-full pl-8 pr-3 py-1 bg-white border border-slate-300 rounded text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                        />
+                      </div>
+                      <button
+                        onClick={handleExportExcel}
+                        className="px-3 py-1 bg-white hover:bg-slate-100 border border-slate-300 rounded text-xs font-semibold text-slate-700 flex items-center space-x-1 shadow-2xs transition"
+                        title="Download as Excel Sheet"
+                      >
+                        <Download className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Export</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
@@ -1163,8 +1315,90 @@ export default function SalesPortalPage() {
                   </div>
                 </div>
 
-                {/* Table */}
-                <div className="overflow-x-auto max-h-[66vh] scrollbar-thin border border-slate-200 rounded-lg">
+                {/* Mobile Container Directory Cards (< md screens) */}
+                <div className="block md:hidden space-y-2.5 max-h-[66vh] overflow-y-auto p-1">
+                  {filteredContainers.length === 0 ? (
+                    <div className="py-8 text-center text-slate-500 text-xs bg-slate-50 rounded-xl border border-slate-200">
+                      No containers found matching &quot;{containerSearch}&quot;.
+                    </div>
+                  ) : (
+                    filteredContainers.map((c, idx) => {
+                      const isSelected = selectedContainers.includes(c.container);
+                      return (
+                        <div
+                          key={c.container}
+                          onClick={() => handleOpenSingleContainer(c.container)}
+                          className={`p-3 rounded-xl border transition shadow-2xs space-y-2 cursor-pointer ${
+                            isSelected
+                              ? 'bg-emerald-50/90 border-emerald-400 ring-2 ring-emerald-300'
+                              : 'bg-white border-slate-200 hover:border-emerald-300'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between">
+                            <div className="flex items-center space-x-2">
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => handleSelectContainerRow(c.container)}
+                                onClick={(e) => e.stopPropagation()}
+                                className="rounded text-emerald-600 focus:ring-emerald-500 h-4 w-4 cursor-pointer"
+                              />
+                              <div>
+                                <span className="font-mono font-black text-emerald-800 text-sm">
+                                  {c.container}
+                                </span>
+                                {c.containerNumber && c.containerNumber !== '—' && (
+                                  <div className="text-[10px] text-slate-500 font-mono">
+                                    Carrier: <span className="font-bold text-slate-700">{c.containerNumber}</span>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            <span className="text-xs font-mono font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full border border-emerald-200">
+                              ETA: {c.eta || 'Pending'}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2 text-[11px] bg-slate-50 p-2 rounded-lg text-slate-700">
+                            <div>
+                              <span className="text-slate-400 block text-[10px]">Loading Date</span>
+                              <span className="font-mono font-semibold">{c.loadingDate || '—'}</span>
+                            </div>
+                            <div>
+                              <span className="text-slate-400 block text-[10px]">Port</span>
+                              <span className="font-semibold truncate block">{c.portName || '—'}</span>
+                            </div>
+                            <div>
+                              <span className="text-slate-400 block text-[10px]">Total Cartons</span>
+                              <span className="font-mono font-bold text-slate-900">{c.totalQuantity || 0} CTN</span>
+                            </div>
+                            <div>
+                              <span className="text-slate-400 block text-[10px]">Last Update</span>
+                              <span className="font-mono text-slate-600">{c.lastUpdate || '—'}</span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleOpenSingleContainer(c.container);
+                              }}
+                              className="w-full py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-xs shadow-xs transition flex items-center justify-center space-x-1"
+                            >
+                              <FileSpreadsheet className="w-3.5 h-3.5" />
+                              <span>Open Cargo Sheet</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Desktop Table (>= md screens) */}
+                <div className="hidden md:block overflow-x-auto max-h-[66vh] scrollbar-thin border border-slate-200 rounded-lg">
                   <table className="w-full text-left border-collapse text-xs select-text">
                     <thead className="sticky top-0 z-10 bg-slate-900 text-white font-semibold text-[11px] uppercase tracking-wider">
                       <tr>
@@ -1310,7 +1544,339 @@ export default function SalesPortalPage() {
                     </button>
                   </div>
                 )}
-                <div className="overflow-x-auto max-h-[74vh] scrollbar-thin">
+                {/* MOBILE RECEIPTS CARD DECK (< md screens and when mobileReceiptsView === 'cards') */}
+                <div
+                  className={`space-y-3 p-3 max-h-[74vh] overflow-y-auto bg-slate-50/70 ${
+                    mobileReceiptsView === 'cards' ? 'block md:hidden' : 'hidden'
+                  }`}
+                >
+                  {filteredReceipts.map((row, idx) => {
+                    const rowNum = idx + 1;
+                    const isHold = row.salesStatus === 'Hold';
+                    const isAvailable = row.salesStatus === 'Available to Deliver';
+                    const hasDisc = row.salesDiscrepancy?.hasDiscrepancy;
+                    const discStatus = row.salesDiscrepancy?.status || 'Pending';
+
+                    const rateKey = `${row.receipt}_rate`;
+                    const personKey = `${row.receipt}_salesPerson`;
+                    const remarksKey = `${row.receipt}_remarks`;
+
+                    const w = parseMetricNumber(row.weight);
+                    const v = parseMetricNumber(row.volume);
+                    const ratio = v > 0 && w > 0 ? (w / v).toFixed(1) : '—';
+                    const isHeavy = v > 0 && w / v > 200;
+
+                    return (
+                      <div
+                        key={row.receipt}
+                        className={`p-3.5 rounded-2xl border transition shadow-2xs space-y-3 ${
+                          isHold
+                            ? 'bg-rose-50/80 border-rose-300 ring-1 ring-rose-200'
+                            : isAvailable
+                            ? 'bg-emerald-50/70 border-emerald-300 ring-1 ring-emerald-200'
+                            : 'bg-white border-slate-200'
+                        }`}
+                      >
+                        {/* Header: Row #, Receipt #, Date & Status Badge */}
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="flex items-center space-x-1.5">
+                              <span className="text-[10px] text-slate-400 font-mono bg-slate-100 px-1 rounded">
+                                #{rowNum}
+                              </span>
+                              <span className="font-mono font-black text-slate-900 text-sm">
+                                {row.receipt}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard.writeText(row.receipt);
+                                }}
+                                className="text-slate-400 hover:text-slate-700 p-0.5"
+                                title="Copy Receipt Number"
+                              >
+                                <Copy className="w-3 h-3" />
+                              </button>
+                            </div>
+                            <div className="text-[10px] text-slate-500 font-mono mt-0.5">
+                              Date: <strong className="text-slate-700">{row.date || 'N/A'}</strong>
+                              {row.warehouse && <span className="ml-1 text-slate-400">({row.warehouse})</span>}
+                            </div>
+                          </div>
+
+                          <div>
+                            {isSalesHeadOrDev ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setHoldTarget({
+                                    receipt: row.receipt,
+                                    warehouse: row.warehouse,
+                                    currentStatus: row.salesStatus,
+                                    currentHoldReason: row.holdReason,
+                                  });
+                                  setHoldModalOpen(true);
+                                }}
+                                className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider transition flex items-center space-x-1 shadow-2xs ${
+                                  isHold
+                                    ? 'bg-rose-100 text-rose-800 border border-rose-300 hover:bg-rose-200'
+                                    : isAvailable
+                                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 hover:bg-emerald-200'
+                                    : 'bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100'
+                                }`}
+                              >
+                                {isHold ? (
+                                  <>
+                                    <PauseCircle className="w-3 h-3 text-rose-600" />
+                                    <span>HOLD</span>
+                                  </>
+                                ) : isAvailable ? (
+                                  <>
+                                    <Truck className="w-3 h-3 text-emerald-600" />
+                                    <span>AVAILABLE</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <RotateCcw className="w-3 h-3 text-blue-600" />
+                                    <span>NORMAL</span>
+                                  </>
+                                )}
+                              </button>
+                            ) : (
+                              <span
+                                className={`px-2.5 py-0.5 rounded text-[10px] font-bold ${
+                                  isHold
+                                    ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                                    : isAvailable
+                                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                    : 'bg-blue-50 text-blue-800 border border-blue-200'
+                                }`}
+                              >
+                                {row.salesStatus || 'Normal'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Marka & Commodity / Item Name */}
+                        <div className="space-y-1">
+                          <div className="flex items-center space-x-2">
+                            <span className="text-[10px] text-slate-500 font-semibold uppercase">Marka:</span>
+                            <span className="font-bold text-xs px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-300 font-mono">
+                              {row.mainMarka || row.subMarka || '—'}
+                            </span>
+                          </div>
+                          <p className="text-xs font-semibold text-slate-900 leading-snug">
+                            {row.commodity || 'N/A'}
+                          </p>
+                          {row.chinese && (
+                            <p className="text-[10px] text-slate-400 font-sans">{row.chinese}</p>
+                          )}
+                        </div>
+
+                        {/* Logistics Details (Container, Loading Date, ETA) */}
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] bg-slate-100/70 p-2 rounded-xl text-slate-700">
+                          {row.container ? (
+                            <span className="font-mono font-bold text-blue-800">
+                              📦 {row.container} {row.containerNumber ? `(${row.containerNumber})` : ''}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 italic">Not Loaded</span>
+                          )}
+                          <span>•</span>
+                          <span>ETA: <strong className="text-emerald-800 font-mono">{row.eta || 'Pending'}</strong></span>
+                          <span>•</span>
+                          <span>Load: <strong className="text-slate-600 font-mono">{row.loadingDate || '—'}</strong></span>
+                        </div>
+
+                        {/* Cargo Metrics 4-Grid */}
+                        <div className="grid grid-cols-4 gap-1 p-2 bg-white border border-slate-200 rounded-xl text-center text-xs">
+                          <div>
+                            <span className="text-[10px] text-slate-400 block font-medium">CTN</span>
+                            <span className="font-mono font-black text-slate-900">{row.quantity || 0}</span>
+                          </div>
+                          <div className="border-x border-slate-100">
+                            <span className="text-[10px] text-slate-400 block font-medium">CBM</span>
+                            <span className="font-mono font-bold text-slate-800">{row.volume || '0'}</span>
+                          </div>
+                          <div className="border-r border-slate-100">
+                            <span className="text-[10px] text-slate-400 block font-medium">WT (KG)</span>
+                            <span className="font-mono font-bold text-slate-800">{row.weight || '0'}</span>
+                          </div>
+                          <div className={isHeavy ? 'bg-red-50 rounded' : ''}>
+                            <span className="text-[10px] text-slate-400 block font-medium">KGS/CBM</span>
+                            <span className={`font-mono font-bold ${isHeavy ? 'text-red-700 font-black' : 'text-slate-900'}`}>
+                              {ratio}
+                            </span>
+                            {isHeavy && <span className="text-[8px] bg-red-600 text-white px-1 rounded block mt-0.5">HEAVY</span>}
+                          </div>
+                        </div>
+
+                        {/* Inline Controls (Rate, Salesperson, Remarks) */}
+                        <div className="space-y-2 bg-slate-50/80 p-2.5 rounded-xl border border-slate-200/80 text-xs">
+                          {/* Rate input */}
+                          <div className="flex items-center space-x-2">
+                            <label className="text-[11px] font-bold text-slate-700 w-16 shrink-0">
+                              Rate {isSalesHeadOrDev ? '✏️' : '🔒'}:
+                            </label>
+                            {isSalesHeadOrDev ? (
+                              <div className="flex-1 flex items-center space-x-1">
+                                <input
+                                  type="text"
+                                  defaultValue={row.rate || ''}
+                                  onBlur={(e) => {
+                                    if (e.target.value !== (row.rate || '')) {
+                                      handleCellSave(row.receipt, row.warehouse, 'rate', e.target.value);
+                                    }
+                                  }}
+                                  placeholder="Enter rate..."
+                                  className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                                />
+                                {savingCells[rateKey] && <span className="text-amber-600 animate-pulse text-xs">💾</span>}
+                                {savedSuccessCells[rateKey] && <span className="text-emerald-600 font-bold text-xs">✓</span>}
+                              </div>
+                            ) : (
+                              <span className="font-bold text-emerald-800">{row.rate || 'Unassigned'}</span>
+                            )}
+                          </div>
+
+                          {/* Sales Person select */}
+                          <div className="flex items-center space-x-2">
+                            <label className="text-[11px] font-bold text-slate-700 w-16 shrink-0">
+                              Person 👤:
+                            </label>
+                            {isSalesHeadOrDev ? (
+                              <div className="flex-1 flex items-center space-x-1">
+                                <select
+                                  defaultValue={row.salesPerson || ''}
+                                  onChange={(e) => handleCellSave(row.receipt, row.warehouse, 'salesPerson', e.target.value)}
+                                  className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                                >
+                                  <option value="">-- Assign Person --</option>
+                                  {salesTeam.map((sp) => (
+                                    <option key={sp.username} value={sp.name || sp.username}>
+                                      {sp.name || sp.username}
+                                    </option>
+                                  ))}
+                                </select>
+                                {savingCells[personKey] && <span className="text-amber-600 animate-pulse text-xs">💾</span>}
+                                {savedSuccessCells[personKey] && <span className="text-emerald-600 font-bold text-xs">✓</span>}
+                              </div>
+                            ) : (
+                              <span className="font-medium text-slate-800">{row.salesPerson || 'Unassigned'}</span>
+                            )}
+                          </div>
+
+                          {/* Remarks input */}
+                          <div className="flex items-center space-x-2">
+                            <label className="text-[11px] font-bold text-slate-700 w-16 shrink-0">
+                              Remarks 💬:
+                            </label>
+                            {isSalesHeadOrDev ? (
+                              <div className="flex-1 flex items-center space-x-1">
+                                <input
+                                  type="text"
+                                  defaultValue={row.salesRemarks || ''}
+                                  onBlur={(e) => {
+                                    if (e.target.value !== (row.salesRemarks || '')) {
+                                      handleCellSave(row.receipt, row.warehouse, 'remarks', e.target.value);
+                                    }
+                                  }}
+                                  placeholder="Type remark..."
+                                  className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                                />
+                                {savingCells[remarksKey] && <span className="text-amber-600 animate-pulse text-xs">💾</span>}
+                                {savedSuccessCells[remarksKey] && <span className="text-emerald-600 font-bold text-xs">✓</span>}
+                              </div>
+                            ) : (
+                              <span className="text-slate-700">{row.salesRemarks || '—'}</span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Hold reason notice if any */}
+                        {row.holdReason && isHold && (
+                          <div className="text-[11px] text-rose-800 bg-rose-100/80 border border-rose-200 p-2 rounded-lg">
+                            <strong>Hold Reason:</strong> {row.holdReason}
+                          </div>
+                        )}
+
+                        {/* Bottom Actions: Discrepancy & WhatsApp Chat */}
+                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200">
+                          <div>
+                            {hasDisc ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDiscrepancyTarget({
+                                    receipt: row.receipt,
+                                    warehouse: row.warehouse,
+                                    volume: row.volume,
+                                    weight: row.weight,
+                                    quantity: row.quantity,
+                                    commodity: row.commodity,
+                                    mainMarka: row.mainMarka,
+                                    existingDiscrepancy: row.salesDiscrepancy,
+                                  });
+                                  setDiscrepancyModalOpen(true);
+                                }}
+                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center space-x-1 transition shadow-2xs ${
+                                  discStatus === 'Approved'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : discStatus === 'Rejected'
+                                    ? 'bg-slate-200 text-slate-700'
+                                    : 'bg-amber-100 text-amber-800 border border-amber-300'
+                                }`}
+                              >
+                                <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                                <span>{discStatus === 'Approved' ? 'Resolved' : `Act ${row.salesDiscrepancy.actualCbm || ''} CBM`}</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDiscrepancyTarget({
+                                    receipt: row.receipt,
+                                    warehouse: row.warehouse,
+                                    volume: row.volume,
+                                    weight: row.weight,
+                                    quantity: row.quantity,
+                                    commodity: row.commodity,
+                                    mainMarka: row.mainMarka,
+                                  });
+                                  setDiscrepancyModalOpen(true);
+                                }}
+                                className="px-2.5 py-1.5 bg-slate-100 hover:bg-amber-50 text-slate-700 border border-slate-300 rounded-lg text-[11px] font-semibold transition flex items-center space-x-1"
+                              >
+                                <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
+                                <span>Report Wrong</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setChatReceiptNo(row.receipt);
+                              setChatContainerNo(row.container);
+                              setChatPartnerName(row.salesPerson || 'Sales Team');
+                              setChatModalOpen(true);
+                            }}
+                            className="px-3.5 py-1.5 bg-[#075E54] hover:bg-[#128C7E] text-white rounded-lg shadow-xs transition flex items-center space-x-1.5 text-xs font-bold cursor-pointer"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            <span>WhatsApp</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* DESKTOP TABLE (>= md screens or when mobileReceiptsView === 'table') */}
+                <div className={`overflow-x-auto max-h-[74vh] scrollbar-thin ${
+                  mobileReceiptsView === 'cards' ? 'hidden md:block' : 'block'
+                }`}>
                   <table className="w-full text-left border-collapse text-xs select-text">
                     {/* Sticky Table Header (Google Sheet Green Styling) */}
                     <thead className="sticky top-0 z-20 bg-[#0f5132] text-white font-semibold text-[11px] tracking-wide uppercase shadow-sm">
