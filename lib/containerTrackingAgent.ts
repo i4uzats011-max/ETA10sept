@@ -397,6 +397,14 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         varianceDays = Math.round(diffMs / 86400000);
       }
 
+      const isDateAutoMatched = Boolean(
+        c.portDate &&
+        c.portDate !== 'Pending' &&
+        resolvedPortDate &&
+        resolvedPortDate !== 'Pending' &&
+        (c.portDate === resolvedPortDate || varianceDays === 0)
+      );
+
       results.push({
         containerId: String(c._id),
         internalContainer: c.container || 'CONT',
@@ -428,7 +436,7 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         status: 'SUCCESS',
         remarksAutoSynced: true,
         lastScrapedAt: now,
-        isConfirmed: false,
+        isConfirmed: isDateAutoMatched,
       });
     } catch (err: any) {
       failures.push({
