@@ -1218,9 +1218,228 @@ export default function OperationsPortalPage() {
               </div>
             )}
 
-            {/* Container Fleet Table */}
+            {/* Container Fleet Table & Mobile Cards */}
             <div className="bg-white rounded-2xl shadow-xs border border-slate-300 overflow-hidden">
-              <div className="overflow-x-auto max-h-[75vh] scrollbar-thin">
+              
+              {/* MOBILE CARDS VIEW (< md screens) */}
+              <div className="block md:hidden p-3 space-y-3 bg-slate-50/70 max-h-[75vh] overflow-y-auto">
+                {loadingFleet ? (
+                  <div className="py-12 text-center text-slate-500 bg-white rounded-xl border border-slate-200">
+                    <div className="flex flex-col items-center justify-center space-y-2">
+                      <RefreshCw className="w-6 h-6 text-orange-500 animate-spin" />
+                      <span className="text-xs font-semibold">Loading Container Fleet...</span>
+                    </div>
+                  </div>
+                ) : filteredFleetContainers.length === 0 ? (
+                  <div className="py-12 text-center text-slate-500 bg-white rounded-xl border border-slate-200 text-xs">
+                    No containers found matching the filter criteria.
+                  </div>
+                ) : (
+                  filteredFleetContainers.map((c, idx) => {
+                    const isDelivered = c.isDelivered;
+                    const isSelected = selectedFleetContainers.includes(c.container);
+                    const remarksCount = Array.isArray(c.remarks) ? c.remarks.length : 0;
+                    const simplified = getSimplifiedRemark(c.latestRemark);
+                    const portInfo = getCompactPortDisplay(c.portName, c.destination);
+
+                    return (
+                      <div
+                        key={c.container}
+                        onClick={() => handleToggleFleetContainer(c.container)}
+                        className={`p-3.5 rounded-2xl border transition shadow-2xs space-y-2.5 cursor-pointer ${
+                          isSelected
+                            ? 'bg-orange-50/90 border-orange-400 ring-2 ring-orange-300'
+                            : isDelivered
+                            ? 'bg-emerald-50/40 border-emerald-200'
+                            : 'bg-white border-slate-200 hover:border-orange-300'
+                        }`}
+                      >
+                        {/* Top Row: Checkbox, Container Alias, Carrier & Status */}
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center space-x-2">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => handleToggleFleetContainer(c.container)}
+                              onClick={(e) => e.stopPropagation()}
+                              className="rounded text-orange-600 focus:ring-orange-500 h-4 w-4 cursor-pointer"
+                            />
+                            <div>
+                              <div className="flex items-center space-x-1.5">
+                                <span className="font-mono font-black text-slate-900 text-sm">
+                                  {c.container}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    navigator.clipboard.writeText(c.container);
+                                    showToast(`Copied ${c.container}!`);
+                                  }}
+                                  className="text-slate-400 hover:text-slate-700 p-0.5"
+                                  title="Copy Container"
+                                >
+                                  <Copy className="w-3 h-3" />
+                                </button>
+                              </div>
+                              {c.containerNumber && c.containerNumber !== '—' && (
+                                <div className="text-[10px] text-slate-500 font-mono">
+                                  Carrier: <span className="font-bold text-slate-700">{c.containerNumber}</span>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-col items-end space-y-1">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
+                                isDelivered
+                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                  : c.status?.toLowerCase().includes('arrived')
+                                  ? 'bg-blue-100 text-blue-800 border border-blue-300'
+                                  : c.status?.toLowerCase().includes('custom')
+                                  ? 'bg-purple-100 text-purple-800 border border-purple-300'
+                                  : 'bg-amber-100 text-amber-800 border border-amber-300'
+                              }`}
+                            >
+                              {c.status}
+                            </span>
+                            <span className="text-[10px] font-mono text-slate-400">
+                              {c.shippingLine || 'MSC'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Location & Simplified Remark Milestone */}
+                        <div className="bg-amber-50/70 border border-amber-200/80 rounded-xl p-2 text-xs space-y-1">
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="font-bold text-amber-900 uppercase tracking-wide">
+                              Current Milestone:
+                            </span>
+                            {remarksCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setRemarksModalContainer(c);
+                                }}
+                                className="text-orange-700 hover:text-orange-900 font-bold underline cursor-pointer"
+                              >
+                                History ({remarksCount})
+                              </button>
+                            )}
+                          </div>
+                          <p className="font-semibold text-slate-900 text-xs">
+                            {simplified.summary}
+                          </p>
+                        </div>
+
+                        {/* Route / Port Display */}
+                        <div className="flex items-center space-x-1 text-xs text-slate-700 bg-slate-100/70 p-2 rounded-xl">
+                          <Anchor className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                          <span className="font-bold text-slate-900">{portInfo.seaPort}</span>
+                          {portInfo.finalDest && (
+                            <>
+                              <span className="text-slate-400">➔</span>
+                              <Navigation className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                              <span className="font-semibold text-blue-900">{portInfo.finalDest}</span>
+                            </>
+                          )}
+                        </div>
+
+                        {/* Dates Group: ETA, Port Date, Loading Date */}
+                        <div className="grid grid-cols-3 gap-1.5 p-2 bg-orange-50/40 border border-orange-200/60 rounded-xl text-center">
+                          <div>
+                            <span className="text-[10px] text-orange-900 font-bold block">ETA</span>
+                            <span className="text-xs font-mono font-black text-orange-800 block">
+                              {c.eta}
+                            </span>
+                            {c.daysRemaining !== null && !isDelivered && (
+                              <span
+                                className={`text-[9px] font-bold px-1 rounded ${
+                                  c.daysRemaining <= 0
+                                    ? 'bg-rose-100 text-rose-700'
+                                    : c.daysRemaining <= 3
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-emerald-100 text-emerald-800'
+                                }`}
+                              >
+                                {c.daysRemaining <= 0 ? 'Arrived' : `${c.daysRemaining}d left`}
+                              </span>
+                            )}
+                          </div>
+                          <div className="border-x border-orange-200/80 px-1">
+                            <span className="text-[10px] text-slate-500 block font-medium">Port Date</span>
+                            <span className="text-xs font-mono text-slate-800 block font-semibold">
+                              {c.portDate || '—'}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[10px] text-slate-500 block font-medium">Loading Date</span>
+                            <span className="text-xs font-mono text-slate-800 block font-semibold">
+                              {c.loadingDate || '—'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Cargo Metrics Group: Total CTN, Total CBM, Total WT */}
+                        <div className="grid grid-cols-3 gap-1.5 p-2 bg-slate-100/60 rounded-xl text-center text-xs">
+                          <div>
+                            <span className="text-[10px] text-slate-500 block">Total CTN</span>
+                            <span className="font-mono font-bold text-slate-900">
+                              {c.totalCartons}
+                            </span>
+                          </div>
+                          <div className="border-x border-slate-200 px-1">
+                            <span className="text-[10px] text-slate-500 block">Volume (CBM)</span>
+                            <span className="font-mono font-bold text-slate-900">
+                              {c.totalVolume}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[10px] text-slate-500 block">Weight (KG)</span>
+                            <span className="font-mono font-bold text-slate-900">
+                              {c.totalWeight || '—'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Mobile Actions */}
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenDrilldown(c.container);
+                            }}
+                            className="flex-1 py-1.5 bg-orange-600 hover:bg-orange-700 text-white rounded-lg font-bold text-xs shadow-xs transition flex items-center justify-center space-x-1.5 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Quick Cargo Sheet</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedContainers([c.container]);
+                              setActiveTab('container_wise');
+                              setContainerViewMode('sheet');
+                              executeLoadReceipts('container', undefined, [c.container], undefined);
+                            }}
+                            className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold text-xs shadow-xs transition flex items-center space-x-1 cursor-pointer"
+                          >
+                            <FileSpreadsheet className="w-3.5 h-3.5" />
+                            <span>Sheet</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* DESKTOP TABLE VIEW (>= md screens) */}
+              <div className="hidden md:block overflow-x-auto max-h-[75vh] scrollbar-thin">
                 <table className="w-full text-left border-collapse text-xs select-text">
                   <thead className="sticky top-0 z-20 bg-slate-900 text-white font-semibold text-[11px] tracking-wide uppercase shadow-md">
                     <tr>
@@ -1241,27 +1460,27 @@ export default function OperationsPortalPage() {
                       <th className="py-3 px-3 border-r border-slate-800 whitespace-nowrap bg-slate-950 font-bold text-orange-300">
                         CONTAINER NO.
                       </th>
-                      <th className="py-3 px-3 border-r border-slate-800 whitespace-nowrap">CONTAINER STATUS</th>
-                      <th className="py-3 px-3 border-r border-slate-800 whitespace-nowrap">PORT NAME</th>
-                      <th className="py-3 px-3 border-r border-slate-800 min-w-[220px] bg-slate-950 text-amber-300 font-bold">
-                        REMARKS (CURRENT STATUS) 💬
+                      <th className="py-3 px-3 border-r border-slate-800 min-w-[200px]">
+                        STATUS & LOCATION 💬
+                      </th>
+                      <th className="py-3 px-3 border-r border-slate-800 whitespace-nowrap">
+                        PORT & ROUTE ⚓
                       </th>
                       <th className="py-3 px-3 border-r border-slate-800 whitespace-nowrap bg-orange-950/80 text-orange-200 font-bold">
-                        ETA
+                        DATES (ETA • PORT • LOADING) 📅
                       </th>
-                      <th className="py-3 px-3 border-r border-slate-800 whitespace-nowrap">PORT DATE</th>
-                      <th className="py-3 px-3 border-r border-slate-800 whitespace-nowrap">DESTINATION</th>
-                      <th className="py-3 px-3 border-r border-slate-800 text-right whitespace-nowrap">TOTAL CTN</th>
-                      <th className="py-3 px-3 border-r border-slate-800 text-right whitespace-nowrap">CBM</th>
-                      <th className="py-3 px-3 border-r border-slate-800 whitespace-nowrap">SHIPPING LINE</th>
-                      <th className="py-3 px-3 border-r border-slate-800 whitespace-nowrap">LOADING DATE</th>
-                      <th className="py-3 px-3 text-center whitespace-nowrap bg-slate-950">ACTION</th>
+                      <th className="py-3 px-3 border-r border-slate-800 text-right whitespace-nowrap bg-slate-950 text-slate-200">
+                        CARGO METRICS (CTN • CBM • WT) 📦
+                      </th>
+                      <th className="py-3 px-3 text-center whitespace-nowrap bg-slate-950">
+                        ACTION
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
                     {loadingFleet ? (
                       <tr>
-                        <td colSpan={13} className="py-12 text-center text-slate-500">
+                        <td colSpan={7} className="py-12 text-center text-slate-500">
                           <div className="flex flex-col items-center justify-center space-y-2">
                             <RefreshCw className="w-6 h-6 text-orange-500 animate-spin" />
                             <span className="text-xs font-semibold">Loading Container Fleet...</span>
@@ -1270,7 +1489,7 @@ export default function OperationsPortalPage() {
                       </tr>
                     ) : filteredFleetContainers.length === 0 ? (
                       <tr>
-                        <td colSpan={13} className="py-12 text-center text-slate-500">
+                        <td colSpan={7} className="py-12 text-center text-slate-500">
                           No containers found matching the filter criteria.
                         </td>
                       </tr>
@@ -1278,8 +1497,9 @@ export default function OperationsPortalPage() {
                       filteredFleetContainers.map((c, idx) => {
                         const isDelivered = c.isDelivered;
                         const isSelected = selectedFleetContainers.includes(c.container);
-                        const hasLatestRemark = Boolean(c.latestRemark?.remarks);
                         const remarksCount = Array.isArray(c.remarks) ? c.remarks.length : 0;
+                        const simplified = getSimplifiedRemark(c.latestRemark);
+                        const portInfo = getCompactPortDisplay(c.portName, c.destination);
 
                         return (
                           <tr
@@ -1311,16 +1531,18 @@ export default function OperationsPortalPage() {
                               </div>
                             </td>
 
-                            {/* 1. CONTAINER NO. (Alias & Actual Carrier Number) */}
+                            {/* 1. CONTAINER NO. (Alias & Actual Carrier Number & Shipping Line) */}
                             <td className="py-2.5 px-3 border-r border-slate-200 whitespace-nowrap font-mono">
                               <div className="flex items-center space-x-1.5">
                                 <span className="font-black text-slate-900 text-xs">{c.container}</span>
                                 <button
-                                  onClick={() => {
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
                                     navigator.clipboard.writeText(c.container);
                                     showToast(`Copied ${c.container}!`);
                                   }}
-                                  className="text-slate-400 hover:text-slate-700"
+                                  className="text-slate-400 hover:text-slate-700 p-0.5"
                                   title="Copy Container Alias"
                                 >
                                   <Copy className="w-3 h-3" />
@@ -1331,118 +1553,106 @@ export default function OperationsPortalPage() {
                                   Carrier: <span className="text-slate-700 font-bold">{c.containerNumber}</span>
                                 </div>
                               )}
+                              <div className="text-[9px] text-slate-400 font-sans">
+                                Line: {c.shippingLine || 'MSC'}
+                              </div>
                             </td>
 
-                            {/* 2. CONTAINER STATUS */}
+                            {/* 2. STATUS & SIMPLIFIED REMARKS (With History Modal Button) */}
+                            <td className="py-2.5 px-3 border-r border-slate-200 min-w-[200px]">
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between gap-1">
+                                  <span
+                                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
+                                      isDelivered
+                                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                        : c.status?.toLowerCase().includes('arrived')
+                                        ? 'bg-blue-100 text-blue-800 border border-blue-300'
+                                        : c.status?.toLowerCase().includes('custom')
+                                        ? 'bg-purple-100 text-purple-800 border border-purple-300'
+                                        : 'bg-amber-100 text-amber-800 border border-amber-300'
+                                    }`}
+                                  >
+                                    {c.status}
+                                  </span>
+
+                                  {remarksCount > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setRemarksModalContainer(c);
+                                      }}
+                                      className="text-[10px] text-orange-600 hover:text-orange-800 font-bold underline cursor-pointer"
+                                    >
+                                      History ({remarksCount})
+                                    </button>
+                                  )}
+                                </div>
+
+                                <div className="text-xs font-semibold text-slate-900 bg-amber-50/70 border border-amber-200/80 rounded-lg p-1.5 leading-snug">
+                                  {simplified.summary}
+                                </div>
+                              </div>
+                            </td>
+
+                            {/* 3. COMPACT PORT & ROUTE */}
                             <td className="py-2.5 px-3 border-r border-slate-200 whitespace-nowrap">
-                              <span
-                                className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                                  isDelivered
-                                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                                    : c.status?.toLowerCase().includes('arrived')
-                                    ? 'bg-blue-100 text-blue-800 border border-blue-300'
-                                    : c.status?.toLowerCase().includes('custom')
-                                    ? 'bg-purple-100 text-purple-800 border border-purple-300'
-                                    : 'bg-amber-100 text-amber-800 border border-amber-300'
-                                }`}
-                              >
-                                {c.status}
-                              </span>
-                            </td>
-
-                            {/* 3. PORT NAME */}
-                            <td className="py-2.5 px-3 border-r border-slate-200 whitespace-nowrap font-medium text-slate-800">
-                              <div className="flex items-center space-x-1">
-                                <Anchor className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                <span>{c.portName}</span>
+                              <div className="space-y-0.5">
+                                <div className="flex items-center space-x-1 text-slate-900 font-bold text-xs">
+                                  <Anchor className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                                  <span>{portInfo.seaPort}</span>
+                                </div>
+                                {portInfo.finalDest && (
+                                  <div className="flex items-center space-x-1 text-[11px] text-blue-700 font-medium">
+                                    <span className="text-slate-400">➔</span>
+                                    <Navigation className="w-3 h-3 text-blue-500 shrink-0" />
+                                    <span>{portInfo.finalDest}</span>
+                                  </div>
+                                )}
                               </div>
                             </td>
 
-                            {/* 4. REMARKS (CURRENT STATUS) - "SHOW LAST STATUS" */}
-                            <td className="py-2.5 px-3 border-r border-slate-200 min-w-[220px]">
-                              {hasLatestRemark ? (
-                                <div className="space-y-1">
-                                  <div className="text-xs font-semibold text-slate-900 bg-amber-50/80 border border-amber-200/80 rounded-lg p-1.5 leading-snug">
-                                    <span className="text-[10px] font-bold uppercase text-amber-800 block">
-                                      Latest Status:
+                            {/* 4. DATES TRIO (ETA • Port Date • Loading Date) */}
+                            <td className="py-2.5 px-3 border-r border-slate-200 whitespace-nowrap font-mono bg-orange-50/20">
+                              <div className="space-y-0.5">
+                                <div className="flex items-center space-x-1.5">
+                                  <span className="text-orange-950 font-black text-xs">{c.eta}</span>
+                                  {c.daysRemaining !== null && !isDelivered && (
+                                    <span
+                                      className={`text-[9px] font-bold px-1.5 py-0.2 rounded ${
+                                        c.daysRemaining <= 0
+                                          ? 'bg-rose-100 text-rose-700 border border-rose-300'
+                                          : c.daysRemaining <= 3
+                                          ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                          : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                      }`}
+                                    >
+                                      {c.daysRemaining <= 0 ? 'Arrived' : `${c.daysRemaining}d left`}
                                     </span>
-                                    {c.latestRemark.remarks}
-                                  </div>
-                                  <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono">
-                                    <span>
-                                      {c.latestRemark.date} ({c.latestRemark.createdBy})
-                                    </span>
-                                    {remarksCount > 1 && (
-                                      <button
-                                        onClick={() => setRemarksModalContainer(c)}
-                                        className="text-orange-600 hover:text-orange-800 font-bold underline ml-2"
-                                      >
-                                        History ({remarksCount})
-                                      </button>
-                                    )}
-                                  </div>
+                                  )}
                                 </div>
-                              ) : (
-                                <div className="text-slate-400 text-xs italic">
-                                  <span>No special remark recorded</span>
+                                <div className="text-[10px] text-slate-500 flex items-center space-x-2">
+                                  <span>Port: <strong className="text-slate-700">{c.portDate || '—'}</strong></span>
+                                  <span>•</span>
+                                  <span>Load: <strong className="text-slate-700">{c.loadingDate || '—'}</strong></span>
                                 </div>
-                              )}
-                            </td>
-
-                            {/* 5. ETA */}
-                            <td className="py-2.5 px-3 border-r border-slate-200 whitespace-nowrap font-mono">
-                              <div className="font-bold text-orange-700 text-xs">{c.eta}</div>
-                              {c.daysRemaining !== null && !isDelivered && (
-                                <div
-                                  className={`text-[10px] font-bold ${
-                                    c.daysRemaining <= 0
-                                      ? 'text-rose-600'
-                                      : c.daysRemaining <= 3
-                                      ? 'text-amber-600'
-                                      : 'text-emerald-600'
-                                  }`}
-                                >
-                                  {c.daysRemaining <= 0
-                                    ? 'Arrived / Overdue'
-                                    : `${c.daysRemaining} days left`}
-                                </div>
-                              )}
-                            </td>
-
-                            {/* 6. PORT DATE */}
-                            <td className="py-2.5 px-3 border-r border-slate-200 whitespace-nowrap font-mono font-medium text-slate-700">
-                              {c.portDate}
-                            </td>
-
-                            {/* 7. DESTINATION */}
-                            <td className="py-2.5 px-3 border-r border-slate-200 whitespace-nowrap text-slate-800 font-medium">
-                              <div className="flex items-center space-x-1">
-                                <Navigation className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                <span>{c.destination}</span>
                               </div>
                             </td>
 
-                            {/* Total CTN */}
-                            <td className="py-2.5 px-3 border-r border-slate-200 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
-                              {c.totalCartons}
+                            {/* 5. CARGO METRICS TRIO (Total CTN • CBM • WT) */}
+                            <td className="py-2.5 px-3 border-r border-slate-200 text-right font-mono whitespace-nowrap">
+                              <div className="text-xs font-black text-slate-900">
+                                {c.totalCartons} <span className="text-[10px] font-normal text-slate-500">CTN</span>
+                              </div>
+                              <div className="text-[10px] text-slate-600 flex items-center justify-end space-x-1.5">
+                                <span>{c.totalVolume} CBM</span>
+                                <span>•</span>
+                                <span>{c.totalWeight || '—'} KG</span>
+                              </div>
                             </td>
 
-                            {/* Total Volume */}
-                            <td className="py-2.5 px-3 border-r border-slate-200 text-right font-mono text-slate-700 whitespace-nowrap">
-                              {c.totalVolume} CBM
-                            </td>
-
-                            {/* Shipping Line */}
-                            <td className="py-2.5 px-3 border-r border-slate-200 whitespace-nowrap font-mono text-slate-700">
-                              {c.shippingLine || 'MSC'}
-                            </td>
-
-                            {/* Loading Date */}
-                            <td className="py-2.5 px-3 border-r border-slate-200 whitespace-nowrap font-mono text-slate-600">
-                              {c.loadingDate}
-                            </td>
-
-                            {/* Action Button: Open Single Container Cargo Sheet */}
+                            {/* 6. ACTION (Quick Modal & Full Sheet) */}
                             <td
                               className="py-2.5 px-3 text-center whitespace-nowrap"
                               onClick={(e) => e.stopPropagation()}
