@@ -217,7 +217,16 @@ export async function GET(req: NextRequest) {
       const etaBucket = getEtaBucket(daysRemaining, isDelivered);
 
       // Extract Chronological Remarks: Distinguish between Actual Past Events and Future Predicted Events
-      const remarksList = Array.isArray(c.remarks) ? c.remarks : [];
+      // Filter out non-milestone admin notes / junk remarks (e.g. Parul notes, B/L update notices)
+      const isAuthenticMilestone = (r: any) => {
+        const text = typeof r === 'string' ? r : (r?.remarks || '');
+        const createdBy = typeof r === 'object' ? (r?.createdBy || '') : '';
+        const junkRegex = /parul|bill\s*number|bl\s*number|eta\s*update\s*by/i;
+        return !junkRegex.test(text) && !junkRegex.test(createdBy);
+      };
+
+      const rawRemarks = Array.isArray(c.remarks) ? c.remarks : [];
+      const remarksList = rawRemarks.filter(isAuthenticMilestone);
       const endOfToday = new Date();
       endOfToday.setHours(23, 59, 59, 999);
       const cutoffTime = endOfToday.getTime();

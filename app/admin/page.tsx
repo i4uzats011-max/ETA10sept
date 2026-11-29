@@ -2865,6 +2865,11 @@ export default function AdminDashboardPage() {
                       ) : (
                         <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
                           {[...containerRemarks]
+                            .filter((r: any) => {
+                              const text = typeof r === 'string' ? r : (r?.remarks || '');
+                              const createdBy = typeof r === 'object' ? (r?.createdBy || '') : '';
+                              return !/parul|bill\s*number|bl\s*number|eta\s*update\s*by/i.test(text) && !/parul/i.test(createdBy);
+                            })
                             .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
                             .map((rem, idx) => {
                               const now = new Date();

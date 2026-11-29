@@ -3082,10 +3082,15 @@ export default function OperationsPortalPage() {
               </button>
             </div>
 
-            {/* Modal Content: Chronological Remarks List (NEWEST ON TOP) */}
+            {/* Modal Content: Chronological Remarks List (NEWEST ON TOP, AUTHENTIC MILESTONES ONLY) */}
             <div className="p-4 max-h-[60vh] overflow-y-auto space-y-3">
               {remarksModalContainer.remarks && remarksModalContainer.remarks.length > 0 ? (
                 [...remarksModalContainer.remarks]
+                  .filter((r: any) => {
+                    const text = typeof r === 'string' ? r : (r?.remarks || '');
+                    const createdBy = typeof r === 'object' ? (r?.createdBy || '') : '';
+                    return !/parul|bill\s*number|bl\s*number|eta\s*update\s*by/i.test(text) && !/parul/i.test(createdBy);
+                  })
                   .sort((a: any, b: any) => {
                     const dateA = new Date(a.date || a.createdAt || 0).getTime();
                     const dateB = new Date(b.date || b.createdAt || 0).getTime();
