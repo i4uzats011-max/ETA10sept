@@ -72,7 +72,7 @@ function getRandomTradePolicyExcuse(): string {
  * Converts a raw date into natural human freight forwarder phrasing:
  * e.g. "by this Monday", "by the end of this week", "early next week (around Tuesday)", etc.
  */
-export function formatHumanRelativeDate(etaInput?: string | null, referenceDate: Date = new Date()): string {
+function formatHumanRelativeDate(etaInput?: string | null, referenceDate: Date = new Date()): string {
   if (!etaInput || etaInput === '-' || etaInput.toLowerCase().includes('pending')) {
     return 'in the coming weeks once vessel berthing is completed';
   }
