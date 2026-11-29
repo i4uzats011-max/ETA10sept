@@ -442,7 +442,7 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         railTransitBufferDays,
         clearanceBufferDays,
         totalBufferDays,
-        isLessorBox,
+        isLessorBox: isLessor,
         lessorWarning,
         varianceDays,
         remarksTimeline: timelineRemarks,
