@@ -264,12 +264,27 @@ export async function GET(req: NextRequest) {
       // Fallback latestRemark for backward compatibility
       const latestRemark = latestActualRemark || (remarksList.length > 0 ? remarksList[remarksList.length - 1] : null);
 
+      // Automated Container Lifecycle Status
+      let computedStatus = 'In Transit';
+      const hasLoading = (c.loadingDate && c.loadingDate !== '—' && !/pending|n\/a/i.test(c.loadingDate)) || (c.startDate && c.startDate !== '—');
+      if (isDelivered) {
+        computedStatus = 'Delivered';
+      } else if (daysRemaining !== null && daysRemaining === 0) {
+        computedStatus = 'Arrived';
+      } else if (daysRemaining !== null && daysRemaining < 0) {
+        computedStatus = 'Customs Clearance';
+      } else if (hasLoading) {
+        computedStatus = 'In Transit';
+      } else {
+        computedStatus = c.status || 'Planning';
+      }
+
       return {
         container: c.container,
         containerNumber: c.containerNumber || '—',
         blNumber: c.blNumber || '—',
         shippingLine: c.shippingLine || 'MSC',
-        status: isDelivered ? 'Delivered' : (c.status || 'In Transit'),
+        status: computedStatus,
         portName: c.shippedTo || c.shippedFrom || 'Nhava Sheva / Mundra, India',
         shippedFrom: c.shippedFrom || 'China Port',
         shippedTo: c.shippedTo || 'India Port',

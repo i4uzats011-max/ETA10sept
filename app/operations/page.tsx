@@ -794,8 +794,10 @@ export default function OperationsPortalPage() {
     // Example: 5 days left (304) is ABOVE 7 days left (285)
     return list.sort((a, b) => {
       // Delivered containers always to the very bottom
-      if (a.isDelivered && !b.isDelivered) return 1;
-      if (!a.isDelivered && b.isDelivered) return -1;
+      const aDelivered = Boolean(a.isDelivered || (a.status || '').toLowerCase() === 'delivered');
+      const bDelivered = Boolean(b.isDelivered || (b.status || '').toLowerCase() === 'delivered');
+      if (aDelivered && !bDelivered) return 1;
+      if (!aDelivered && bDelivered) return -1;
 
       const aDays = typeof a.daysRemaining === 'number' ? a.daysRemaining : null;
       const bDays = typeof b.daysRemaining === 'number' ? b.daysRemaining : null;
@@ -1597,14 +1599,14 @@ export default function OperationsPortalPage() {
                       <th className="py-3 px-3 border-r border-slate-800 min-w-[200px]">
                         STATUS & LOCATION 💬
                       </th>
-                      <th className="py-3 px-3 border-r border-slate-800 whitespace-nowrap">
+                      <th className="py-2.5 px-2.5 border-r border-slate-800 whitespace-nowrap text-slate-200 text-[11px] font-bold max-w-[155px]">
                         PORT & ROUTE ⚓
                       </th>
-                      <th className="py-3 px-3 border-r border-slate-800 whitespace-nowrap bg-orange-950/80 text-orange-200 font-bold">
-                        DATES (ETA • PORT • LOADING) 📅
+                      <th className="py-2.5 px-2.5 border-r border-slate-800 whitespace-nowrap bg-orange-950/90 text-orange-200 font-black text-xs tracking-wide max-w-[165px]">
+                        DATES (ETA • PORT • LOAD) 📅
                       </th>
-                      <th className="py-3 px-3 border-r border-slate-800 text-right whitespace-nowrap bg-slate-950 text-slate-200">
-                        CARGO METRICS (CTN • CBM • WT) 📦
+                      <th className="py-2.5 px-2.5 border-r border-slate-800 text-right whitespace-nowrap bg-slate-950 text-slate-200 text-[11px] font-bold max-w-[115px]">
+                        CARGO (CTN • CBM • WT) 📦
                       </th>
                       <th className="py-3 px-3 text-center whitespace-nowrap bg-slate-950">
                         ACTION
@@ -1785,30 +1787,34 @@ export default function OperationsPortalPage() {
                             </td>
 
                             {/* 3. COMPACT PORT & ROUTE (Sea Port + Unloading ICD) */}
-                            <td className="py-2.5 px-3 border-r border-slate-200 whitespace-nowrap">
-                              <div className="space-y-1 min-w-[190px]">
-                                <div className="flex items-center space-x-1.5 text-slate-900 font-bold text-xs">
+                            <td className="py-2 px-2.5 border-r border-slate-200 max-w-[155px]">
+                              <div className="space-y-1">
+                                <div className="flex items-center space-x-1.5 text-slate-900 font-bold text-xs truncate" title={portInfo.seaPort}>
                                   <Anchor className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                                  <span>Port: {portInfo.seaPort}</span>
+                                  <span className="truncate">Port: {portInfo.seaPort}</span>
                                 </div>
-                                <div className="flex items-center space-x-1 text-[11px] text-slate-800 font-semibold bg-slate-100/90 px-2 py-1 rounded-md border border-slate-200">
+                                <div className="flex items-center space-x-1 text-[10.5px] text-slate-800 font-semibold bg-slate-100/90 px-1.5 py-0.5 rounded border border-slate-200 truncate" title={portInfo.finalDest}>
                                   <Navigation className="w-3 h-3 text-orange-600 shrink-0" />
-                                  <span className="text-slate-500 font-medium text-[10px] uppercase mr-1">Unload at:</span>
-                                  <span className="font-bold text-slate-900 truncate" title={portInfo.finalDest}>
+                                  <span className="text-slate-500 font-medium text-[9px] uppercase shrink-0">Unload:</span>
+                                  <span className="font-bold text-slate-900 truncate">
                                     {portInfo.finalDest}
                                   </span>
                                 </div>
                               </div>
                             </td>
 
-                            {/* 4. DATES TRIO (ETA • Port Date • Loading Date) */}
-                            <td className="py-2.5 px-3 border-r border-slate-200 whitespace-nowrap font-mono bg-orange-50/20">
-                              <div className="space-y-0.5">
-                                <div className="flex items-center space-x-1.5">
-                                  <span className="text-orange-950 font-black text-xs">{c.eta}</span>
+                            {/* 4. DATES (ETA • PORT • LOAD) */}
+                            <td className="py-2 px-2.5 border-r border-slate-200 font-mono bg-orange-50/20 max-w-[165px]">
+                              <div className="space-y-1">
+                                {/* ETA Date (Top) */}
+                                <div className="flex items-center justify-between gap-1">
+                                  <div className="flex items-center space-x-1 truncate">
+                                    <span className="text-[10px] font-black uppercase text-orange-800 bg-orange-100/90 px-1 py-0.2 rounded shrink-0">ETA:</span>
+                                    <span className="text-orange-950 font-black text-xs truncate" title={c.eta}>{c.eta}</span>
+                                  </div>
                                   {c.daysRemaining !== null && !isDelivered && (
                                     <span
-                                      className={`text-[9px] font-bold px-1.5 py-0.2 rounded ${
+                                      className={`text-[9px] font-bold px-1.5 py-0.2 rounded shrink-0 ${
                                         c.daysRemaining <= 0
                                           ? 'bg-rose-100 text-rose-700 border border-rose-300'
                                           : c.daysRemaining <= 3
@@ -1816,27 +1822,35 @@ export default function OperationsPortalPage() {
                                           : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                                       }`}
                                     >
-                                      {c.daysRemaining <= 0 ? 'Arrived' : `${c.daysRemaining}d left`}
+                                      {c.daysRemaining <= 0 ? 'Arrived' : `${c.daysRemaining}d`}
                                     </span>
                                   )}
                                 </div>
-                                <div className="text-[10px] text-slate-500 flex items-center space-x-2">
-                                  <span>Port: <strong className="text-slate-700">{c.portDate || '—'}</strong></span>
-                                  <span>•</span>
-                                  <span>Load: <strong className="text-slate-700">{c.loadingDate || '—'}</strong></span>
+                                {/* Port Date (Middle) */}
+                                <div className="flex items-center space-x-1 text-[10px] text-slate-600 truncate">
+                                  <span className="text-[9.5px] font-bold text-slate-500 uppercase shrink-0">Port:</span>
+                                  <span className="font-semibold text-slate-800 truncate" title={c.portDate}>{c.portDate || '—'}</span>
+                                </div>
+                                {/* Loading Date (Bottom - Stacked Below) */}
+                                <div className="flex items-center space-x-1 text-[10px] text-slate-500 truncate">
+                                  <span className="text-[9.5px] font-bold text-slate-500 uppercase shrink-0">Load:</span>
+                                  <span className="font-medium text-slate-700 truncate" title={c.loadingDate}>{c.loadingDate || '—'}</span>
                                 </div>
                               </div>
                             </td>
 
                             {/* 5. CARGO METRICS TRIO (Total CTN • CBM • WT) */}
-                            <td className="py-2.5 px-3 border-r border-slate-200 text-right font-mono whitespace-nowrap">
-                              <div className="text-xs font-black text-slate-900">
-                                {c.totalCartons} <span className="text-[10px] font-normal text-slate-500">CTN</span>
-                              </div>
-                              <div className="text-[10px] text-slate-600 flex items-center justify-end space-x-1.5">
-                                <span>{c.totalVolume} CBM</span>
-                                <span>•</span>
-                                <span>{c.totalWeight || '—'} KG</span>
+                            <td className="py-2 px-2.5 border-r border-slate-200 text-right font-mono max-w-[115px]">
+                              <div className="space-y-0.5">
+                                <div className="text-[11px] font-black text-slate-900">
+                                  {c.totalCartons} <span className="text-[9.5px] font-semibold text-slate-500">CTN</span>
+                                </div>
+                                <div className="text-[10px] font-semibold text-slate-700">
+                                  {c.totalVolume} <span className="text-[9px] text-slate-400">CBM</span>
+                                </div>
+                                <div className="text-[10px] font-medium text-slate-500">
+                                  {c.totalWeight || '—'} <span className="text-[9px] text-slate-400">KG</span>
+                                </div>
                               </div>
                             </td>
 

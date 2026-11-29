@@ -128,4 +128,40 @@ ContainerSchema.index({ containerNumber: 1, container: 1 });
 ContainerSchema.index({ warehouse: 1, planStatus: 1 });
 ContainerSchema.index({ status: 1, lastApiSync: 1 });
 
+// User Rule: Auto-set container status to 'In Transit' whenever loadingDate is entered, unless already Delivered
+ContainerSchema.pre('save', function (next) {
+  const doc = this as any;
+  const loadDate = (doc.loadingDate || doc.startDate || '').trim();
+  const hasLoadingDate = loadDate && loadDate !== '—' && loadDate !== '-' && !/pending|n\/a/i.test(loadDate);
+  if (hasLoadingDate && !doc.isDelivered && (doc.status || '').toLowerCase() !== 'delivered') {
+    doc.status = 'In Transit';
+    if (doc.planStatus && doc.planStatus !== 'Delivered') {
+      doc.planStatus = 'In Transit';
+    }
+  }
+  next();
+});
+
+ContainerSchema.pre(['findOneAndUpdate', 'updateOne'], function (next) {
+  const update = this.getUpdate() as any;
+  if (!update) return next();
+  const setObj = update.$set || update;
+  const loadDate = (setObj.loadingDate || setObj.startDate || '').trim();
+  const hasLoadingDate = loadDate && loadDate !== '—' && loadDate !== '-' && !/pending|n\/a/i.test(loadDate);
+  if (hasLoadingDate && !setObj.isDelivered && (setObj.status || '').toLowerCase() !== 'delivered') {
+    if (update.$set) {
+      update.$set.status = 'In Transit';
+      if (update.$set.planStatus && update.$set.planStatus !== 'Delivered') {
+        update.$set.planStatus = 'In Transit';
+      }
+    } else {
+      update.status = 'In Transit';
+      if (update.planStatus && update.planStatus !== 'Delivered') {
+        update.planStatus = 'In Transit';
+      }
+    }
+  }
+  next();
+});
+
 export default mongoose.models.Container || mongoose.model<IContainer>('Container', ContainerSchema);
