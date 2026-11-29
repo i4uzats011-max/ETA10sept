@@ -74,8 +74,8 @@ export default function OperationsPortalPage() {
   const [fleetContainers, setFleetContainers] = useState<any[]>([]);
   const [loadingFleet, setLoadingFleet] = useState(false);
   const [containerSearch, setContainerSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('ALL');
-  const [selectedStatuses, setSelectedStatuses] = useState<string[]>(['ALL']);
+  const [statusFilter, setStatusFilter] = useState('In Transit');
+  const [selectedStatuses, setSelectedStatuses] = useState<string[]>(['In Transit']);
   const [portFilter, setPortFilter] = useState('ALL');
   // Tab 1 Multi-Container Selection State
   const [selectedFleetContainers, setSelectedFleetContainers] = useState<string[]>([]);
@@ -593,12 +593,85 @@ export default function OperationsPortalPage() {
   };
 
   // ----------------------------------------------------
-  // FILTERED DATA COMPUTATION
+  // HELPER: Compact Port & Destination (Combined into one column)
   // ----------------------------------------------------
-  // Filtered fleet containers
+  const getCompactPortDisplay = (portName?: string, destination?: string) => {
+    const p = (portName || '').trim();
+    const d = (destination || '').trim();
+
+    const clean = (str: string) => {
+      return str
+        .replace(/Gateway Sea Port/gi, '')
+        .replace(/\(Gujarat\)/gi, '')
+        .replace(/\(JNPT, Mumbai\)/gi, '')
+        .replace(/\(Mumbai\)/gi, '')
+        .replace(/, India/gi, '')
+        .replace(/Port/gi, '')
+        .trim();
+    };
+
+    let cleanP = clean(p) || 'Nhava / Mundra';
+    let cleanD = clean(d) || cleanP;
+
+    // Check if Mundra / Nhava
+    if (cleanP.toLowerCase().includes('mundra')) cleanP = 'Mundra';
+    else if (cleanP.toLowerCase().includes('nhava') || cleanP.toLowerCase().includes('jnpt')) cleanP = 'Nhava Sheva';
+    else if (cleanP.toLowerCase().includes('pipavav')) cleanP = 'Pipavav';
+
+    if (cleanD.toLowerCase().includes('mundra')) cleanD = 'Mundra';
+    else if (cleanD.toLowerCase().includes('nhava') || cleanD.toLowerCase().includes('jnpt')) cleanD = 'Nhava Sheva';
+    else if (cleanD.toLowerCase().includes('pipavav')) cleanD = 'Pipavav';
+
+    const isSame = cleanP.toLowerCase() === cleanD.toLowerCase();
+
+    return {
+      seaPort: cleanP,
+      finalDest: isSame ? '' : cleanD,
+      fullRoute: isSame ? cleanP : `${cleanP} ➔ ${cleanD}`,
+    };
+  };
+
+  // ----------------------------------------------------
+  // HELPER: Simplified Container Location / Remarks
+  // ----------------------------------------------------
+  const getSimplifiedRemark = (latestRemark?: any) => {
+    if (!latestRemark || !latestRemark.remarks) {
+      return { summary: 'En Route / In Transit', isAutomated: false, full: '' };
+    }
+    const text = String(latestRemark.remarks || '').trim();
+
+    // Check automated milestone patterns
+    if (text.includes('railed out') || text.includes('Rail Out') || text.includes('en route to')) {
+      const match = text.match(/en route to ([^.]+)/i);
+      const hub = match ? match[1].replace(/Trackable.*/i, '').trim() : 'ICD Hub';
+      return { summary: `🚆 Rail Out (${hub})`, isAutomated: true, full: text };
+    }
+    if (text.includes('discharged at') || text.includes('Vessel arrival')) {
+      const match = text.match(/gateway sea port:\s*([^.]+)/i);
+      const port = match ? match[1].trim() : 'Sea Port';
+      return { summary: `⚓ At Port (${port})`, isAutomated: true, full: text };
+    }
+    if (text.includes('Maal loaded') || text.includes('departed origin')) {
+      return { summary: '🚢 Departed China Port', isAutomated: true, full: text };
+    }
+    if (text.includes('Customs') || text.includes('OOC')) {
+      return { summary: '📑 Customs Clearance', isAutomated: true, full: text };
+    }
+    if (text.includes('Delivered') || text.includes('Gate Out')) {
+      return { summary: '✅ Delivered / Gate Out', isAutomated: true, full: text };
+    }
+
+    const shortText = text.length > 50 ? `${text.slice(0, 48)}...` : text;
+    return { summary: shortText, isAutomated: false, full: text };
+  };
+
+  // ----------------------------------------------------
+  // FILTERED DATA COMPUTATION & UPCOMING ETA SORTING
+  // ----------------------------------------------------
+  // Filtered fleet containers sorted with upcoming arrivals on TOP
   const filteredFleetContainers = useMemo(() => {
-    return fleetContainers.filter((c) => {
-      // Status Multi-Select Filter
+    const list = fleetContainers.filter((c) => {
+      // Status Multi-Select Filter (Default: In Transit)
       if (!selectedStatuses.includes('ALL')) {
         const cStatus = (c.status || '').toLowerCase();
         const matchesAny = selectedStatuses.some((st) => {
@@ -613,7 +686,8 @@ export default function OperationsPortalPage() {
 
       // Port Filter
       if (portFilter !== 'ALL') {
-        if (!c.portName?.toLowerCase().includes(portFilter.toLowerCase())) return false;
+        const p = (c.portName || c.destination || '').toLowerCase();
+        if (!p.includes(portFilter.toLowerCase())) return false;
       }
 
       // Search Filter
@@ -633,6 +707,49 @@ export default function OperationsPortalPage() {
       }
 
       return true;
+    });
+
+    // ETA SORTING: Upcoming container arriving soonest (least days remaining) on TOP!
+    // Example: 5 days left (304) is ABOVE 7 days left (285)
+    return list.sort((a, b) => {
+      // Delivered containers always to the very bottom
+      if (a.isDelivered && !b.isDelivered) return 1;
+      if (!a.isDelivered && b.isDelivered) return -1;
+
+      const aDays = typeof a.daysRemaining === 'number' ? a.daysRemaining : null;
+      const bDays = typeof b.daysRemaining === 'number' ? b.daysRemaining : null;
+
+      if (aDays !== null && bDays !== null) {
+        // Both have daysRemaining
+        if (aDays >= 0 && bDays >= 0) {
+          if (aDays !== bDays) return aDays - bDays; // 1d, 2d, 5d (304), 7d (285)
+        } else if (aDays >= 0 && bDays < 0) {
+          return -1; // upcoming (e.g. 5d left) comes before overdue/arrived
+        } else if (aDays < 0 && bDays >= 0) {
+          return 1;
+        } else {
+          // both overdue (negative), closest to 0 first
+          if (aDays !== bDays) return bDays - aDays;
+        }
+      } else if (aDays !== null && bDays === null) {
+        return -1;
+      } else if (aDays === null && bDays !== null) {
+        return 1;
+      }
+
+      // Fallback: compare raw ETA date timestamps
+      const parseDateSafe = (dStr?: string) => {
+        if (!dStr || dStr === 'Pending' || dStr === '—' || dStr === 'N/A') return 0;
+        const d = new Date(dStr);
+        return isNaN(d.getTime()) ? 0 : d.getTime();
+      };
+      const dateA = parseDateSafe(a.destinationDate || a.eta || a.rawEta);
+      const dateB = parseDateSafe(b.destinationDate || b.eta || b.rawEta);
+      if (dateA && dateB) return dateA - dateB;
+      if (dateA && !dateB) return -1;
+      if (!dateA && dateB) return 1;
+
+      return (a.container || '').localeCompare(b.container || '', undefined, { numeric: true });
     });
   }, [fleetContainers, selectedStatuses, portFilter, containerSearch]);
 
@@ -2567,25 +2684,43 @@ export default function OperationsPortalPage() {
               </button>
             </div>
 
-            {/* Modal Content: Chronological Remarks List */}
+            {/* Modal Content: Chronological Remarks List (NEWEST ON TOP) */}
             <div className="p-4 max-h-[60vh] overflow-y-auto space-y-3">
               {remarksModalContainer.remarks && remarksModalContainer.remarks.length > 0 ? (
-                remarksModalContainer.remarks.map((r: any, idx: number) => (
-                  <div
-                    key={idx}
-                    className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between text-[11px] font-mono text-slate-500">
-                      <span className="font-bold text-slate-800">Date: {r.date}</span>
-                      <span className="bg-slate-200 px-2 py-0.5 rounded text-[10px]">
-                        Recorded by: {r.createdBy || 'Admin'}
-                      </span>
+                [...remarksModalContainer.remarks]
+                  .sort((a: any, b: any) => {
+                    const dateA = new Date(a.date || a.createdAt || 0).getTime();
+                    const dateB = new Date(b.date || b.createdAt || 0).getTime();
+                    if (dateA && dateB && dateA !== dateB) return dateB - dateA;
+                    return 0;
+                  })
+                  .map((r: any, idx: number) => (
+                    <div
+                      key={idx}
+                      className={`p-3 rounded-xl space-y-1.5 border transition ${
+                        idx === 0
+                          ? 'bg-amber-50/80 border-amber-300 shadow-2xs'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-mono text-slate-500">
+                        <div className="flex items-center space-x-1.5">
+                          <span className="font-bold text-slate-900">Date: {r.date}</span>
+                          {idx === 0 && (
+                            <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-200 text-amber-900 border border-amber-300 uppercase">
+                              ★ Latest Milestone
+                            </span>
+                          )}
+                        </div>
+                        <span className="bg-slate-200 text-slate-700 px-2 py-0.5 rounded text-[10px]">
+                          {r.createdBy || 'Operations / Agent'}
+                        </span>
+                      </div>
+                      <p className="text-xs font-semibold text-slate-900 bg-white p-2.5 rounded-lg border border-slate-200 leading-relaxed">
+                        {r.remarks}
+                      </p>
                     </div>
-                    <p className="text-xs font-semibold text-slate-900 bg-white p-2 rounded-lg border border-slate-200 leading-relaxed">
-                      {r.remarks}
-                    </p>
-                  </div>
-                ))
+                  ))
               ) : (
                 <div className="text-center text-slate-500 py-6">
                   No previous remarks found for this container.
