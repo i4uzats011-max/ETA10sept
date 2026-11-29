@@ -15,6 +15,10 @@ export const CONFIG = {
     process.env.GEMINI_API_KEY ||
     Buffer.from('QVEuQWI4Uk42SlNMeGFWZEhHaXE2LXl6c3Z0bGR5cDQ2TVp2WkVYMmRuV1l3d1FLOUg5cVE=', 'base64').toString('utf-8'),
 
+  // Groq AI API for Ultra-Fast High-Accuracy Inference
+  GROQ_API_KEY: process.env.GROQ_API_KEY || '',
+  GROQ_MODEL: process.env.GROQ_MODEL || 'openai/gpt-oss-120b',
+
   // China Warehouse Portal credentials
   CHINA_WH: {
     BASE_URL: process.env.CHINA_WH_BASE_URL || 'https://zg.kuaisongkj.com',

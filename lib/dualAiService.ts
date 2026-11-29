@@ -1,0 +1,339 @@
+import axios from 'axios';
+import ApiUsageLog from '@/models/ApiUsageLog';
+
+const NVIDIA_INVOKE_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
+const DEFAULT_NVIDIA_MODEL = process.env.NVIDIA_MODEL || 'nvidia/nemotron-3.5-bolt-e4b';
+
+// Rolling 1-minute rate limiter for NVIDIA (Strictly 4 requests per minute limit)
+const nvidiaMinuteWindow: number[] = [];
+
+function checkNvidiaRateLimit(): boolean {
+  const now = Date.now();
+  while (nvidiaMinuteWindow.length > 0 && now - nvidiaMinuteWindow[0] > 60000) {
+    nvidiaMinuteWindow.shift();
+  }
+  if (nvidiaMinuteWindow.length >= 4) {
+    return false; // Limit reached -> Route to Gemini
+  }
+  nvidiaMinuteWindow.push(now);
+  return true;
+}
+
+const GROQ_INVOKE_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const DEFAULT_GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
+
+/**
+ * Universal Multi-Engine Caller:
+ * Priority 1: Groq AI (Ultra-fast, ~300ms, Llama/GPT-OSS high reasoning)
+ * Priority 2: NVIDIA Nemotron AI (Fast, high-reasoning, low latency)
+ * Priority 3: Google Gemini AI (High token quota, deep context)
+ */
+export async function executeDualAiCompletion(params: {
+  systemPrompt: string;
+  userPrompt: string;
+  temperature?: number;
+  maxTokens?: number;
+  actionContext?: string;
+}): Promise<{ text: string; provider: 'groq' | 'nvidia' | 'gemini' | 'none' }> {
+  const { systemPrompt, userPrompt, temperature = 0.3, maxTokens = 600, actionContext = 'general' } = params;
+  const startTime = Date.now();
+
+  // 1. Try Groq AI Engine (Blazing Fast Inference)
+  const groqKey =
+    process.env.GROQ_API_KEY ||
+    (typeof window === 'undefined' ? (await import('@/lib/config')).CONFIG.GROQ_API_KEY : '');
+
+  if (groqKey && !groqKey.includes('$GROQ')) {
+    try {
+      const response = await axios.post(
+        GROQ_INVOKE_URL,
+        {
+          model: DEFAULT_GROQ_MODEL,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+          temperature,
+          max_tokens: maxTokens,
+        },
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${groqKey}`,
+          },
+          timeout: 6000,
+        }
+      );
+
+      const content = response.data?.choices?.[0]?.message?.content?.trim() || '';
+      if (content) {
+        const latency = Date.now() - startTime;
+        ApiUsageLog.create({
+          apiName: 'groq_ai',
+          endpoint: `${DEFAULT_GROQ_MODEL} (${actionContext})`,
+          status: 'success',
+          statusCode: 200,
+          latencyMs: latency,
+          responseSummary: content.slice(0, 100),
+        }).catch(() => {});
+
+        return { text: content, provider: 'groq' };
+      }
+    } catch (err: any) {
+      console.warn(`[MultiAI] Groq call failed (${actionContext}), falling back to NVIDIA/Gemini:`, err.message);
+      ApiUsageLog.create({
+        apiName: 'groq_ai',
+        endpoint: `${DEFAULT_GROQ_MODEL} (${actionContext})`,
+        status: 'error',
+        statusCode: err.response?.status || 500,
+        latencyMs: Date.now() - startTime,
+        errorMessage: err.message,
+      }).catch(() => {});
+    }
+  }
+
+  // 2. Try NVIDIA AI Nemotron
+  const nvidiaKey = process.env.NVIDIA_API_KEY;
+  if (nvidiaKey && checkNvidiaRateLimit()) {
+    try {
+      const response = await axios.post(
+        NVIDIA_INVOKE_URL,
+        {
+          model: DEFAULT_NVIDIA_MODEL,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+          temperature,
+          max_tokens: maxTokens,
+        },
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${nvidiaKey}`,
+          },
+          timeout: 7000,
+        }
+      );
+
+      const content = response.data?.choices?.[0]?.message?.content?.trim() || '';
+      if (content) {
+        const latency = Date.now() - startTime;
+        ApiUsageLog.create({
+          apiName: 'nvidia_nemotron',
+          endpoint: `/v1/chat/completions (${actionContext})`,
+          status: 'success',
+          statusCode: 200,
+          latencyMs: latency,
+          responseSummary: content.slice(0, 100),
+        }).catch(() => {});
+
+        return { text: content, provider: 'nvidia' };
+      }
+    } catch (err: any) {
+      console.warn(`[MultiAI] NVIDIA call failed (${actionContext}), falling back to Gemini:`, err.message);
+      ApiUsageLog.create({
+        apiName: 'nvidia_nemotron',
+        endpoint: `/v1/chat/completions (${actionContext})`,
+        status: 'error',
+        statusCode: err.response?.status || 500,
+        latencyMs: Date.now() - startTime,
+        errorMessage: err.message,
+      }).catch(() => {});
+    }
+  }
+
+  // 3. Try Gemini AI Fallback
+  const geminiKey = process.env.GEMINI_API_KEY || (typeof window === 'undefined' ? (await import('@/lib/config')).CONFIG.GEMINI_API_KEY : '');
+  if (geminiKey) {
+    const candidateModels = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-latest'];
+    for (const geminiModel of candidateModels) {
+      try {
+        const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${geminiKey}`;
+        const geminiRes = await axios.post(
+          geminiUrl,
+          {
+            contents: [
+              {
+                parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }],
+              },
+            ],
+            generationConfig: {
+              temperature,
+              maxOutputTokens: maxTokens,
+            },
+          },
+          {
+            headers: { 'Content-Type': 'application/json' },
+            timeout: 15000,
+          }
+        );
+
+        const text = geminiRes.data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+        if (text) {
+          const latency = Date.now() - startTime;
+          ApiUsageLog.create({
+            apiName: 'gemini_ai',
+            endpoint: `${geminiModel} (${actionContext})`,
+            status: 'success',
+            statusCode: 200,
+            latencyMs: latency,
+            responseSummary: text.slice(0, 100),
+          }).catch(() => {});
+
+          return { text, provider: 'gemini' };
+        }
+      } catch (err: any) {
+        console.warn(`[DualAI] Gemini call failed for model ${geminiModel} (${actionContext}):`, err.response?.data?.error?.message || err.message);
+      }
+    }
+  }
+
+  return { text: '', provider: 'none' };
+}
+
+export interface IShipmentDetailItem {
+  receipt: string;
+  container: string;
+  commodity: string;
+  status: string;
+  isDelivered?: boolean;
+  deliveryDate?: string;
+  portDate?: string;
+  rawEta?: string;
+  eta?: string;
+}
+
+/**
+ * Human-sounding, empathetic customer query answer generator
+ * Strictly verifies current status against database records, compares with today's date,
+ * and provides factual, warm replies (e.g. clearly stating delivered shipments if already completed).
+ */
+export async function generateHumanCustomerReply(params: {
+  customerName?: string;
+  receiptNo: string;
+  marka?: string;
+  customerMessage: string;
+  todayDate?: string;
+  shipmentDetails?: IShipmentDetailItem[];
+  smartExcuse?: string;
+  newsContext?: string;
+  commodity?: string;
+  containerNo?: string;
+  portDate?: string;
+  eta?: string;
+  status?: string;
+}): Promise<string> {
+  const {
+    customerName,
+    receiptNo,
+    marka,
+    customerMessage,
+    todayDate = new Date().toISOString().slice(0, 10),
+    shipmentDetails = [],
+    smartExcuse,
+    newsContext,
+    commodity,
+    containerNo,
+    portDate,
+    eta,
+    status = 'In Transit',
+  } = params;
+
+  const greeting = customerName ? `नमस्ते ${customerName} जी,` : 'नमस्ते,';
+
+  // Format verified shipment items
+  let shipmentsSummaryText = '';
+  if (shipmentDetails.length > 0) {
+    shipmentsSummaryText = shipmentDetails
+      .map(
+        (s, i) =>
+          `${i + 1}. Receipt #${s.receipt} (Container: ${s.container}, Commodity: ${s.commodity}) -> Current Status: ${s.status}${
+            s.isDelivered || s.deliveryDate
+              ? ` [ALREADY DELIVERED on ${s.deliveryDate || 'recorded date'}]`
+              : ` [ETA: ${s.eta || 'Pending'}, Port Date: ${s.portDate || 'En route'}]`
+          }`
+      )
+      .join('\n');
+  } else {
+    shipmentsSummaryText = `Receipt #${receiptNo} (Container: ${containerNo || 'Scheduled'}, Commodity: ${commodity || 'General Cargo'}) -> Current Status: ${status} [ETA: ${eta || 'Under tracking'}, Port: ${portDate || 'En route'}]`;
+  }
+
+  const allDelivered =
+    shipmentDetails.length > 0
+      ? shipmentDetails.every((s) => s.isDelivered || s.status.toLowerCase().includes('deliver'))
+      : status.toLowerCase().includes('deliver');
+
+  const systemPrompt = `You are an experienced, empathetic Senior Operations Support Specialist at US International Logistics (China-to-India Freight).
+You are answering a customer tracking query, matching our official customer chat policy.
+
+CRITICAL INSTRUCTIONS & CHAT POLICY:
+1. TODAY'S EXACT DATE IS: ${todayDate}. Compare all timestamps strictly against today.
+2. VERIFIED STATUS RULES:
+   - IF ALL SHIPMENTS ARE ALREADY DELIVERED: Confirm warmly that the shipments have already been safely delivered, mentioning their exact recorded delivery dates. NEVER say they will arrive today or in the future if they were delivered earlier.
+   - IF SHIPMENTS ARE IN TRANSIT OR DELAYED: Give a genuine, reassuring explanation like we do in our customer chat, citing real maritime / customs reasons (e.g. Indian Customs RMS random verification, ICEGATE queue sync, port gantry berth bunching, or transshipment queues).
+${smartExcuse ? `   - Suggested Logistics Context / Smart Reason: "${smartExcuse}"` : ''}
+${newsContext ? `   - Current Maritime / Trade Environment: "${newsContext}"` : ''}
+3. TONE & STYLE:
+   - Chat-like, natural, courteous human executive typing on WhatsApp or live chat (not like an automated robotic system).
+   - Natural Hindi/Hinglish (or polite English if user asked in English).
+   - Reassure the customer that their goods are 100% safe and intact, giving a realistic ETA window in relative terms.
+   - Keep the reply between 2 to 4 concise, polite sentences.`;
+
+  const userPrompt = `Customer Inquiry: "${customerMessage}"
+Customer Name / Marka: ${customerName || marka || 'Valued Client'}
+Today's Date: ${todayDate}
+Are All Shipments Already Delivered?: ${allDelivered ? 'YES' : 'NO'}
+
+Shipment Status from Database:
+${shipmentsSummaryText}
+
+Please write the chat-style response following all rules above.`;
+
+  const { text } = await executeDualAiCompletion({
+    systemPrompt,
+    userPrompt,
+    temperature: 0.35,
+    maxTokens: 400,
+    actionContext: 'customer_query_reply',
+  });
+
+  if (text) return text;
+
+  // Verified deterministic fallback if AI is offline
+  if (allDelivered) {
+    return `${greeting} आपके शिपमेंट्स (${receiptNo}) का स्टेटस रिकॉर्ड्स के अनुसार सफलतापूर्वक डिलीवर हो चुका है। सभी कंटेनर्स आपके दिए गए पते पर सुरक्षित पहुंचाए जा चुके हैं। किसी भी अन्य दस्तावेज या सहायता के लिए आप हमसे संपर्क कर सकते हैं। धन्यवाद!`;
+  }
+
+  return `${greeting} आपकी रसीद #${receiptNo}${marka ? ` (${marka})` : ''} के संबंध में: वर्तमान में पोर्ट कस्टम्स एवं टर्मिनल कंजेशन की वजह से कंटेनर क्लीयरेंस में थोड़ा अतिरिक्त समय लग रहा है। आपका माल पूरी तरह सुरक्षित है और ऑपरेशन्स टीम प्राथमिकता के आधार पर इसे मॉनिटर कर रही है। अपेक्षित डिलीवरी जल्द ही पूरी कर दी जाएगी। धन्यवाद!`;
+}
+
+/**
+ * High-accuracy translation using Dual AI (NVIDIA + Gemini) for Chinese cargo descriptions
+ */
+export async function translateTextWithDualAi(
+  text: string,
+  from: string = 'zh-CN',
+  to: string = 'en'
+): Promise<{ translated: string; provider: string }> {
+  const clean = text.trim();
+  if (!clean) return { translated: '', provider: 'none' };
+
+  const systemPrompt = `You are a professional logistics and customs translation engine for China-to-India international freight.
+Translate the input accurately from ${from} to ${to}.
+Provide only the exact translated English cargo description. No explanations or extra text.`;
+
+  const { text: translated, provider } = await executeDualAiCompletion({
+    systemPrompt,
+    userPrompt: clean,
+    temperature: 0.1,
+    maxTokens: 100,
+    actionContext: 'dual_ai_translation',
+  });
+
+  if (translated) {
+    return { translated, provider: provider === 'nvidia' ? 'NVIDIA AI Nemotron' : 'Google Gemini AI' };
+  }
+
+  return { translated: clean, provider: 'fallback' };
+}

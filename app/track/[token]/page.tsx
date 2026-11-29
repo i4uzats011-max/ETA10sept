@@ -2011,72 +2011,94 @@ export default function PublicReceiptTrackingPage() {
           )}
         </div>
 
-        {/* Web Push Notification Opt-in Banner */}
+        {/* ========================================================================= */}
+        {/* PROMINENT AUTOMATIC CONTAINER NOTIFICATIONS BANNER                       */}
+        {/* ========================================================================= */}
         {!loading && !dismissPushBanner && pushStatus === 'default' && (
-          <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-blue-950 text-white rounded-2xl p-5 shadow-lg border border-indigo-500/30 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 animate-fadeIn">
-            <div className="flex items-start sm:items-center gap-3.5">
-              <div className="w-12 h-12 rounded-xl bg-blue-500/20 border border-blue-400/30 text-blue-300 flex items-center justify-center shrink-0 shadow-inner">
-                <BellRing className="w-6 h-6 animate-bounce" />
-              </div>
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h3 className="text-sm sm:text-base font-black text-white tracking-tight">
-                    Kya aapko ETA auto-update notification chahiye?
-                  </h3>
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-                    100% Free • Direct Screen Alert
-                  </span>
+          <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-blue-950 text-white rounded-2xl p-6 sm:p-7 shadow-2xl border-2 border-indigo-400/40 space-y-4 animate-fadeIn my-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+              <div className="flex items-start gap-4">
+                <div className="w-14 h-14 rounded-2xl bg-indigo-500/20 border-2 border-indigo-400/50 text-indigo-300 flex items-center justify-center shrink-0 shadow-inner">
+                  <BellRing className="w-7 h-7 animate-bounce text-cyan-300" />
                 </div>
-                <p className="text-xs text-slate-300 leading-relaxed max-w-2xl">
-                  Jab bhi aapke container ka ETA change hoga, turant aapke mobile ya laptop browser par pop-up notification aayega. Sirf aapke link ke receipts ka update aayega.
-                </p>
-              </div>
-            </div>
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h3 className="text-base sm:text-lg font-black text-white tracking-tight">
+                      Do you want to turn ON Automatic Container Notifications?
+                    </h3>
+                    <span className="px-3 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 uppercase tracking-wider">
+                      100% Free • Direct Screen Alerts
+                    </span>
+                  </div>
 
-            <div className="flex items-center gap-2.5 shrink-0 w-full sm:w-auto">
-              <button
-                type="button"
-                onClick={handleEnablePush}
-                disabled={isPushSubscribing}
-                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-black shadow-md shadow-emerald-500/20 transition cursor-pointer disabled:opacity-50"
-              >
-                <Bell className="w-4 h-4" />
-                <span>{isPushSubscribing ? 'Activating...' : 'Allow Notification'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleDismissPushBanner}
-                className="inline-flex items-center justify-center px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white text-xs font-bold transition cursor-pointer"
-              >
-                Dismiss
-              </button>
+                  {/* Simple English Explanation */}
+                  <div className="space-y-1.5 text-xs text-slate-300 leading-relaxed max-w-3xl">
+                    <p className="font-bold text-slate-200">
+                      What happens when you enable automatic notifications?
+                    </p>
+                    <ul className="space-y-1 text-slate-300 list-disc list-inside">
+                      <li>
+                        <strong>Instant Screen Updates:</strong> Whenever the status, arrival date, or transit milestone of any container in your tracking link changes, you will immediately receive a pop-up alert on your phone or computer screen.
+                      </li>
+                      <li>
+                        <strong>Strictly Your Shipments:</strong> You will receive notifications <strong>ONLY</strong> for the containers and receipts listed in your private link. No other container updates or spam will ever be sent.
+                      </li>
+                      <li>
+                        <strong>No App Required:</strong> Works directly on Chrome, Safari, Android, and Desktop browsers without downloading any application.
+                      </li>
+                    </ul>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleEnablePush}
+                  disabled={isPushSubscribing}
+                  className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white text-xs font-black shadow-lg shadow-emerald-500/30 transition transform active:scale-95 cursor-pointer disabled:opacity-50"
+                >
+                  <Bell className="w-4 h-4" />
+                  <span>{isPushSubscribing ? 'Activating...' : '🔔 Turn ON Automatic Notifications'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDismissPushBanner}
+                  className="inline-flex items-center justify-center px-4 py-3 rounded-xl bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white text-xs font-bold transition cursor-pointer"
+                >
+                  Maybe Later
+                </button>
+              </div>
             </div>
           </div>
         )}
 
-        {/* Active Push Status Pill */}
+        {/* Active Push Status Banner */}
         {!loading && isPushSubscribed && (
-          <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5 flex items-center justify-between text-xs text-emerald-900 shadow-2xs flex-wrap gap-2">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              <span className="font-bold">🔔 Screen Push Notifications Active:</span>
-              <span className="text-emerald-800 text-[11px]">Direct screen alerts will arrive whenever ETA changes for your shipments.</span>
+          <div className="bg-emerald-50/90 border-2 border-emerald-400 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between text-xs text-emerald-950 shadow-md gap-3 animate-fadeIn my-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500 text-white flex items-center justify-center shrink-0 shadow-xs">
+                <CheckCircle2 className="w-6 h-6" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="font-black text-sm text-emerald-950">✓ Automatic Container Notifications are Active!</span>
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
+                </div>
+                <p className="text-[11px] text-emerald-800 mt-0.5">
+                  Your device is registered. Whenever your container arrival dates or milestones update in this tracking link, you will receive an automatic pop-up alert.
+                </p>
+              </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
               <button
                 type="button"
                 onClick={handleSendTestPush}
                 disabled={isTestingPush}
-                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] transition cursor-pointer disabled:opacity-50"
+                className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs transition shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
-                {isTestingPush ? 'Sending...' : 'Test Screen Alert'}
-              </button>
-              <button
-                type="button"
-                onClick={handleEnablePush}
-                className="text-[11px] font-bold text-emerald-700 underline hover:text-emerald-900 ml-1 cursor-pointer"
-              >
-                Refresh
+                <Bell className="w-3.5 h-3.5" />
+                <span>{isTestingPush ? 'Sending Test...' : 'Test Screen Alert'}</span>
               </button>
             </div>
           </div>

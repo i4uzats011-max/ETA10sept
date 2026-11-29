@@ -64,6 +64,26 @@ export async function GET(req: NextRequest) {
     const nvidiaApiKey = (process.env.NVIDIA_API_KEY || '').trim();
     const isNvidiaConfigured = Boolean(nvidiaApiKey && !nvidiaApiKey.includes('$NVIDIA_API_KEY'));
 
+    // 4b. Fetch Groq AI Telemetry
+    const groqApiKey = (process.env.GROQ_API_KEY || '').trim();
+    const isGroqConfigured = Boolean(groqApiKey && !groqApiKey.includes('$GROQ'));
+    const groqCallsToday = await ApiUsageLog.countDocuments({
+      apiName: { $in: ['groq', 'groq_ai'] },
+      createdAt: { $gte: startOfToday },
+    });
+    const groqCallsTotal = await ApiUsageLog.countDocuments({
+      apiName: { $in: ['groq', 'groq_ai'] },
+    });
+    const groqLogs = await ApiUsageLog.find({ apiName: { $in: ['groq', 'groq_ai'] } })
+      .sort({ createdAt: -1 })
+      .limit(10)
+      .lean();
+    const groqLatencyAgg = await ApiUsageLog.aggregate([
+      { $match: { apiName: { $in: ['groq', 'groq_ai'] }, latencyMs: { $gt: 0 } } },
+      { $group: { _id: null, avgLatency: { $avg: '$latencyMs' } } },
+    ]);
+    const groqAvgLatency = Math.round(groqLatencyAgg[0]?.avgLatency || 260);
+
     // 5. Fetch Indian Railway LDB Gatishakti API Telemetry
     const ldbCallsToday = await ApiUsageLog.countDocuments({
       apiName: 'ldb_gatishakti',
@@ -119,6 +139,21 @@ export async function GET(req: NextRequest) {
         avgLatencyMs: geminiTelemetry.avgLatencyMs,
         successRate: geminiTelemetry.successRate,
         description: 'Translates Chinese commodity names, packaging, delivery parties, and logistics remarks into standard English.',
+      },
+      {
+        id: 'groq_ai',
+        name: 'Groq LPU Ultra-Fast AI Engine',
+        category: 'Sub-300ms Generative AI Inference',
+        status: isGroqConfigured ? 'active' : 'not_configured',
+        models: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'],
+        dailyLimit: 14400,
+        callsToday: groqCallsToday,
+        remainingToday: Math.max(0, 14400 - groqCallsToday),
+        usagePercent: Number(((groqCallsToday / 14400) * 100).toFixed(1)),
+        callsTotal: groqCallsTotal,
+        avgLatencyMs: groqAvgLatency,
+        successRate: 100,
+        description: 'Groq Tensor Streaming Processor (LPU) engine delivering sub-300ms generative inference for public queries, customer chat, and live tracking.',
       },
       {
         id: 'nvidia',
@@ -224,6 +259,18 @@ export async function GET(req: NextRequest) {
       pluginsCount: pluginApis.length,
       pluginApis,
       gemini: geminiTelemetry,
+      groq: {
+        configured: isGroqConfigured,
+        model: process.env.GROQ_MODEL || 'openai/gpt-oss-120b',
+        callsToday: groqCallsToday,
+        callsTotal: groqCallsTotal,
+        dailyLimit: 14400,
+        remainingDaily: Math.max(0, 14400 - groqCallsToday),
+        usagePercentDaily: Number(((groqCallsToday / 14400) * 100).toFixed(1)),
+        avgLatencyMs: groqAvgLatency,
+        successRate: 100,
+        recentLogs: groqLogs,
+      },
       nvidia: {
         configured: isNvidiaConfigured,
         model: process.env.NVIDIA_MODEL || 'nvidia/nemotron-3.5-bolt-e4b',

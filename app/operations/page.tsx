@@ -632,15 +632,81 @@ export default function OperationsPortalPage() {
   };
 
   // ----------------------------------------------------
-  // HELPER: Simplified Container Location / Remarks
   // ----------------------------------------------------
+  // HELPER: Container Actual (Green) vs Predicted (Yellow) Milestones
+  // ----------------------------------------------------
+  const getContainerMilestones = (c: any) => {
+    const actual = c?.latestActualRemark || c?.latestRemark;
+    const predicted = c?.nextPredictedRemark;
+
+    const simplifyText = (text: string) => {
+      const t = String(text || '').trim();
+      if (!t) return 'In Transit';
+      // Strip bracketed carrier tag like [CONCOR Rail Rake], [FLORENS], [CMA CGM]
+      const clean = t.replace(/^\[[^\]]+\]\s*/, '').trim();
+
+      if (clean.includes('railed out') || clean.includes('Rail Out') || clean.includes('en route to')) {
+        const port = clean.includes('Mundra') ? 'Mundra Port' : clean.includes('Nhava') ? 'Nhava Sheva' : '';
+        const hubMatch = clean.match(/en route to ([^.]+)/i);
+        const hub = hubMatch ? hubMatch[1].replace(/Trackable.*/i, '').replace(/\(.*\)/, '').trim() : '';
+        if (port && hub) return `🚆 ${port} Rail Out ➔ ${hub}`;
+        if (port) return `🚆 ${port} Rail Out`;
+        if (hub) return `🚆 Rail Out ➔ ${hub}`;
+        return `🚆 Rail Out En Route`;
+      }
+      if (clean.includes('discharged at') || clean.includes('Vessel arrival') || clean.includes('arrived at')) {
+        const portMatch = clean.match(/gateway sea port:\s*([^.]+)/i) || clean.match(/(?:at|to)\s+([A-Za-z ]+Port[A-Za-z ]*)/i);
+        const port = portMatch ? portMatch[1].replace(/\(.*\)/, '').trim() : (clean.includes('Mundra') ? 'Mundra Port' : 'Gateway Port');
+        return `⚓ Arrived & Discharged (${port})`;
+      }
+      if (clean.includes('Maal loaded') || clean.includes('departed origin') || clean.includes('Departed')) {
+        const origin = clean.includes('China') ? 'China Port' : 'Origin Port';
+        return `🚢 Departed (${origin})`;
+      }
+      if (clean.includes('Transshipment') || clean.includes('restacking')) {
+        return '🔄 Transshipment Restacking';
+      }
+      if (clean.includes('Customs') || clean.includes('OOC')) {
+        return '📑 Customs Cleared';
+      }
+      if (clean.includes('Delivered') || clean.includes('Gate Out')) {
+        return '✅ Delivered';
+      }
+      return clean.length > 55 ? `${clean.slice(0, 52)}...` : clean;
+    };
+
+    const actualSummary = actual?.remarks ? simplifyText(actual.remarks) : (c?.status || 'In Transit');
+    const actualDate = actual?.date || '';
+
+    let predictedSummary = '';
+    let predictedDate = '';
+
+    if (predicted?.remarks) {
+      predictedSummary = simplifyText(predicted.remarks);
+      predictedDate = predicted?.date || '';
+    } else if (c?.rawEta && c?.rawEta !== actualDate) {
+      predictedSummary = `⚓ Port ETA`;
+      predictedDate = c.rawEta;
+    } else if (c?.eta && c?.eta !== actualDate) {
+      predictedSummary = `🏁 ICD Delivery ETA`;
+      predictedDate = c.eta;
+    }
+
+    return {
+      actualSummary,
+      actualDate,
+      hasActual: Boolean(actualSummary),
+      predictedSummary,
+      predictedDate,
+      hasPredicted: Boolean(predictedSummary),
+    };
+  };
+
   const getSimplifiedRemark = (latestRemark?: any) => {
     if (!latestRemark || !latestRemark.remarks) {
       return { summary: 'En Route / In Transit', isAutomated: false, full: '' };
     }
     const text = String(latestRemark.remarks || '').trim();
-
-    // Check automated milestone patterns
     if (text.includes('railed out') || text.includes('Rail Out') || text.includes('en route to')) {
       const match = text.match(/en route to ([^.]+)/i);
       const hub = match ? match[1].replace(/Trackable.*/i, '').trim() : 'ICD Hub';
@@ -660,7 +726,6 @@ export default function OperationsPortalPage() {
     if (text.includes('Delivered') || text.includes('Gate Out')) {
       return { summary: '✅ Delivered / Gate Out', isAutomated: true, full: text };
     }
-
     const shortText = text.length > 50 ? `${text.slice(0, 48)}...` : text;
     return { summary: shortText, isAutomated: false, full: text };
   };
@@ -1239,6 +1304,7 @@ export default function OperationsPortalPage() {
                     const isDelivered = c.isDelivered;
                     const isSelected = selectedFleetContainers.includes(c.container);
                     const remarksCount = Array.isArray(c.remarks) ? c.remarks.length : 0;
+                    const milestones = getContainerMilestones(c);
                     const simplified = getSimplifiedRemark(c.latestRemark);
                     const portInfo = getCompactPortDisplay(c.portName, c.destination);
 
@@ -1310,28 +1376,59 @@ export default function OperationsPortalPage() {
                           </div>
                         </div>
 
-                        {/* Location & Simplified Remark Milestone */}
-                        <div className="bg-amber-50/70 border border-amber-200/80 rounded-xl p-2 text-xs space-y-1">
-                          <div className="flex items-center justify-between text-[10px]">
-                            <span className="font-bold text-amber-900 uppercase tracking-wide">
-                              Current Milestone:
-                            </span>
+                        {/* Location & Container Milestones (Green Actual vs Yellow Predicted) */}
+                        <div className="space-y-1.5">
+                          {/* 1. ACTUAL CURRENT STATUS (GREEN) */}
+                          <div className="bg-emerald-50/90 border border-emerald-300 rounded-xl p-2.5 text-xs space-y-1.5 shadow-2xs">
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className="font-black text-emerald-900 uppercase tracking-wide flex items-center gap-1.5">
+                                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                                ✓ Actual Current Status
+                              </span>
+                              {milestones.actualDate && (
+                                <span className="bg-emerald-200 text-emerald-950 px-2 py-0.5 rounded font-mono font-bold text-[10px] border border-emerald-400">
+                                  📅 {milestones.actualDate}
+                                </span>
+                              )}
+                            </div>
+                            <p className="font-black text-emerald-950 text-xs leading-snug">
+                              {milestones.actualSummary}
+                            </p>
                             {remarksCount > 0 && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setRemarksModalContainer(c);
-                                }}
-                                className="text-orange-700 hover:text-orange-900 font-bold underline cursor-pointer"
-                              >
-                                History ({remarksCount})
-                              </button>
+                              <div className="pt-1 border-t border-emerald-200/60 flex justify-end">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setRemarksModalContainer(c);
+                                  }}
+                                  className="text-emerald-800 hover:text-emerald-950 font-black text-[11px] underline cursor-pointer"
+                                >
+                                  View Full History ({remarksCount}) ➔
+                                </button>
+                              </div>
                             )}
                           </div>
-                          <p className="font-semibold text-slate-900 text-xs">
-                            {simplified.summary}
-                          </p>
+
+                          {/* 2. NEXT PREDICTED STEP (YELLOW) */}
+                          {milestones.hasPredicted && (
+                            <div className="bg-amber-50/90 border border-amber-300 rounded-xl p-2.5 text-xs space-y-1.5 shadow-2xs">
+                              <div className="flex items-center justify-between text-[10px]">
+                                <span className="font-black text-amber-900 uppercase tracking-wide flex items-center gap-1.5">
+                                  <span>⏳</span>
+                                  Next Predicted Step
+                                </span>
+                                {milestones.predictedDate && (
+                                  <span className="bg-amber-200 text-amber-950 px-2 py-0.5 rounded font-mono font-bold text-[10px] border border-amber-400">
+                                    📅 {milestones.predictedDate}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="font-bold text-amber-950 text-xs leading-snug">
+                                {milestones.predictedSummary}
+                              </p>
+                            </div>
+                          )}
                         </div>
 
                         {/* Route / Port Display */}
@@ -1498,6 +1595,7 @@ export default function OperationsPortalPage() {
                         const isDelivered = c.isDelivered;
                         const isSelected = selectedFleetContainers.includes(c.container);
                         const remarksCount = Array.isArray(c.remarks) ? c.remarks.length : 0;
+                        const milestones = getContainerMilestones(c);
                         const simplified = getSimplifiedRemark(c.latestRemark);
                         const portInfo = getCompactPortDisplay(c.portName, c.destination);
 
@@ -1558,9 +1656,9 @@ export default function OperationsPortalPage() {
                               </div>
                             </td>
 
-                            {/* 2. STATUS & SIMPLIFIED REMARKS (With History Modal Button) */}
-                            <td className="py-2.5 px-3 border-r border-slate-200 min-w-[200px]">
-                              <div className="space-y-1">
+                            {/* 2. STATUS & CONTAINER MILESTONES (Green Actual vs Yellow Predicted) */}
+                            <td className="py-2.5 px-3 border-r border-slate-200 min-w-[220px]">
+                              <div className="space-y-1.5">
                                 <div className="flex items-center justify-between gap-1">
                                   <span
                                     className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
@@ -1583,16 +1681,50 @@ export default function OperationsPortalPage() {
                                         e.stopPropagation();
                                         setRemarksModalContainer(c);
                                       }}
-                                      className="text-[10px] text-orange-600 hover:text-orange-800 font-bold underline cursor-pointer"
+                                      className="text-[10px] text-emerald-800 hover:text-emerald-950 font-black underline cursor-pointer"
                                     >
                                       History ({remarksCount})
                                     </button>
                                   )}
                                 </div>
 
-                                <div className="text-xs font-semibold text-slate-900 bg-amber-50/70 border border-amber-200/80 rounded-lg p-1.5 leading-snug">
-                                  {simplified.summary}
+                                {/* Actual Current Status (GREEN - Latest Authentic) */}
+                                <div className="bg-emerald-50/90 border border-emerald-300 rounded-lg p-2 text-xs shadow-2xs space-y-1">
+                                  <div className="text-[10px] font-black uppercase tracking-wide flex items-center justify-between">
+                                    <div className="flex items-center gap-1.5 text-emerald-900">
+                                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                                      <span>✓ Actual Current Status</span>
+                                    </div>
+                                    {milestones.actualDate && (
+                                      <span className="bg-emerald-200 text-emerald-950 px-2 py-0.5 rounded font-mono font-bold text-[10px] border border-emerald-400">
+                                        📅 {milestones.actualDate}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="font-black text-emerald-950 text-xs leading-snug">
+                                    {milestones.actualSummary}
+                                  </p>
                                 </div>
+
+                                {/* Next Predicted Step (YELLOW) */}
+                                {milestones.hasPredicted && (
+                                  <div className="bg-amber-50/90 border border-amber-300 rounded-lg p-2 text-xs shadow-2xs space-y-1">
+                                    <div className="text-[10px] font-black uppercase tracking-wide flex items-center justify-between">
+                                      <div className="flex items-center gap-1.5 text-amber-900">
+                                        <span>⏳</span>
+                                        <span>Next Predicted Step</span>
+                                      </div>
+                                      {milestones.predictedDate && (
+                                        <span className="bg-amber-200 text-amber-950 px-2 py-0.5 rounded font-mono font-bold text-[10px] border border-amber-400">
+                                          📅 {milestones.predictedDate}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="font-bold text-amber-950 text-xs leading-snug">
+                                      {milestones.predictedSummary}
+                                    </p>
+                                  </div>
+                                )}
                               </div>
                             </td>
 
@@ -2904,33 +3036,46 @@ export default function OperationsPortalPage() {
                     if (dateA && dateB && dateA !== dateB) return dateB - dateA;
                     return 0;
                   })
-                  .map((r: any, idx: number) => (
-                    <div
-                      key={idx}
-                      className={`p-3 rounded-xl space-y-1.5 border transition ${
-                        idx === 0
-                          ? 'bg-amber-50/80 border-amber-300 shadow-2xs'
-                          : 'bg-slate-50 border-slate-200'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between text-[11px] font-mono text-slate-500">
-                        <div className="flex items-center space-x-1.5">
-                          <span className="font-bold text-slate-900">Date: {r.date}</span>
-                          {idx === 0 && (
-                            <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-200 text-amber-900 border border-amber-300 uppercase">
-                              ★ Latest Milestone
+                  .map((r: any, idx: number) => {
+                    const now = new Date();
+                    now.setHours(23, 59, 59, 999);
+                    const rTime = new Date(r.date || r.createdAt || 0).getTime();
+                    const isFuture = rTime > now.getTime();
+
+                    return (
+                      <div
+                        key={idx}
+                        className={`p-3 rounded-xl space-y-1.5 border transition shadow-2xs ${
+                          isFuture
+                            ? 'bg-amber-50/90 border-amber-300'
+                            : 'bg-emerald-50/90 border-emerald-300'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-[11px] font-mono">
+                          <div className="flex items-center space-x-1.5">
+                            <span className="font-bold text-slate-900">Date: {r.date}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase border ${
+                                isFuture
+                                  ? 'bg-amber-200 text-amber-950 border-amber-400'
+                                  : 'bg-emerald-200 text-emerald-950 border-emerald-400'
+                              }`}
+                            >
+                              {isFuture ? '⏳ Predicted / Estimated Step' : '✓ Actual Verified Milestone'}
                             </span>
-                          )}
+                          </div>
+                          <span className="bg-slate-200 text-slate-700 px-2 py-0.5 rounded text-[10px]">
+                            {r.createdBy || 'Operations / Agent'}
+                          </span>
                         </div>
-                        <span className="bg-slate-200 text-slate-700 px-2 py-0.5 rounded text-[10px]">
-                          {r.createdBy || 'Operations / Agent'}
-                        </span>
+                        <p className={`text-xs font-bold p-2.5 rounded-lg border bg-white leading-relaxed ${
+                          isFuture ? 'text-amber-950 border-amber-200' : 'text-emerald-950 border-emerald-200'
+                        }`}>
+                          {r.remarks}
+                        </p>
                       </div>
-                      <p className="text-xs font-semibold text-slate-900 bg-white p-2.5 rounded-lg border border-slate-200 leading-relaxed">
-                        {r.remarks}
-                      </p>
-                    </div>
-                  ))
+                    );
+                  })
               ) : (
                 <div className="text-center text-slate-500 py-6">
                   No previous remarks found for this container.

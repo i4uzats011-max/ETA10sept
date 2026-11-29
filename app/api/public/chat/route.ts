@@ -191,7 +191,7 @@ function cleanNemotronResponse(text: string): string {
  * - If < 45 days: Cargo is NOT late. Do NOT show ETA.
  * - If > 45 days: Count as late. State delivery timing in human terms (this week / next week / next Monday).
  */
-function formatPublicReceiptsContext(receipts: any[], linkName?: string): string {
+function formatPublicReceiptsContext(receipts: any[], linkName?: string, userQuery?: string): string {
   if (!receipts || receipts.length === 0) {
     return 'No active shipment records currently linked to this session. Please ask the customer for their Receipt / Bill No. on their tracking link.';
   }
@@ -202,30 +202,35 @@ function formatPublicReceiptsContext(receipts: any[], linkName?: string): string
   context += `Total Active Records in this Customer Profile: ${receipts.length}\n`;
   context += `Today's Date: ${todayStr}\n\n`;
 
+  // Detect if user asked about a specific container (e.g. USSI-317, 317, 304, etc.)
+  const qLower = (userQuery || '').toLowerCase();
+  const containerMatch = qLower.match(/\b(?:ussi[-_ ]?)?(\d{2,4})\b/i);
+  let targetContainerQuery = '';
+  if (containerMatch) {
+    targetContainerQuery = containerMatch[1];
+  }
+
   receipts.forEach((r, idx) => {
     const isDelivered = /deliver|arrived/i.test(r.status || '');
-    const { elapsedDays, isOver45Days } = getReceiptTransitMetrics(r);
     const humanDeliveryEstimate = formatHumanRelativeDate(r.eta);
+    const containerClean = String(r.containerNo || '').trim();
+    const isTarget = targetContainerQuery && (containerClean.includes(targetContainerQuery) || (containerClean.replace(/\D/g, '') === targetContainerQuery));
 
-    context += `[Customer Shipment #${idx + 1}]\n`;
+    context += `[Customer Shipment #${idx + 1}${isTarget ? ' ★★★ MATCHES USER QUERY FOR CONTAINER ' + containerClean + ' ★★★' : ''}]\n`;
+    context += `- Container No. (Loading Container): ${containerClean || 'In Planning / Loading'}\n`;
     context += `- Receipt No: ${r.receiptNo || 'N/A'}\n`;
     context += `- Shipping Mark (Marka): ${r.marka || 'Client Goods'}\n`;
     context += `- Description of Goods (Item Name): ${r.itemName || r.commodity || r.english || 'General Cargo'}\n`;
     context += `- Cartons (CTN / Pcs): ${r.ctn || r.quantity || '0'} CTN\n`;
     context += `- Volume (CBM): ${r.cbm || '0'} CBM\n`;
     context += `- Weight (KG): ${r.weight ? `${r.weight} KG` : 'N/A'}\n`;
-    context += `- Internal Container Alias: ${r.containerNo && !r.containerNo.toLowerCase().includes('pending') ? `CONT-${idx + 1} (Internal)` : 'Assigned in Loading Queue'}\n`;
     context += `- Current Public Status: ${r.status || 'In Transit'}\n`;
 
     if (isDelivered) {
       context += `- Delivery Status: Successfully Delivered on ${r.deliveryDate || r.markedDate || r.eta || 'Completed'}\n`;
-    } else if (isOver45Days) {
-      context += `- 45-Day Transit Status: LATE (Elapsed: ${elapsedDays} days, exceeding 45-day window).\n`;
-      context += `- Expected Delivery Timing: ${humanDeliveryEstimate}\n`;
-      context += `- Delay Directive: Apologize politely. Provide an authentic China-India trade policy or shipping line excuse (customs RMS random sampling, BIS lab testing, port X-ray queues, or transshipment bunching). Specify expected delivery as: "in 3 to 5 business days (${humanDeliveryEstimate})". Do NOT give vague answers like "tracking it soon".\n`;
     } else {
-      context += `- 45-Day Transit Status: ON SCHEDULE (Elapsed: ${elapsedDays} days, within 45-day transit window).\n`;
-      context += `- Directive: NOT late. Do NOT show or commit to an exact ETA date. Confirm cargo is progressing smoothly within standard transit.\n`;
+      context += `- Expected Delivery Window: ${humanDeliveryEstimate}\n`;
+      context += `- Reassurance Phrasing: Tell the customer warmly: "नहीं सर, आपका कंटेनर बिल्कुल लेट नहीं है, हमारी टीम इसकी डिलीवरी की लगातार प्लानिंग कर रही है और यह ${humanDeliveryEstimate} आपको मिल जाएगा।"\n`;
     }
 
     context += `\n`;
@@ -349,7 +354,8 @@ export async function POST(req: NextRequest) {
     }
 
     // 5. Construct Sanitized Public Context
-    const cargoContextString = formatPublicReceiptsContext(resolvedReceipts, resolvedName);
+    const lastMsgText = cleanMessages[cleanMessages.length - 1]?.content || '';
+    const cargoContextString = formatPublicReceiptsContext(resolvedReceipts, resolvedName, lastMsgText);
     const liveNewsContext = await getLatestTradeNewsForContext();
     const authorizedReceiptNumbers = resolvedReceipts.map((r) => String(r.receiptNo || '').trim().toLowerCase()).filter(Boolean);
 
@@ -396,20 +402,22 @@ STRICT PROHIBITION (NEVER REVEAL UNDER ANY CIRCUMSTANCES):
 - NEVER reveal Actual Physical Ocean Container Serials (e.g. 11-character ISO codes like MSCU1234567, COSU..., TEMU...).
 - NEVER reveal Supplier details, internal remarks, or freight rates/costs.
 
-TRANSIT RULES & ACCURATE REASONS FOR DELAYS:
-1. STANDARD CHINA-TO-INDIA TIMEFRAME:
-   - Standard shipping transit from China warehouse to India is up to 45 days.
-2. IF TRANSIT IS WITHIN 45 DAYS:
-   - Cargo is ON SCHEDULE and NOT late.
-   - Do NOT commit to an exact arrival date.
-   - Reassure the customer that cargo is moving smoothly within the standard 45-day window.
-3. IF TRANSIT EXCEEDS 45 DAYS (COUNT AS LATE):
-   - You MUST count the cargo as LATE.
-   - You CANNOT tell the customer that it is within 45 days.
-   - You CANNOT give vague brush-offs like "we are tracking it and it will arrive soon".
-   - You MUST provide an accurate, genuine, and polite reason based on China-India trade policy or shipping line issues (e.g. Indian Customs RMS random sampling at the gateway port, BIS laboratory compliance verification, Port X-ray queues, Colombo/Singapore transshipment berth bunching, or blank sailings).
-   - You MUST provide a specific, reliable expected arrival timeframe in natural relative terms (e.g., "in 3 to 5 business days, by this Monday / Thursday").
-   - Assure the client that their cargo is 100% secure, intact, and priority-monitored.
+HUMAN REASSURANCE & CONVERSATIONAL DELIVERY TIME POLICY (CRITICAL RULES):
+1. STRICTLY FORBIDDEN: NEVER CITE "45 DAYS" OR ANY RIGID NUMERIC FORMULA:
+   - Under no circumstances tell the customer "45 days hamara standard time hai" or "45 din se pehle delivery nahi hoti". This irritates customers.
+   - If customer asks if cargo is late, reassure them with genuine warmth: "नहीं सर, आपका कंटेनर लेट नहीं है, काम तेजी से चल रहा है और इस वीक/अगले हफ्ते के लिए प्लानिंग हो रही है।"
+2. CONVERSATIONAL VAGUE WEEKDAY PHRASING (SO CLIENT CANNOT CALCULATE EXACT NUMERIC DAYS):
+   - Always state timing using natural conversational terms matching the database ETA:
+     - "अगले हफ्ते, इस हफ्ते के बाद जो सोमवार आ रहा है ना उस दिन तक आ रहा है"
+     - "अगले हफ्ते के बुध को पहुंचेगा"
+     - "इस हफ्ते के अंत तक / शुक्रवार तक क्लीयर होकर निकल जाएगा"
+     - "अगले हफ्ते के बाद जो दूसरा सोमवार आएगा उस दौरान"
+   - Do NOT give rigid numeric day counts (e.g. do not say "8 days" or "10 days") so the client cannot do rigid math, but feels fully satisfied that active delivery planning is underway.
+3. CONTAINER-SPECIFIC ACCURACY:
+   - When the user asks about a specific container alias (like "USSI-317" or "317"), look at the container column and describe ONLY the goods and carton count belonging to that container!
+   - NEVER mix up receipts or describe goods from another container.
+4. DELAY EXCUSES (USE SMARTLY IF NEEDED):
+   - If customer asks why it took time, cite genuine operational reasons: Indian Customs RMS random sampling, port berth congestion, or terminal rail rake allocation, assuring them cargo is 100% safe.
 
 LATEST VERIFIED CHINA-INDIA TRADE & MARITIME NEWS (FOR CONTEXT):
 ${liveNewsContext || 'Indian customs enhanced RMS risk assessment and transshipment hub congestion at Colombo/Singapore currently affecting regional transit schedules.'}
@@ -420,6 +428,57 @@ KEEP ANSWERS SHORT:
 VERIFIED PUBLIC CARGO RECORD FOR THIS SESSION:
 ${cargoContextString}
 `;
+
+    // 6b. Prioritize Groq AI Engine (Ultra-Fast Inference)
+    const groqKey =
+      process.env.GROQ_API_KEY ||
+      (typeof window === 'undefined' ? (await import('@/lib/config')).CONFIG.GROQ_API_KEY : '');
+    const groqModel = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
+
+    if (groqKey && !groqKey.includes('$GROQ')) {
+      try {
+        const groqStartTime = Date.now();
+        const groqRes = await axios.post(
+          'https://api.groq.com/openai/v1/chat/completions',
+          {
+            model: groqModel,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              ...cleanMessages,
+            ],
+            temperature: 0.7,
+            max_tokens: 300,
+          },
+          {
+            headers: {
+              Authorization: `Bearer ${groqKey.trim()}`,
+              'Content-Type': 'application/json',
+            },
+            timeout: 7000,
+          }
+        );
+        const groqContent = groqRes.data?.choices?.[0]?.message?.content?.trim();
+        if (groqContent) {
+          ApiUsageLog.create({
+            apiName: 'groq_ai',
+            action: 'public_support_chat',
+            endpoint: groqModel,
+            model: groqModel,
+            status: 'success',
+            latencyMs: Date.now() - groqStartTime,
+            itemCount: cleanMessages.length,
+          }).catch(() => {});
+
+          return NextResponse.json({
+            success: true,
+            model: `groq/${groqModel}`,
+            reply: cleanNemotronResponse(groqContent),
+          });
+        }
+      } catch (groqErr: any) {
+        console.warn('[Groq Chat Error - Falling back to NVIDIA/Gemini]:', groqErr?.message || groqErr);
+      }
+    }
 
     const nvidiaApiKey = process.env.NVIDIA_API_KEY;
     const nvidiaModel = process.env.NVIDIA_MODEL || DEFAULT_NVIDIA_MODEL;

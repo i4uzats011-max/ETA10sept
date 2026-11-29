@@ -51,6 +51,19 @@ interface NvidiaTelemetry {
   recentLogs?: any[];
 }
 
+interface GroqTelemetry {
+  configured: boolean;
+  model: string;
+  callsToday: number;
+  callsTotal: number;
+  dailyLimit: number;
+  remainingDaily: number;
+  usagePercentDaily: number;
+  avgLatencyMs: number;
+  successRate: number;
+  recentLogs?: any[];
+}
+
 interface GeminiTelemetry {
   configured: boolean;
   modelPrimary: string;
@@ -86,6 +99,7 @@ export default function ApiTelemetryManager() {
   const [pluginApis, setPluginApis] = useState<PluginApiItem[]>([]);
   const [gemini, setGemini] = useState<GeminiTelemetry | null>(null);
   const [nvidia, setNvidia] = useState<NvidiaTelemetry | null>(null);
+  const [groq, setGroq] = useState<GroqTelemetry | null>(null);
   const [lastRefreshed, setLastRefreshed] = useState<string>('');
 
   const fetchTelemetry = useCallback(async (isSilent = false) => {
@@ -101,6 +115,7 @@ export default function ApiTelemetryManager() {
       const data = await res.json();
       setPluginApis(data.pluginApis || []);
       setGemini(data.gemini || null);
+      setGroq(data.groq || null);
       setNvidia(data.nvidia || null);
       setLastRefreshed(new Date().toLocaleTimeString());
       setError(null);
@@ -268,6 +283,85 @@ export default function ApiTelemetryManager() {
             <div className="p-3 bg-slate-950/70 border border-slate-800/80 rounded-xl space-y-1">
               <span className="text-[11px] font-mono text-slate-400">Success Rate</span>
               <p className="text-lg font-mono font-black text-emerald-400">{gemini.successRate}%</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── GROQ LPU ULTRA-FAST AI ENGINE HERO CARD ── */}
+      {groq && (
+        <div className="p-6 bg-gradient-to-br from-slate-900 via-amber-950/30 to-slate-900 border border-amber-500/40 rounded-2xl shadow-2xl space-y-6 relative overflow-hidden">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-amber-500/20 pb-4">
+            <div className="flex items-center space-x-3">
+              <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-400/40 text-amber-400 flex items-center justify-center font-black">
+                <Cpu className="w-6 h-6 animate-pulse" />
+              </div>
+              <div>
+                <div className="flex items-center space-x-2">
+                  <h3 className="text-base font-bold text-white font-mono">
+                    Groq LPU Ultra-Fast Inference Engine
+                  </h3>
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center space-x-1 ${
+                      groq.configured
+                        ? 'bg-amber-950 text-amber-300 border border-amber-700'
+                        : 'bg-slate-800 text-slate-400 border border-slate-700'
+                    }`}
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${groq.configured ? 'bg-amber-400 animate-ping' : 'bg-slate-500'}`} />
+                    <span>{groq.configured ? 'Active Engine (Fast Tier)' : 'Not Configured'}</span>
+                  </span>
+                </div>
+                <p className="text-xs text-amber-200/70 mt-0.5">
+                  Model: <code className="text-amber-300 font-mono font-bold">{groq.model}</code> | Processor: <span className="text-cyan-300 font-mono font-bold">Groq LPUs (~260ms latency)</span>
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-mono text-slate-400">Daily Quota:</span>
+              <span className="text-sm font-mono font-black text-white px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700">
+                {groq.dailyLimit.toLocaleString()} Calls/Day
+              </span>
+            </div>
+          </div>
+
+          {/* Progress Bar for Daily Capacity */}
+          <div className="space-y-2">
+            <div className="flex justify-between items-center text-xs font-mono">
+              <span className="text-slate-300 flex items-center gap-1.5">
+                <Gauge className="w-3.5 h-3.5 text-amber-400" />
+                <span>Today&apos;s Usage: <strong>{groq.callsToday}</strong> / {groq.dailyLimit} calls</span>
+              </span>
+              <span className="text-amber-400 font-bold">
+                {groq.remainingDaily} calls remaining ({groq.usagePercentDaily}%)
+              </span>
+            </div>
+            <div className="w-full h-3 bg-slate-950 rounded-full overflow-hidden border border-slate-800">
+              <div
+                className="h-full bg-gradient-to-r from-amber-500 via-orange-400 to-yellow-300 rounded-full transition-all duration-500"
+                style={{ width: `${Math.min(100, Math.max(1, groq.usagePercentDaily))}%` }}
+              />
+            </div>
+          </div>
+
+          {/* Metrics Grid */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="p-3 bg-slate-950/70 border border-slate-800/80 rounded-xl space-y-1">
+              <span className="text-[11px] font-mono text-slate-400">Calls Today</span>
+              <p className="text-lg font-mono font-black text-amber-300">{groq.callsToday}</p>
+            </div>
+            <div className="p-3 bg-slate-950/70 border border-slate-800/80 rounded-xl space-y-1">
+              <span className="text-[11px] font-mono text-slate-400">Total All-Time Calls</span>
+              <p className="text-lg font-mono font-black text-white">{groq.callsTotal}</p>
+            </div>
+            <div className="p-3 bg-slate-950/70 border border-slate-800/80 rounded-xl space-y-1">
+              <span className="text-[11px] font-mono text-slate-400">Avg Response Latency</span>
+              <p className="text-lg font-mono font-black text-emerald-300">{groq.avgLatencyMs} ms</p>
+            </div>
+            <div className="p-3 bg-slate-950/70 border border-slate-800/80 rounded-xl space-y-1">
+              <span className="text-[11px] font-mono text-slate-400">Success Rate</span>
+              <p className="text-lg font-mono font-black text-emerald-400">{groq.successRate}%</p>
             </div>
           </div>
         </div>

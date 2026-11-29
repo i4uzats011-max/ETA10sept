@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import translate from '@iamtraction/google-translate';
 import { isAnyAuthenticated } from '@/lib/auth';
+import { translateTextWithDualAi } from '@/lib/dualAiService';
 
 // Server-side in-memory translation cache (preserves API quota & provides sub-millisecond response)
 const liveCache = new Map<string, string>();
 
 /**
- * Live Google Translate API Endpoint
+ * Live Optimized Translation Endpoint (NVIDIA AI + Gemini AI + Google Fallback)
  * Translates Chinese to English (or any specified language pair) in real-time
  * without modifying any database records.
  */
@@ -27,7 +28,7 @@ export async function POST(req: NextRequest) {
           success: true,
           original: text,
           translated: '',
-          provider: 'Google Translate'
+          provider: 'Dual AI (NVIDIA + Gemini)'
         });
       }
 
@@ -38,19 +39,37 @@ export async function POST(req: NextRequest) {
           original: text,
           translated: liveCache.get(cacheKey),
           cached: true,
-          provider: 'Google Translate'
+          provider: 'Dual AI (Cached)'
         });
       }
 
-      const res = await translate(clean, { from, to });
-      liveCache.set(cacheKey, res.text);
+      // Try NVIDIA / Gemini Dual AI first for specialized logistics translation
+      let translatedText = '';
+      let providerName = 'Google Translate';
+
+      try {
+        const aiResult = await translateTextWithDualAi(clean, from, to);
+        if (aiResult.translated && aiResult.translated !== clean) {
+          translatedText = aiResult.translated;
+          providerName = aiResult.provider;
+        }
+      } catch (aiErr) {
+        console.warn('AI translation fallback triggered:', aiErr);
+      }
+
+      if (!translatedText) {
+        const res = await translate(clean, { from, to });
+        translatedText = res.text;
+      }
+
+      liveCache.set(cacheKey, translatedText);
 
       return NextResponse.json({
         success: true,
         original: text,
-        translated: res.text,
+        translated: translatedText,
         cached: false,
-        provider: 'Google Translate'
+        provider: providerName
       });
     }
 
@@ -62,49 +81,45 @@ export async function POST(req: NextRequest) {
           if (!clean) {
             return { original: itemText, translated: '' };
           }
-
           const cacheKey = `${from}:${to}:${clean}`;
           if (liveCache.has(cacheKey)) {
-            return {
-              original: itemText,
-              translated: liveCache.get(cacheKey),
-              cached: true
-            };
+            return { original: itemText, translated: liveCache.get(cacheKey)! };
           }
+          try {
+            const aiResult = await translateTextWithDualAi(clean, from, to);
+            if (aiResult.translated && aiResult.translated !== clean) {
+              liveCache.set(cacheKey, aiResult.translated);
+              return { original: itemText, translated: aiResult.translated };
+            }
+          } catch (_) {}
 
           try {
             const res = await translate(clean, { from, to });
             liveCache.set(cacheKey, res.text);
-            return {
-              original: itemText,
-              translated: res.text,
-              cached: false
-            };
-          } catch (err: any) {
-            return {
-              original: itemText,
-              translated: clean,
-              error: err?.message || 'Translation failed'
-            };
+            return { original: itemText, translated: res.text };
+          } catch {
+            return { original: itemText, translated: itemText };
           }
         })
       );
 
       return NextResponse.json({
         success: true,
-        results,
-        provider: 'Google Translate'
+        count: results.length,
+        translations: results,
+        provider: 'Dual AI (NVIDIA + Gemini)'
       });
     }
 
-    return NextResponse.json(
-      { error: 'Invalid payload: provide "text" (string) or "texts" (array of strings)' },
-      { status: 400 }
-    );
+    return NextResponse.json({
+      success: false,
+      error: 'Invalid payload: provide "text" (string) or "texts" (array of strings)'
+    }, { status: 400 });
   } catch (error: any) {
-    return NextResponse.json(
-      { error: error?.message || 'Live translation failed' },
-      { status: 500 }
-    );
+    console.error('Translation error:', error);
+    return NextResponse.json({
+      success: false,
+      error: error.message || 'Translation failed'
+    }, { status: 500 });
   }
 }

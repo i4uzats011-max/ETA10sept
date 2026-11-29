@@ -216,9 +216,44 @@ export async function GET(req: NextRequest) {
       const daysRemaining = calculateDaysRemaining(effectiveEta || c.rawEta || '');
       const etaBucket = getEtaBucket(daysRemaining, isDelivered);
 
-      // Extract Chronological Remarks & Latest Remark ("SHOW LAST STATUS")
+      // Extract Chronological Remarks: Distinguish between Actual Past Events and Future Predicted Events
       const remarksList = Array.isArray(c.remarks) ? c.remarks : [];
-      const latestRemark = remarksList.length > 0 ? remarksList[remarksList.length - 1] : null;
+      const endOfToday = new Date();
+      endOfToday.setHours(23, 59, 59, 999);
+      const cutoffTime = endOfToday.getTime();
+      
+      const parseDateSafe = (dStr?: string) => {
+        if (!dStr) return null;
+        const d = new Date(dStr);
+        return isNaN(d.getTime()) ? null : d.getTime();
+      };
+
+      // Chronologically sort remarks ascending
+      const sortedRemarks = [...remarksList].sort((a: any, b: any) => {
+        const ta = parseDateSafe(a.date || a.createdAt) || 0;
+        const tb = parseDateSafe(b.date || b.createdAt) || 0;
+        return ta - tb;
+      });
+
+      // Past/Actual remarks (date <= today)
+      const pastRemarks = sortedRemarks.filter((r: any) => {
+        const t = parseDateSafe(r.date || r.createdAt);
+        return t === null || t <= cutoffTime;
+      });
+
+      // Future/Predicted remarks (date > today)
+      const futureRemarks = sortedRemarks.filter((r: any) => {
+        const t = parseDateSafe(r.date || r.createdAt);
+        return t !== null && t > cutoffTime;
+      });
+
+      // Latest actual remark is the most recent past verified remark
+      const latestActualRemark = pastRemarks.length > 0 ? pastRemarks[pastRemarks.length - 1] : null;
+      // Next predicted remark is the earliest upcoming future remark
+      const nextPredictedRemark = futureRemarks.length > 0 ? futureRemarks[0] : null;
+
+      // Fallback latestRemark for backward compatibility
+      const latestRemark = latestActualRemark || (remarksList.length > 0 ? remarksList[remarksList.length - 1] : null);
 
       return {
         container: c.container,
@@ -238,6 +273,18 @@ export async function GET(req: NextRequest) {
         isDelivered,
         daysRemaining,
         etaBucket,
+        latestActualRemark: latestActualRemark ? {
+          date: latestActualRemark.date || '',
+          remarks: latestActualRemark.remarks || '',
+          createdBy: latestActualRemark.createdBy || 'Admin',
+          createdAt: latestActualRemark.createdAt || null
+        } : null,
+        nextPredictedRemark: nextPredictedRemark ? {
+          date: nextPredictedRemark.date || '',
+          remarks: nextPredictedRemark.remarks || '',
+          createdBy: nextPredictedRemark.createdBy || 'Agent (Predicted)',
+          createdAt: nextPredictedRemark.createdAt || null
+        } : null,
         latestRemark: latestRemark ? {
           date: latestRemark.date || '',
           remarks: latestRemark.remarks || '',

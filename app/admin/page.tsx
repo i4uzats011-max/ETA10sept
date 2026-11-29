@@ -2866,43 +2866,65 @@ export default function AdminDashboardPage() {
                         <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
                           {[...containerRemarks]
                             .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
-                            .map((rem, idx) => (
-                              <div
-                                key={rem._id || idx}
-                                className="p-3 bg-white rounded-xl border border-slate-200 hover:border-amber-300 shadow-2xs flex items-start justify-between gap-3 transition"
-                              >
-                                <div className="flex items-start space-x-3 min-w-0">
-                                  <div className="shrink-0 mt-0.5">
-                                    <span className="px-2 py-1 rounded-md text-[10px] font-black font-mono bg-blue-50 text-blue-700 border border-blue-200 inline-flex items-center space-x-1">
-                                      <Calendar className="w-3 h-3 text-blue-600" />
-                                      <span>{formatGlobalDate(rem.date) || rem.date}</span>
-                                    </span>
-                                  </div>
-                                  <div className="min-w-0">
-                                    <p className="text-xs font-semibold text-slate-900 break-words leading-relaxed">
-                                      {rem.remarks}
-                                    </p>
-                                    {rem.createdAt && (
-                                      <span className="text-[10px] text-slate-400 block mt-0.5">
-                                        Recorded on {new Date(rem.createdAt).toLocaleDateString()} at{' '}
-                                        {new Date(rem.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
+                            .map((rem, idx) => {
+                              const now = new Date();
+                              now.setHours(23, 59, 59, 999);
+                              const rTime = new Date(rem.date || rem.createdAt || 0).getTime();
+                              const isFuture = rTime > now.getTime();
 
-                                {rem._id && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteContainerRemark(rem._id!)}
-                                    className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition shrink-0"
-                                    title="Delete this remark record"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
-                              </div>
-                            ))}
+                              return (
+                                <div
+                                  key={rem._id || idx}
+                                  className={`p-3 rounded-xl border shadow-2xs flex items-start justify-between gap-3 transition ${
+                                    isFuture
+                                      ? 'bg-amber-50/70 border-amber-300 hover:border-amber-500'
+                                      : 'bg-emerald-50/70 border-emerald-300 hover:border-emerald-500'
+                                  }`}
+                                >
+                                  <div className="flex items-start space-x-3 min-w-0">
+                                    <div className="shrink-0 mt-0.5">
+                                      <span
+                                        className={`px-2 py-1 rounded-md text-[10px] font-black font-mono border inline-flex items-center space-x-1 ${
+                                          isFuture
+                                            ? 'bg-amber-200/90 text-amber-950 border-amber-400'
+                                            : 'bg-emerald-200/90 text-emerald-950 border-emerald-400'
+                                        }`}
+                                      >
+                                        <Calendar className="w-3 h-3" />
+                                        <span>
+                                          {isFuture ? '⏳ Predicted: ' : '✓ Actual: '}
+                                          {formatGlobalDate(rem.date) || rem.date}
+                                        </span>
+                                      </span>
+                                    </div>
+                                    <div className="min-w-0">
+                                      <p className={`text-xs font-bold break-words leading-relaxed ${
+                                        isFuture ? 'text-amber-950' : 'text-emerald-950'
+                                      }`}>
+                                        {rem.remarks}
+                                      </p>
+                                      {rem.createdAt && (
+                                        <span className="text-[10px] text-slate-400 block mt-0.5">
+                                          Recorded on {new Date(rem.createdAt).toLocaleDateString()} at{' '}
+                                          {new Date(rem.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {rem._id && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteContainerRemark(rem._id!)}
+                                      className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition shrink-0"
+                                      title="Delete this remark record"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
                         </div>
                       )}
                     </div>
