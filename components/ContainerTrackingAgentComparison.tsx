@@ -16,6 +16,9 @@ import {
   ExternalLink,
   MapPin,
   Check,
+  Truck,
+  Anchor,
+  Box,
 } from 'lucide-react';
 
 interface IRemarkItem {
@@ -28,12 +31,18 @@ interface IComparisonRow {
   internalContainer: string;
   actualContainerNumber: string;
   blNumber: string;
-  shippingLine: string;
-  myPortDate: string;
+  dbLoadingDate: string;
+  agentLoadingDate: string;
+  dbShippingLine: string;
+  agentShippingLine: string;
+  dbPortDate: string;
   agentPortDate: string;
   dbDestinationPort: string;
   agentDestinationPort: string;
-  manualEta: string;
+  seaPortName: string;
+  dryPortName: string;
+  dbEta: string;
+  suggestedEta: string;
   varianceDays: number;
   remarksTimeline: IRemarkItem[];
   status: 'SUCCESS' | 'FAILED' | 'PENDING';
@@ -113,6 +122,11 @@ export default function ContainerTrackingAgentComparison() {
           containerId: row.containerId,
           portDate: row.agentPortDate,
           remarks: row.remarksTimeline,
+          updates: {
+            loadingDate: row.agentLoadingDate,
+            shippingLine: row.agentShippingLine,
+            destinationPort: row.agentDestinationPort,
+          },
         }),
       });
       const json = await res.json();
@@ -120,12 +134,17 @@ export default function ContainerTrackingAgentComparison() {
         setData((prev) =>
           prev.map((item) =>
             item.containerId === row.containerId
-              ? { ...item, isConfirmed: true, myPortDate: row.agentPortDate }
+              ? {
+                  ...item,
+                  isConfirmed: true,
+                  dbPortDate: row.agentPortDate,
+                  dbEta: json.newEta || row.suggestedEta,
+                }
               : item
           )
         );
       } else {
-        alert(json.error || 'Failed to save Port Date');
+        alert(json.error || 'Failed to save Port Date & ETA');
       }
     } catch (err) {
       console.error('Confirmation error:', err);
@@ -142,21 +161,22 @@ export default function ContainerTrackingAgentComparison() {
     if (!search.trim()) return true;
     const q = search.toLowerCase();
     return (
-      row.internalContainer.toLowerCase().includes(q) ||
-      row.actualContainerNumber.toLowerCase().includes(q) ||
-      row.blNumber.toLowerCase().includes(q) ||
-      row.shippingLine.toLowerCase().includes(q) ||
-      (row.dbDestinationPort && row.dbDestinationPort.toLowerCase().includes(q)) ||
-      (row.agentDestinationPort && row.agentDestinationPort.toLowerCase().includes(q))
+      (row.internalContainer && row.internalContainer.toLowerCase().includes(q)) ||
+      (row.actualContainerNumber && row.actualContainerNumber.toLowerCase().includes(q)) ||
+      (row.blNumber && row.blNumber.toLowerCase().includes(q)) ||
+      (row.dbShippingLine && row.dbShippingLine.toLowerCase().includes(q)) ||
+      (row.agentShippingLine && row.agentShippingLine.toLowerCase().includes(q)) ||
+      (row.dryPortName && row.dryPortName.toLowerCase().includes(q)) ||
+      (row.seaPortName && row.seaPortName.toLowerCase().includes(q))
     );
   });
 
   const failureRows = data.filter((r) => r.status === 'FAILED');
 
   return (
-    <div className="space-y-5 animate-fadeIn">
+    <div className="space-y-4 animate-fadeIn">
       {/* Header Banner */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 text-white shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 text-white shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2.5 mb-1.5">
             <div className="p-2 bg-blue-600/20 text-blue-400 rounded-xl border border-blue-500/30">
@@ -164,27 +184,38 @@ export default function ContainerTrackingAgentComparison() {
             </div>
             <div>
               <h3 className="font-bold text-base sm:text-lg tracking-wide flex items-center gap-2">
-                <span>Agent vs Actual Port Date &amp; Destination Comparison</span>
-                <span className="text-[10px] font-mono px-2 py-0.5 bg-blue-500/20 text-blue-300 rounded-full border border-blue-400/30">
-                  Zero Manual Approval for Remarks
+                <span>Container Tracking Agent &amp; Comparison Hub</span>
+                <span className="text-[10px] font-mono px-2 py-0.5 bg-emerald-500/20 text-emerald-300 rounded-full border border-emerald-400/30">
+                  ETA = Port Date + 10 Days
                 </span>
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                Compares Internal Container, Actual Container, DB Port Date, Agent Port Date, and Destination Ports. Container timelines are automatically auto-synced to remarks.
+                4-Point Comparison: Loading Date • Shipping Line • Destination Port Date • Dry Port Clearance. All milestones auto-synced to remarks.
               </p>
             </div>
           </div>
         </div>
 
         {/* Action Controls */}
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href="https://ldb.co.in/ldb/containersearch"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-xl transition border border-slate-700 shadow-xs"
+            title="Open Indian Railway Logistics Data Bank (LDB) Portal"
+          >
+            <span>🚆 Indian Railway (LDB)</span>
+            <ExternalLink className="w-3 h-3 text-slate-400" />
+          </a>
+
           <a
             href="/api/admin/tracking-agent?action=export-excel"
             download
             className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition shadow-xs"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Export Comparison (Excel)</span>
+            <span>Excel Export</span>
           </a>
 
           <button
@@ -194,7 +225,7 @@ export default function ContainerTrackingAgentComparison() {
             className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl transition shadow-xs disabled:opacity-50 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${runningAgent ? 'animate-spin' : ''}`} />
-            <span>{runningAgent ? 'Scraping Carriers...' : 'Run Agent Now'}</span>
+            <span>{runningAgent ? 'Scraping...' : 'Run Agent Now'}</span>
           </button>
         </div>
       </div>
@@ -202,7 +233,7 @@ export default function ContainerTrackingAgentComparison() {
       {/* KPI Cards / Failure Status */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-2xs">
-          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Total Tracked</span>
+          <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Total Active</span>
           <div className="text-xl font-black text-slate-900 mt-1">{data.length} Containers</div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-2xs">
@@ -212,20 +243,20 @@ export default function ContainerTrackingAgentComparison() {
           </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-2xs">
-          <span className="text-[11px] font-semibold text-blue-600 uppercase tracking-wider">Confirmed Port Dates</span>
+          <span className="text-[11px] font-semibold text-blue-600 uppercase tracking-wider">Confirmed &amp; Saved</span>
           <div className="text-xl font-black text-blue-600 mt-1">{data.filter((r) => r.isConfirmed).length}</div>
         </div>
         <div
           onClick={() => setShowFailureModal(true)}
           className={`border rounded-xl p-3.5 cursor-pointer transition shadow-2xs ${
             failureRows.length > 0 || failures.length > 0
-              ? 'bg-rose-50/50 border-rose-200 hover:border-rose-400'
+              ? 'bg-rose-50/60 border-rose-200 hover:border-rose-400'
               : 'bg-white border-slate-200'
           }`}
         >
           <span className="text-[11px] font-semibold text-rose-600 uppercase tracking-wider flex items-center justify-between">
             <span>Agent Failure Report</span>
-            <span className="underline text-[10px] font-bold">View Report</span>
+            <span className="underline text-[10px] font-bold">View</span>
           </span>
           <div className="text-xl font-black text-rose-600 mt-1">
             {Math.max(failureRows.length, failures.length)} Failed
@@ -233,24 +264,21 @@ export default function ContainerTrackingAgentComparison() {
         </div>
       </div>
 
-      {/* Inline Agent Failure Report Notice (If any failures exist) */}
+      {/* Inline Agent Failure Report Notice */}
       {(failureRows.length > 0 || failures.length > 0) && (
-        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-xs text-rose-900 space-y-2">
-          <div className="flex items-center justify-between font-bold text-rose-800">
-            <div className="flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-              <span>Agent Failure Report — {Math.max(failureRows.length, failures.length)} container(s) encountered tracking issues</span>
-            </div>
-            <button
-              onClick={() => setShowFailureModal(true)}
-              className="px-2.5 py-1 bg-rose-600 text-white rounded-lg font-bold text-[11px] hover:bg-rose-700 transition"
-            >
-              Open Full Failure Log
-            </button>
+        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3.5 text-xs text-rose-900 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>
+              <strong>Agent Failure Report:</strong> {Math.max(failureRows.length, failures.length)} container(s) encountered portal timeouts or missing tracking milestones.
+            </span>
           </div>
-          <p className="text-[11px] text-rose-700">
-            Carrier portal response timed out or returned missing events for these containers. Review the table rows below marked with &ldquo;FAILED&rdquo;.
-          </p>
+          <button
+            onClick={() => setShowFailureModal(true)}
+            className="px-2.5 py-1 bg-rose-600 text-white rounded-lg font-bold text-[11px] hover:bg-rose-700 transition shrink-0"
+          >
+            Open Failure Report
+          </button>
         </div>
       )}
 
@@ -260,7 +288,7 @@ export default function ContainerTrackingAgentComparison() {
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Filter by Container Alias, Actual Number, B/L, Line, or Destination Port..."
+          placeholder="Filter by Container Alias, Actual No, Line, Sea Port, or Dry Port..."
           className="flex-1 text-xs px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
         />
         <button
@@ -273,28 +301,27 @@ export default function ContainerTrackingAgentComparison() {
         </button>
       </div>
 
-      {/* Main Comparison Table */}
+      {/* Main 4-Parameter Comparison Table */}
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-100 text-slate-700 font-bold uppercase tracking-wider text-[10px] border-b border-slate-200">
               <tr>
-                <th className="py-3 px-3">Internal Container</th>
-                <th className="py-3 px-3">Actual Container #</th>
-                <th className="py-3 px-3">B/L No &amp; Line</th>
-                <th className="py-3 px-3 bg-amber-50/70 text-amber-900">Port Date (DB)</th>
-                <th className="py-3 px-3 bg-blue-50/70 text-blue-900">Agent Port Date</th>
-                <th className="py-3 px-3 bg-slate-50 text-slate-800">Destination (DB)</th>
-                <th className="py-3 px-3 bg-teal-50/70 text-teal-900">Destination (Agent)</th>
-                <th className="py-3 px-3">Timeline Remarks (Auto-Synced)</th>
-                <th className="py-3 px-3 text-center">Status / Failure</th>
-                <th className="py-3 px-3 text-center">Confirm Port Date</th>
+                <th className="py-3 px-3">Container Info</th>
+                <th className="py-3 px-3 bg-slate-50">1. Loading Date (DB vs Agent)</th>
+                <th className="py-3 px-3">2. Shipping Line (DB vs Agent)</th>
+                <th className="py-3 px-3 bg-amber-50/70 text-amber-900">3. Dest. Port Date (DB vs Agent)</th>
+                <th className="py-3 px-3 bg-teal-50/70 text-teal-900">4. Dest. Port Name (Sea ➔ Dry Port)</th>
+                <th className="py-3 px-3 bg-blue-50/70 text-blue-900">ETA (+10d Buffer)</th>
+                <th className="py-3 px-3">Milestone Timeline</th>
+                <th className="py-3 px-3 text-center">Status</th>
+                <th className="py-3 px-3 text-center">Confirm &amp; Save</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-medium">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-8 text-center text-slate-400 text-xs">
+                  <td colSpan={9} className="py-8 text-center text-slate-400 text-xs">
                     No active in-transit containers found.
                   </td>
                 </tr>
@@ -306,54 +333,63 @@ export default function ContainerTrackingAgentComparison() {
                   return (
                     <React.Fragment key={row.containerId}>
                       <tr className={`hover:bg-slate-50 transition ${isFailed ? 'bg-rose-50/30' : ''}`}>
-                        {/* 1. Internal Container Number */}
-                        <td className="py-3 px-3 font-bold text-slate-900">
-                          {row.internalContainer}
-                        </td>
-
-                        {/* 2. Actual Container Number */}
-                        <td className="py-3 px-3 font-mono text-[11px] text-indigo-700 font-bold">
-                          {row.actualContainerNumber}
-                        </td>
-
-                        {/* 3. B/L & Line */}
+                        {/* Container Info */}
                         <td className="py-3 px-3">
-                          <div className="font-mono text-[11px] text-slate-700">{row.blNumber}</div>
-                          <span className="text-[10px] px-1.5 py-0.2 rounded font-bold bg-slate-100 text-slate-600">
-                            {row.shippingLine}
+                          <div className="font-bold text-slate-900 text-xs">{row.internalContainer}</div>
+                          <div className="font-mono text-[11px] text-indigo-700 font-semibold">{row.actualContainerNumber}</div>
+                          <div className="font-mono text-[10px] text-slate-400">{row.blNumber}</div>
+                        </td>
+
+                        {/* 1. Loading Date: DB vs Agent */}
+                        <td className="py-3 px-3 bg-slate-50/50">
+                          <div className="text-[11px] text-slate-500 font-mono">DB: {row.dbLoadingDate || '—'}</div>
+                          <div className="text-xs font-bold text-slate-800 font-mono flex items-center gap-1">
+                            <Clock className="w-3 h-3 text-indigo-500" />
+                            <span>Agent: {row.agentLoadingDate || '—'}</span>
+                          </div>
+                        </td>
+
+                        {/* 2. Shipping Line: DB vs Agent */}
+                        <td className="py-3 px-3">
+                          <div className="text-[10px] text-slate-500">DB: {row.dbShippingLine || '—'}</div>
+                          <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 inline-block mt-0.5">
+                            {row.agentShippingLine}
                           </span>
                         </td>
 
-                        {/* 4. Port Date (DB) */}
-                        <td className="py-3 px-3 font-bold text-slate-800 bg-amber-50/30">
-                          {row.myPortDate || '—'}
-                        </td>
-
-                        {/* 5. Agent Port Date */}
-                        <td className="py-3 px-3 font-bold text-blue-700 bg-blue-50/30">
-                          <div className="flex items-center gap-1">
-                            <Calendar className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                            <span>{row.agentPortDate}</span>
+                        {/* 3. Destination Port Date: DB vs Agent */}
+                        <td className="py-3 px-3 bg-amber-50/30">
+                          <div className="text-[11px] text-slate-600 font-mono">DB: {row.dbPortDate || '—'}</div>
+                          <div className="text-xs font-bold text-amber-800 font-mono flex items-center gap-1">
+                            <Calendar className="w-3 h-3 text-amber-600" />
+                            <span>Agent: {row.agentPortDate}</span>
                           </div>
                         </td>
 
-                        {/* 6. Destination Port as per DB */}
-                        <td className="py-3 px-3 text-slate-700 bg-slate-50/40">
-                          <div className="flex items-center gap-1">
-                            <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
-                            <span>{row.dbDestinationPort || '—'}</span>
+                        {/* 4. Destination Port Name: Sea Port + Final Dry Port */}
+                        <td className="py-3 px-3 bg-teal-50/20">
+                          <div className="text-[11px] text-slate-700 flex items-center gap-1 font-semibold">
+                            <Anchor className="w-3 h-3 text-slate-500 shrink-0" />
+                            <span>{row.seaPortName}</span>
+                          </div>
+                          <div className="text-xs font-bold text-teal-800 flex items-center gap-1 mt-0.5">
+                            <Truck className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                            <span>{row.dryPortName} (Clearance)</span>
                           </div>
                         </td>
 
-                        {/* 7. Destination Port as per Agent */}
-                        <td className="py-3 px-3 font-semibold text-teal-800 bg-teal-50/30">
-                          <div className="flex items-center gap-1">
-                            <Ship className="w-3 h-3 text-teal-600 shrink-0" />
-                            <span>{row.agentDestinationPort || '—'}</span>
+                        {/* ETA: Port Date + 10 Days Buffer */}
+                        <td className="py-3 px-3 bg-blue-50/30">
+                          <div className="text-[10px] text-slate-500 font-mono">Current: {row.dbEta}</div>
+                          <div className="text-xs font-bold text-blue-700 font-mono flex items-center gap-1 mt-0.5">
+                            <span>+10d:</span>
+                            <span className="bg-blue-100 px-1.5 py-0.5 rounded text-blue-900 border border-blue-200">
+                              {row.suggestedEta}
+                            </span>
                           </div>
                         </td>
 
-                        {/* 8. Timeline Remarks (Automatically Saved) */}
+                        {/* Milestone Timeline Remarks */}
                         <td className="py-3 px-3">
                           <div className="flex items-center gap-1.5">
                             <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
@@ -365,13 +401,13 @@ export default function ContainerTrackingAgentComparison() {
                               onClick={() => toggleRemarks(row.containerId)}
                               className="px-2 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-[10px] font-semibold inline-flex items-center gap-0.5 cursor-pointer"
                             >
-                              <span>{row.remarksTimeline?.length || 0} Events</span>
+                              <span>{row.remarksTimeline?.length || 0} Milestones</span>
                               {isExpanded ? <ChevronUp className="w-2.5 h-2.5" /> : <ChevronDown className="w-2.5 h-2.5" />}
                             </button>
                           </div>
                         </td>
 
-                        {/* 9. Container-wise Failure / Status */}
+                        {/* Status / Failure */}
                         <td className="py-3 px-3 text-center">
                           {isFailed ? (
                             <div className="inline-block text-left">
@@ -379,7 +415,7 @@ export default function ContainerTrackingAgentComparison() {
                                 FAILED
                               </span>
                               {row.failureReason && (
-                                <p className="text-[10px] text-rose-600 max-w-[140px] truncate" title={row.failureReason}>
+                                <p className="text-[10px] text-rose-600 max-w-[120px] truncate" title={row.failureReason}>
                                   {row.failureReason}
                                 </p>
                               )}
@@ -391,11 +427,11 @@ export default function ContainerTrackingAgentComparison() {
                           )}
                         </td>
 
-                        {/* 10. Confirm Port Date Action */}
+                        {/* Confirm & Save */}
                         <td className="py-3 px-3 text-center">
                           {row.isConfirmed ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-100 text-emerald-700 rounded text-[11px] font-bold border border-emerald-200">
-                              <CheckCircle2 className="w-3 h-3" />
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-100 text-emerald-700 rounded-lg text-xs font-bold border border-emerald-200">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
                               Saved in DB
                             </span>
                           ) : isFailed ? (
@@ -405,7 +441,7 @@ export default function ContainerTrackingAgentComparison() {
                               type="button"
                               onClick={() => handleConfirmPortDate(row)}
                               disabled={confirmingId === row.containerId}
-                              className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+                              className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition shadow-xs disabled:opacity-50 cursor-pointer"
                             >
                               {confirmingId === row.containerId ? 'Saving...' : '✓ Confirm'}
                             </button>
@@ -413,33 +449,29 @@ export default function ContainerTrackingAgentComparison() {
                         </td>
                       </tr>
 
-                      {/* Expandable Remarks Timeline View */}
+                      {/* Expandable Remarks View */}
                       {isExpanded && (
                         <tr className="bg-slate-50/80">
-                          <td colSpan={10} className="p-3 pl-6">
+                          <td colSpan={9} className="p-3 pl-6">
                             <div className="bg-white border border-slate-200 rounded-xl p-3 shadow-2xs space-y-2">
                               <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
                                 <h5 className="font-bold text-xs text-slate-800 flex items-center gap-1.5">
                                   <Clock className="w-3.5 h-3.5 text-blue-600" />
-                                  <span>Automated Timeline of Container &ldquo;{row.internalContainer}&rdquo;</span>
+                                  <span>Automated Timeline for {row.internalContainer} ({row.actualContainerNumber})</span>
                                 </h5>
                                 <span className="text-[10px] text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                                  ✓ Auto-Pushed directly to Container Remarks (No manual approval needed)
+                                  ✓ Date-wise events auto-pushed directly to Container Remarks in MongoDB
                                 </span>
                               </div>
                               <div className="space-y-1.5 pt-1">
-                                {row.remarksTimeline.length === 0 ? (
-                                  <p className="text-[11px] text-slate-400">No milestone events recorded yet.</p>
-                                ) : (
-                                  row.remarksTimeline.map((m, i) => (
-                                    <div key={i} className="flex items-start gap-2 text-xs">
-                                      <span className="font-mono text-indigo-700 font-bold shrink-0">
-                                        [{m.date}]:
-                                      </span>
-                                      <span className="text-slate-700">{m.remark}</span>
-                                    </div>
-                                  ))
-                                )}
+                                {row.remarksTimeline.map((m, i) => (
+                                  <div key={i} className="flex items-start gap-2 text-xs">
+                                    <span className="font-mono text-indigo-700 font-bold shrink-0">
+                                      [{m.date}]:
+                                    </span>
+                                    <span className="text-slate-700">{m.remark}</span>
+                                  </div>
+                                ))}
                               </div>
                             </div>
                           </td>
@@ -454,7 +486,7 @@ export default function ContainerTrackingAgentComparison() {
         </div>
       </div>
 
-      {/* Failure List Modal / Detailed Report */}
+      {/* Failure List Modal */}
       {showFailureModal && (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-xs z-50 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-2xl w-full max-w-xl p-5 shadow-2xl">
@@ -477,7 +509,7 @@ export default function ContainerTrackingAgentComparison() {
                   ✓ Zero failures recorded! All containers tracked successfully.
                 </p>
               ) : (
-                (failures.length > 0 ? failures : failureRows.map(r => ({
+                (failures.length > 0 ? failures : failureRows.map((r) => ({
                   containerNumber: r.actualContainerNumber,
                   internalContainer: r.internalContainer,
                   reason: r.failureReason || 'Carrier portal timeout',

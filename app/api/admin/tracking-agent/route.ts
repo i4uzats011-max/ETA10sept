@@ -59,12 +59,12 @@ export async function GET(req: NextRequest) {
           internalContainer: r.internalContainer,
           actualContainerNumber: r.actualContainerNumber,
           blNumber: r.blNumber,
-          shippingLine: r.shippingLine,
-          myPortDate: r.myPortDate,
+          shippingLine: `${r.dbShippingLine} ➔ ${r.agentShippingLine}`,
+          myPortDate: r.dbPortDate,
           agentPortDate: r.agentPortDate,
           dbDestinationPort: r.dbDestinationPort,
           agentDestinationPort: r.agentDestinationPort,
-          manualEta: r.manualEta,
+          manualEta: r.suggestedEta,
           varianceDays: r.varianceDays,
           remarks: remarksSummary,
           status: r.status === 'FAILED' ? `FAILED: ${r.failureReason || 'Error'}` : (r.isConfirmed ? 'CONFIRMED' : 'AUTO-SYNCED'),
@@ -115,7 +115,8 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
-      const res = await confirmAgentPortDate(containerId, portDate, remarks || []);
+      const { updates } = body;
+      const res = await confirmAgentPortDate(containerId, portDate, remarks || [], updates);
       return NextResponse.json(res);
     }
 
