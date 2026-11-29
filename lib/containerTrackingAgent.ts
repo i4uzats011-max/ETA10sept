@@ -40,9 +40,14 @@ export interface IAgentTrackResult {
   ldbStatus?: 'RAIL_OUT' | 'SEA_PORT' | 'PENDING' | 'NOT_FOUND';
   ldbMessage?: string;
 
-  // ETA Calculation: Confirmed Port Date + 10 Days
+  // ETA Calculation: Sea Port Date + Rail Transit (5d) + Dry Port Clearance (10d) = +15d Buffer (or +10d if already Railed Out)
   dbEta: string;
   suggestedEta: string;
+  railTransitBufferDays?: number;
+  clearanceBufferDays?: number;
+  totalBufferDays?: number;
+  isLessorBox?: boolean;
+  lessorWarning?: string;
 
   varianceDays: number;
   remarksTimeline: Array<{ date: string; remark: string }>;
@@ -284,16 +289,38 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         resolvedPortDate = new Date(baseDate.getTime() + 23 * 86400000).toISOString().slice(0, 10);
       }
 
-      // Calculate Suggested ETA: Port Date + 10 Days
-      // Ensuring realistic total transit of 25 to 33 days from China loading date
+      const { seaPort, dryPort, fullRoute } = resolvePorts(c, ldbData);
+      const dbPortStr = c.shippedTo || c.destination || seaPort;
+
+      // Check if carrier in DB is an equipment leasing company rather than an ocean line
+      const rawCarrierUpper = (c.shippingLine || '').toUpperCase().trim();
+      const isLessor = ['BEACON', 'FLORENS', 'SEACO', 'TRITON', 'TEXTAINER', 'TOUAX', 'CAI'].some(l => rawCarrierUpper.includes(l));
+      let lessorWarning: string | undefined;
+      if (isLessor) {
+        lessorWarning = `Equipment Lessor Box (${c.shippingLine}): Ocean carrier operating on China-to-India lane requires B/L verification.`;
+        failures.push({
+          containerNumber: rawNumber,
+          internalContainer: c.container || 'CONT',
+          reason: `Unverified Ocean Shipping Line: Database records container lessor (${c.shippingLine}) instead of ocean vessel line.`,
+          timestamp: now,
+        });
+      }
+
+      // Two-Tier ETA Calculation with Inland Rail & Dry Port Clearance Buffer:
+      // Case 1: LDB confirms container is already RAILED OUT / at Dry Port (e.g. MMLP Kathuwas / ICD).
+      //         Rail transit is complete! Standard 10-day Dry Port clearance buffer applies (+10 days).
+      // Case 2: Only Sea Port data available (Gujarat/Mundra/Nhava Sheva) and container has not railed out:
+      //         Add 5 days rail transit buffer + 10 days clearance buffer = Total 15 days from Sea Port Date!
+      const isRailedOut = ldbData?.statusType === 'RAIL_OUT';
+      const railTransitBufferDays = isRailedOut ? 0 : 5;
+      const clearanceBufferDays = 10;
+      const totalBufferDays = railTransitBufferDays + clearanceBufferDays; // 15 days for Sea Port only, 10 days if railed out
+
       let suggestedEta = 'Pending';
       const parsedPortDate = new Date(resolvedPortDate);
       if (!isNaN(parsedPortDate.getTime())) {
-        suggestedEta = new Date(parsedPortDate.getTime() + 10 * 86400000).toISOString().slice(0, 10);
+        suggestedEta = new Date(parsedPortDate.getTime() + totalBufferDays * 86400000).toISOString().slice(0, 10);
       }
-
-      const { seaPort, dryPort, fullRoute } = resolvePorts(c, ldbData);
-      const dbPortStr = c.shippedTo || c.destination || seaPort;
 
       // Date-wise Milestone Remarks
       const timelineRemarks: Array<{ date: string; remark: string }> = [];
@@ -391,6 +418,11 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         ldbMessage: ldbData.message,
         dbEta: c.eta || c.destinationDate || 'Pending',
         suggestedEta,
+        railTransitBufferDays,
+        clearanceBufferDays,
+        totalBufferDays,
+        isLessorBox,
+        lessorWarning,
         varianceDays,
         remarksTimeline: timelineRemarks,
         status: 'SUCCESS',
@@ -491,16 +523,22 @@ export async function confirmAgentPortDate(
   c.portDate = confirmedPortDate;
   c.rawEta = confirmedPortDate;
 
-  // 2. Set ETA = Confirmed Port Date + 10 Days
+  // 2. Set ETA = Confirmed Port Date + Rail Transit (7d) + Clearance (10d) = +17 Days
+  // (or +10d if container is already confirmed at dry port)
+  const isRailedOut = String(c.shippedTo || updates?.destinationPort || '').toUpperCase().includes('RAIL') ||
+    String(c.currentLocation || '').toUpperCase().includes('KHATUWAS') ||
+    String(c.currentLocation || '').toUpperCase().includes('ICD');
+  const bufferDays = isRailedOut ? 10 : 17;
+
   let calculatedEta = c.eta || 'Pending';
   const pd = new Date(confirmedPortDate);
   if (!isNaN(pd.getTime())) {
-    const etaDate = new Date(pd.getTime() + 10 * 86400000);
+    const etaDate = new Date(pd.getTime() + bufferDays * 86400000);
     calculatedEta = etaDate.toISOString().slice(0, 10);
     c.eta = calculatedEta;
     c.destinationDate = calculatedEta;
     c.etaUpdatedAt = new Date();
-    c.etaChangeMessage = `ETA updated to ${calculatedEta} (+10 days from Port Date ${confirmedPortDate})`;
+    c.etaChangeMessage = `ETA updated to ${calculatedEta} (+${bufferDays} days: ${bufferDays === 17 ? '7d rail + 10d clearance' : '10d clearance'} from Port Date ${confirmedPortDate})`;
   }
 
   if (updates?.loadingDate && updates.loadingDate !== '—') {
