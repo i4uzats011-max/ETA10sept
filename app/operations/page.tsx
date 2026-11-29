@@ -593,86 +593,98 @@ export default function OperationsPortalPage() {
   };
 
   // ----------------------------------------------------
-  // HELPER: Compact Port & Destination (Combined into one column)
+  // HELPER: Compact Port & Destination (Sea Port + Unloading ICD)
   // ----------------------------------------------------
-  const getCompactPortDisplay = (portName?: string, destination?: string) => {
-    const p = (portName || '').trim();
-    const d = (destination || '').trim();
+  const getCompactPortDisplay = (portName?: string, destination?: string, shippedTo?: string) => {
+    const raw = (shippedTo || destination || portName || '').trim();
+    const parts = raw.split(/➔|->/).map((s) => s.trim()).filter(Boolean);
 
-    const clean = (str: string) => {
-      return str
-        .replace(/Gateway Sea Port/gi, '')
-        .replace(/\(Gujarat\)/gi, '')
-        .replace(/\(JNPT, Mumbai\)/gi, '')
-        .replace(/\(Mumbai\)/gi, '')
-        .replace(/, India/gi, '')
-        .replace(/Port/gi, '')
-        .trim();
-    };
+    let seaPort = '';
+    let finalDest = '';
 
-    let cleanP = clean(p) || 'Nhava / Mundra';
-    let cleanD = clean(d) || cleanP;
+    if (parts.length >= 2) {
+      seaPort = parts[0];
+      finalDest = parts[parts.length - 1];
+    } else {
+      const s = raw;
+      if (/kathuwas|khatuwas|garhi|neemrana|tughlakabad|dadri|patparganj|moradabad|loni/i.test(s)) {
+        finalDest = s;
+        seaPort = (portName || '').includes('Nhava') ? 'Nhava Sheva (JNPT)' : 'Mundra Port';
+      } else {
+        seaPort = s || portName || 'Mundra Port';
+        finalDest = 'ICD Kathuwas (Neemrana)';
+      }
+    }
 
-    // Check if Mundra / Nhava
-    if (cleanP.toLowerCase().includes('mundra')) cleanP = 'Mundra';
-    else if (cleanP.toLowerCase().includes('nhava') || cleanP.toLowerCase().includes('jnpt')) cleanP = 'Nhava Sheva';
-    else if (cleanP.toLowerCase().includes('pipavav')) cleanP = 'Pipavav';
+    // Clean Sea Port
+    if (/mundra/i.test(seaPort)) seaPort = 'Mundra Port';
+    else if (/nhava|jnpt/i.test(seaPort)) seaPort = 'Nhava Sheva (JNPT)';
+    else if (/pipavav/i.test(seaPort)) seaPort = 'Pipavav Port';
+    else if (/chennai/i.test(seaPort)) seaPort = 'Chennai Port';
+    else seaPort = seaPort.replace(/, India/gi, '').replace(/\(Gujarat\)/gi, '').replace(/Gateway Sea Port/gi, '').trim() || 'Mundra Port';
 
-    if (cleanD.toLowerCase().includes('mundra')) cleanD = 'Mundra';
-    else if (cleanD.toLowerCase().includes('nhava') || cleanD.toLowerCase().includes('jnpt')) cleanD = 'Nhava Sheva';
-    else if (cleanD.toLowerCase().includes('pipavav')) cleanD = 'Pipavav';
+    // Clean Final Destination (कंटेनर लगेगा कहां)
+    finalDest = finalDest
+      .replace(/Gateway Sea Port/gi, '')
+      .replace(/\(PFT CONCOR, RJ\)/gi, '(Neemrana)')
+      .replace(/\(CONCOR PFT, RJ\)/gi, '(Neemrana)')
+      .replace(/, RJ/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
 
-    const isSame = cleanP.toLowerCase() === cleanD.toLowerCase();
+    if (/kathuwas|khatuwas/i.test(finalDest) && !/neemrana/i.test(finalDest)) {
+      finalDest = 'ICD Kathuwas (Neemrana)';
+    } else if (/pending/i.test(finalDest)) {
+      finalDest = 'Dry Port (Kathuwas Pending)';
+    } else if (!finalDest || finalDest === seaPort) {
+      finalDest = 'ICD Kathuwas (Neemrana)';
+    }
 
     return {
-      seaPort: cleanP,
-      finalDest: isSame ? '' : cleanD,
-      fullRoute: isSame ? cleanP : `${cleanP} ➔ ${cleanD}`,
+      seaPort,
+      finalDest,
+      fullRoute: `${seaPort} ➔ ${finalDest}`,
     };
   };
 
-  // ----------------------------------------------------
   // ----------------------------------------------------
   // HELPER: Container Actual (Green) vs Predicted (Yellow) Milestones
   // ----------------------------------------------------
   const getContainerMilestones = (c: any) => {
     const actual = c?.latestActualRemark || c?.latestRemark;
     const predicted = c?.nextPredictedRemark;
+    const isDelivered = c?.isDelivered || c?.status === 'Delivered';
 
     const simplifyText = (text: string) => {
       const t = String(text || '').trim();
       if (!t) return 'In Transit';
-      // Strip bracketed carrier tag like [CONCOR Rail Rake], [FLORENS], [CMA CGM]
+      // Strip bracketed carrier tag like [CONCOR Rail Rake], [FLORENS], [CMA CGM], [🚆 Indian Railway LDB Track]
       const clean = t.replace(/^\[[^\]]+\]\s*/, '').trim();
 
-      if (clean.includes('railed out') || clean.includes('Rail Out') || clean.includes('en route to')) {
-        const port = clean.includes('Mundra') ? 'Mundra Port' : clean.includes('Nhava') ? 'Nhava Sheva' : '';
-        const hubMatch = clean.match(/en route to ([^.]+)/i);
-        const hub = hubMatch ? hubMatch[1].replace(/Trackable.*/i, '').replace(/\(.*\)/, '').trim() : '';
-        if (port && hub) return `🚆 ${port} Rail Out ➔ ${hub}`;
-        if (port) return `🚆 ${port} Rail Out`;
-        if (hub) return `🚆 Rail Out ➔ ${hub}`;
-        return `🚆 Rail Out En Route`;
+      if (clean.includes('railed out') || clean.includes('Rail Out') || clean.includes('en route to') || clean.includes('RAILED OUT')) {
+        const port = clean.includes('Mundra') ? 'Mundra' : clean.includes('Nhava') ? 'Nhava Sheva' : '';
+        const isNeemranaOrKathuwas = /kathuwas|khatuwas|neemrana|greenfield/i.test(clean);
+        const dest = isNeemranaOrKathuwas ? 'ICD Kathuwas (Neemrana)' : 'Final ICD Hub';
+        if (port) return `🚆 Railed Out: ${port} ➔ ${dest}`;
+        return `🚆 Railed Out: Moving to ${dest}`;
       }
       if (clean.includes('discharged at') || clean.includes('Vessel arrival') || clean.includes('arrived at')) {
-        const portMatch = clean.match(/gateway sea port:\s*([^.]+)/i) || clean.match(/(?:at|to)\s+([A-Za-z ]+Port[A-Za-z ]*)/i);
-        const port = portMatch ? portMatch[1].replace(/\(.*\)/, '').trim() : (clean.includes('Mundra') ? 'Mundra Port' : 'Gateway Port');
-        return `⚓ Arrived & Discharged (${port})`;
+        const port = clean.includes('Mundra') ? 'Mundra Port' : clean.includes('Nhava') ? 'Nhava Sheva' : 'Sea Port';
+        return `⚓ Vessel Discharged (${port})`;
       }
       if (clean.includes('Maal loaded') || clean.includes('departed origin') || clean.includes('Departed')) {
-        const origin = clean.includes('China') ? 'China Port' : 'Origin Port';
-        return `🚢 Departed (${origin})`;
+        return `🚢 Departed Origin (In Transit)`;
       }
       if (clean.includes('Transshipment') || clean.includes('restacking')) {
-        return '🔄 Transshipment Restacking';
+        return '🔄 Transshipment at Sea Hub';
       }
       if (clean.includes('Customs') || clean.includes('OOC')) {
-        return '📑 Customs Cleared';
+        return '📑 Customs Cleared (OOC)';
       }
       if (clean.includes('Delivered') || clean.includes('Gate Out')) {
-        return '✅ Delivered';
+        return '✅ Delivered to Warehouse';
       }
-      return clean.length > 55 ? `${clean.slice(0, 52)}...` : clean;
+      return clean.length > 50 ? `${clean.slice(0, 48)}...` : clean;
     };
 
     const actualSummary = actual?.remarks ? simplifyText(actual.remarks) : (c?.status || 'In Transit');
@@ -680,15 +692,18 @@ export default function OperationsPortalPage() {
 
     let predictedSummary = '';
     let predictedDate = '';
+    let isFinalDestinationEta = false;
 
-    if (predicted?.remarks) {
+    if (isDelivered) {
+      predictedSummary = '';
+      predictedDate = '';
+    } else if (predicted?.remarks) {
       predictedSummary = simplifyText(predicted.remarks);
       predictedDate = predicted?.date || '';
-    } else if (c?.rawEta && c?.rawEta !== actualDate) {
-      predictedSummary = `⚓ Port ETA`;
-      predictedDate = c.rawEta;
     } else if (c?.eta && c?.eta !== actualDate) {
-      predictedSummary = `🏁 ICD Delivery ETA`;
+      // User rule: "अगर कुछ स्टेटस नहीं मिल रहा है, तो यह लिख दो कि दिस इज द फाइनल डेस्टिनेशन। इट विल बी रीच्ड बाय दिस।"
+      isFinalDestinationEta = true;
+      predictedSummary = `This is the final destination. Reaching by ${c.eta}.`;
       predictedDate = c.eta;
     }
 
@@ -699,6 +714,7 @@ export default function OperationsPortalPage() {
       predictedSummary,
       predictedDate,
       hasPredicted: Boolean(predictedSummary),
+      isFinalDestinationEta,
     };
   };
 
@@ -1306,7 +1322,7 @@ export default function OperationsPortalPage() {
                     const remarksCount = Array.isArray(c.remarks) ? c.remarks.length : 0;
                     const milestones = getContainerMilestones(c);
                     const simplified = getSimplifiedRemark(c.latestRemark);
-                    const portInfo = getCompactPortDisplay(c.portName, c.destination);
+                    const portInfo = getCompactPortDisplay(c.portName, c.destination, c.shippedTo);
 
                     return (
                       <div
@@ -1410,38 +1426,59 @@ export default function OperationsPortalPage() {
                             )}
                           </div>
 
-                          {/* 2. NEXT PREDICTED STEP (YELLOW) */}
+                          {/* 2. NEXT PREDICTED STEP (YELLOW) OR FINAL DESTINATION (BLUE) */}
                           {milestones.hasPredicted && (
-                            <div className="bg-amber-50/90 border border-amber-300 rounded-xl p-2.5 text-xs space-y-1.5 shadow-2xs">
-                              <div className="flex items-center justify-between text-[10px]">
-                                <span className="font-black text-amber-900 uppercase tracking-wide flex items-center gap-1.5">
-                                  <span>⏳</span>
-                                  Next Predicted Step
-                                </span>
-                                {milestones.predictedDate && (
-                                  <span className="bg-amber-200 text-amber-950 px-2 py-0.5 rounded font-mono font-bold text-[10px] border border-amber-400">
-                                    📅 {milestones.predictedDate}
+                            milestones.isFinalDestinationEta ? (
+                              <div className="bg-blue-50/90 border border-blue-300 rounded-xl p-2.5 text-xs space-y-1 shadow-2xs">
+                                <div className="flex items-center justify-between text-[10px]">
+                                  <span className="font-black text-blue-900 uppercase tracking-wide flex items-center gap-1.5">
+                                    <span>🏁</span>
+                                    Final Destination Arrival
                                   </span>
-                                )}
+                                  {milestones.predictedDate && (
+                                    <span className="bg-blue-200 text-blue-950 px-2 py-0.5 rounded font-mono font-bold text-[10px] border border-blue-400">
+                                      📅 {milestones.predictedDate}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="font-bold text-blue-950 text-xs leading-snug">
+                                  This is the final destination ({portInfo.finalDest}). Reaching by {milestones.predictedDate}.
+                                </p>
                               </div>
-                              <p className="font-bold text-amber-950 text-xs leading-snug">
-                                {milestones.predictedSummary}
-                              </p>
-                            </div>
+                            ) : (
+                              <div className="bg-amber-50/90 border border-amber-300 rounded-xl p-2.5 text-xs space-y-1.5 shadow-2xs">
+                                <div className="flex items-center justify-between text-[10px]">
+                                  <span className="font-black text-amber-900 uppercase tracking-wide flex items-center gap-1.5">
+                                    <span>⏳</span>
+                                    Next Predicted Step
+                                  </span>
+                                  {milestones.predictedDate && (
+                                    <span className="bg-amber-200 text-amber-950 px-2 py-0.5 rounded font-mono font-bold text-[10px] border border-amber-400">
+                                      📅 {milestones.predictedDate}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="font-bold text-amber-950 text-xs leading-snug">
+                                  {milestones.predictedSummary}
+                                </p>
+                              </div>
+                            )
                           )}
                         </div>
 
-                        {/* Route / Port Display */}
-                        <div className="flex items-center space-x-1 text-xs text-slate-700 bg-slate-100/70 p-2 rounded-xl">
-                          <Anchor className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                          <span className="font-bold text-slate-900">{portInfo.seaPort}</span>
-                          {portInfo.finalDest && (
-                            <>
-                              <span className="text-slate-400">➔</span>
-                              <Navigation className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                              <span className="font-semibold text-blue-900">{portInfo.finalDest}</span>
-                            </>
-                          )}
+                        {/* Route / Port & Unloading ICD Display */}
+                        <div className="space-y-1 text-xs bg-slate-100/90 p-2.5 rounded-xl border border-slate-200">
+                          <div className="flex items-center space-x-1.5 text-slate-900 font-bold">
+                            <Anchor className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                            <span>Port: {portInfo.seaPort}</span>
+                          </div>
+                          <div className="flex items-center space-x-1.5 text-slate-800 text-[11px] font-semibold bg-white px-2 py-1 rounded-lg border border-slate-200">
+                            <Navigation className="w-3 h-3 text-orange-600 shrink-0" />
+                            <span className="text-slate-500 font-medium text-[10px] uppercase">Unload at:</span>
+                            <span className="font-bold text-slate-900 truncate" title={portInfo.finalDest}>
+                              {portInfo.finalDest}
+                            </span>
+                          </div>
                         </div>
 
                         {/* Dates Group: ETA, Port Date, Loading Date */}
@@ -1597,7 +1634,7 @@ export default function OperationsPortalPage() {
                         const remarksCount = Array.isArray(c.remarks) ? c.remarks.length : 0;
                         const milestones = getContainerMilestones(c);
                         const simplified = getSimplifiedRemark(c.latestRemark);
-                        const portInfo = getCompactPortDisplay(c.portName, c.destination);
+                        const portInfo = getCompactPortDisplay(c.portName, c.destination, c.shippedTo);
 
                         return (
                           <tr
@@ -1706,42 +1743,61 @@ export default function OperationsPortalPage() {
                                   </p>
                                 </div>
 
-                                {/* Next Predicted Step (YELLOW) */}
+                                {/* Next Predicted Step (YELLOW) OR Final Destination (BLUE) */}
                                 {milestones.hasPredicted && (
-                                  <div className="bg-amber-50/90 border border-amber-300 rounded-lg p-2 text-xs shadow-2xs space-y-1">
-                                    <div className="text-[10px] font-black uppercase tracking-wide flex items-center justify-between">
-                                      <div className="flex items-center gap-1.5 text-amber-900">
-                                        <span>⏳</span>
-                                        <span>Next Predicted Step</span>
+                                  milestones.isFinalDestinationEta ? (
+                                    <div className="bg-blue-50/90 border border-blue-300 rounded-lg p-2 text-xs shadow-2xs space-y-1">
+                                      <div className="text-[10px] font-black uppercase tracking-wide flex items-center justify-between text-blue-900">
+                                        <div className="flex items-center gap-1.5">
+                                          <span>🏁</span>
+                                          <span>Final Destination Arrival</span>
+                                        </div>
+                                        {milestones.predictedDate && (
+                                          <span className="bg-blue-200 text-blue-950 px-2 py-0.5 rounded font-mono font-bold text-[10px] border border-blue-400">
+                                            📅 Expected: {milestones.predictedDate}
+                                          </span>
+                                        )}
                                       </div>
-                                      {milestones.predictedDate && (
-                                        <span className="bg-amber-200 text-amber-950 px-2 py-0.5 rounded font-mono font-bold text-[10px] border border-amber-400">
-                                          📅 {milestones.predictedDate}
-                                        </span>
-                                      )}
+                                      <p className="font-bold text-blue-950 text-xs leading-snug">
+                                        This is the final destination ({portInfo.finalDest}). Reaching by {milestones.predictedDate}.
+                                      </p>
                                     </div>
-                                    <p className="font-bold text-amber-950 text-xs leading-snug">
-                                      {milestones.predictedSummary}
-                                    </p>
-                                  </div>
+                                  ) : (
+                                    <div className="bg-amber-50/90 border border-amber-300 rounded-lg p-2 text-xs shadow-2xs space-y-1">
+                                      <div className="text-[10px] font-black uppercase tracking-wide flex items-center justify-between text-amber-900">
+                                        <div className="flex items-center gap-1.5 text-amber-900">
+                                          <span>⏳</span>
+                                          <span>Next Predicted Step</span>
+                                        </div>
+                                        {milestones.predictedDate && (
+                                          <span className="bg-amber-200 text-amber-950 px-2 py-0.5 rounded font-mono font-bold text-[10px] border border-amber-400">
+                                            📅 {milestones.predictedDate}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p className="font-bold text-amber-950 text-xs leading-snug">
+                                        {milestones.predictedSummary}
+                                      </p>
+                                    </div>
+                                  )
                                 )}
                               </div>
                             </td>
 
-                            {/* 3. COMPACT PORT & ROUTE */}
+                            {/* 3. COMPACT PORT & ROUTE (Sea Port + Unloading ICD) */}
                             <td className="py-2.5 px-3 border-r border-slate-200 whitespace-nowrap">
-                              <div className="space-y-0.5">
-                                <div className="flex items-center space-x-1 text-slate-900 font-bold text-xs">
-                                  <Anchor className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                                  <span>{portInfo.seaPort}</span>
+                              <div className="space-y-1 min-w-[190px]">
+                                <div className="flex items-center space-x-1.5 text-slate-900 font-bold text-xs">
+                                  <Anchor className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                                  <span>Port: {portInfo.seaPort}</span>
                                 </div>
-                                {portInfo.finalDest && (
-                                  <div className="flex items-center space-x-1 text-[11px] text-blue-700 font-medium">
-                                    <span className="text-slate-400">➔</span>
-                                    <Navigation className="w-3 h-3 text-blue-500 shrink-0" />
-                                    <span>{portInfo.finalDest}</span>
-                                  </div>
-                                )}
+                                <div className="flex items-center space-x-1 text-[11px] text-slate-800 font-semibold bg-slate-100/90 px-2 py-1 rounded-md border border-slate-200">
+                                  <Navigation className="w-3 h-3 text-orange-600 shrink-0" />
+                                  <span className="text-slate-500 font-medium text-[10px] uppercase mr-1">Unload at:</span>
+                                  <span className="font-bold text-slate-900 truncate" title={portInfo.finalDest}>
+                                    {portInfo.finalDest}
+                                  </span>
+                                </div>
                               </div>
                             </td>
 

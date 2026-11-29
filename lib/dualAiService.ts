@@ -240,7 +240,16 @@ export async function generateHumanCustomerReply(params: {
     status = 'In Transit',
   } = params;
 
-  const greeting = customerName ? `नमस्ते ${customerName} जी,` : 'नमस्ते,';
+  // Detect language of customerMessage for strict mirroring
+  const isDevanagari = /[\u0900-\u097F]/.test(customerMessage);
+  const isHinglish = !isDevanagari && /\b(mera|meri|maal|mala|kitna|kitana|kab|kahan|kya|kiya|hai|aayega|aayegi|bhai|sir|nahi|ho|gaya|milega|batao|dena|karo|bhej)\b/i.test(customerMessage);
+  const detectedLang = isDevanagari ? 'Hindi (Devanagari)' : (isHinglish ? 'Hinglish (Roman Hindi)' : 'English');
+
+  const greeting = isDevanagari
+    ? (customerName ? `नमस्ते ${customerName} जी,` : 'नमस्ते,')
+    : (isHinglish
+      ? (customerName ? `Namaste ${customerName} ji,` : 'Namaste ji,')
+      : (customerName ? `Dear ${customerName},` : 'Hello,'));
 
   // Format verified shipment items
   let shipmentsSummaryText = '';
@@ -274,21 +283,29 @@ CRITICAL INSTRUCTIONS & CHAT POLICY:
    - IF SHIPMENTS ARE IN TRANSIT OR DELAYED: Give a genuine, reassuring explanation like we do in our customer chat, citing real maritime / customs reasons (e.g. Indian Customs RMS random verification, ICEGATE queue sync, port gantry berth bunching, or transshipment queues).
 ${smartExcuse ? `   - Suggested Logistics Context / Smart Reason: "${smartExcuse}"` : ''}
 ${newsContext ? `   - Current Maritime / Trade Environment: "${newsContext}"` : ''}
-3. TONE & STYLE:
-   - Chat-like, natural, courteous human executive typing on WhatsApp or live chat (not like an automated robotic system).
-   - Natural Hindi/Hinglish (or polite English if user asked in English).
-   - Reassure the customer that their goods are 100% safe and intact, giving a realistic ETA window in relative terms.
+3. STRICT LANGUAGE MIRRORING (CRITICAL MANDATORY USER RULE):
+   - The customer wrote in: ${detectedLang}.
+   - You MUST reply in the EXACT SAME language (${detectedLang}) as the customer:
+     * If customer wrote in English -> Reply ONLY in polished, empathetic English.
+     * If customer wrote in Hindi (Devanagari script) -> Reply ONLY in polite Hindi (Devanagari).
+     * If customer wrote in Hinglish (Roman Hindi) -> Reply ONLY in natural, reassuring Hinglish (Roman script).
+     * NEVER reply in Hindi/Hinglish to an English inquiry!
+     * NEVER reply in English to a Hindi or Hinglish inquiry!
+4. REASSURANCE & TIMING POLICY:
+   - STRICTLY FORBIDDEN: NEVER mention "45 days standard time" or rigid day counts.
+   - Reassure the customer that their goods are 100% safe and intact, giving a realistic ETA window in relative terms (e.g. "अगले हफ्ते के बुध को", "next week Wednesday").
    - Keep the reply between 2 to 4 concise, polite sentences.`;
 
   const userPrompt = `Customer Inquiry: "${customerMessage}"
 Customer Name / Marka: ${customerName || marka || 'Valued Client'}
+Detected Customer Language: ${detectedLang}
 Today's Date: ${todayDate}
 Are All Shipments Already Delivered?: ${allDelivered ? 'YES' : 'NO'}
 
 Shipment Status from Database:
 ${shipmentsSummaryText}
 
-Please write the chat-style response following all rules above.`;
+Please write the chat-style response strictly in ${detectedLang} following all rules above.`;
 
   const { text } = await executeDualAiCompletion({
     systemPrompt,
@@ -301,6 +318,20 @@ Please write the chat-style response following all rules above.`;
   if (text) return text;
 
   // Verified deterministic fallback if AI is offline
+  if (detectedLang === 'English') {
+    if (allDelivered) {
+      return `${greeting} according to verified tracking records, your shipments (${receiptNo}) have been safely delivered to your registered destination. Thank you for choosing US International Logistics!`;
+    }
+    return `${greeting} regarding receipt #${receiptNo}${marka ? ` (${marka})` : ''}: your cargo is safely in transit. Due to current port terminal sequencing, active delivery planning is underway and expected in the coming days. All goods are 100% safe. Thank you!`;
+  }
+
+  if (detectedLang === 'Hinglish (Roman Hindi)') {
+    if (allDelivered) {
+      return `${greeting} aapke shipments (${receiptNo}) ka status verified records ke mutabik successfully deliver ho chuka hai. Saara maal surakshit deliver ho gaya hai. Dhanyawad!`;
+    }
+    return `${greeting} aapki receipt #${receiptNo}${marka ? ` (${marka})` : ''} ke sambhandh me: aapka maal bilkul surakshit hai aur in-transit hai. Terminal port sequencing ke kaaran thoda samay lag raha hai, delivery ki planning active hai aur jald pahunch jayega. Dhanyawad!`;
+  }
+
   if (allDelivered) {
     return `${greeting} आपके शिपमेंट्स (${receiptNo}) का स्टेटस रिकॉर्ड्स के अनुसार सफलतापूर्वक डिलीवर हो चुका है। सभी कंटेनर्स आपके दिए गए पते पर सुरक्षित पहुंचाए जा चुके हैं। किसी भी अन्य दस्तावेज या सहायता के लिए आप हमसे संपर्क कर सकते हैं। धन्यवाद!`;
   }

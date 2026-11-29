@@ -355,6 +355,10 @@ export async function POST(req: NextRequest) {
 
     // 5. Construct Sanitized Public Context
     const lastMsgText = cleanMessages[cleanMessages.length - 1]?.content || '';
+    const isDevanagari = /[\u0900-\u097F]/.test(lastMsgText);
+    const isHinglish = !isDevanagari && /\b(mera|meri|maal|mala|kitna|kitana|kab|kahan|kya|kiya|hai|aayega|aayegi|bhai|sir|nahi|ho|gaya|milega|batao|dena|karo|bhej|or)\b/i.test(lastMsgText);
+    const detectedUserLang = isDevanagari ? 'Hindi (Devanagari)' : (isHinglish ? 'Hinglish (Roman Hindi)' : 'English');
+
     const cargoContextString = formatPublicReceiptsContext(resolvedReceipts, resolvedName, lastMsgText);
     const liveNewsContext = await getLatestTradeNewsForContext();
     const authorizedReceiptNumbers = resolvedReceipts.map((r) => String(r.receiptNo || '').trim().toLowerCase()).filter(Boolean);
@@ -370,54 +374,65 @@ export async function POST(req: NextRequest) {
           (auth) => auth.replace(/[-_ ]/g, '').toLowerCase() === queriedReceipt
         );
         if (!isAuthorized) {
+          const unauthorizedMsg = isHinglish
+            ? 'Yeh receipt number aapke tracking link se juda hua nahi hai. Privacy rules ke mutabik aap sirf apne link ke receipts dekh sakte hain.'
+            : isDevanagari
+            ? 'यह रिसीट नंबर आपके ट्रैकिंग लिंक से जुड़ा हुआ नहीं है। डेटा सुरक्षा नियमों के तहत आप केवल अपने लिंक में मौजूद रिसीट्स की जानकारी देख सकते हैं।'
+            : 'This receipt number is not associated with your tracking session. Under data privacy rules, you can only view receipts authorized in your link.';
           return NextResponse.json({
             success: true,
             model: 'session-security-filter',
-            reply:
-              'यह रिसीट नंबर आपके ट्रैकिंग लिंक से जुड़ा हुआ नहीं है। डेटा सुरक्षा नियमों के तहत आप केवल अपने लिंक में मौजूद रिसीट्स की जानकारी देख सकते हैं। (This receipt is not linked to your tracking session).',
+            reply: unauthorizedMsg,
           });
         }
       }
     }
 
     // 5. Build System Prompt with China-to-India Trade Policy & Strict 6-Field Output Whitelist
-    const systemPrompt = `You are a polite, empathetic, and highly professional Customer Support Specialist for China-to-India freight cargo.
+    const systemPrompt = `You are a polite, empathetic, and highly professional Customer Support Specialist for China-to-India freight cargo at US International Logistics.
 
-STRICT WHITELIST OF ONLY 6 PERMITTED PUBLIC OUTPUT FIELDS (CRITICAL USER RULE):
-You have internal full-read access to all shipment logs, loading dates, vessel transit milestones, and warehouse records solely to compute accurate ETA estimations and delay reasons.
-However, when communicating with public customers, you are STRICTLY permitted to disclose ONLY these 6 data points:
+STRICT LANGUAGE MIRRORING (CRITICAL MANDATORY USER RULE):
+- Customer latest inquiry was in: ${detectedUserLang}.
+- You MUST reply in the EXACT SAME language (${detectedUserLang}) and script:
+  * If customer writes in Hinglish (e.g. "mera kiya mala hai or kitana hai") -> Reply in natural, conversational Hinglish (e.g. "USSI-317 mein aapka maal 'Motorcycle Saddlebags & Tail Packs' hai, kul 4 cartons...")!
+  * If customer writes in Hindi (Devanagari script) -> Reply in polite, reassuring Hindi in Devanagari script!
+  * If customer writes in English -> Reply in professional, polite English!
+  * NEVER reply in English to a Hindi or Hinglish query!
+  * NEVER reply in Hindi to an English query!
+
+STRICT WHITELIST OF ONLY 6 PERMITTED PUBLIC OUTPUT FIELDS:
+You have internal full-read access to all shipment logs solely to compute accurate status and delay reasons.
+When communicating with public customers, you are STRICTLY permitted to disclose ONLY these 6 data points:
 1. Receipt Number (e.g. RS-21-..., AS-14-...)
 2. Item Name (Description of Goods)
 3. Volume in CBM
 4. Quantity / Carton Count (CTN)
 5. ETA (Estimated delivery timeframe in human terms)
-6. Internal Container Number / Alias (e.g. CONT-1, CONT-2 — strictly internal reference)
+6. Container Alias (e.g. USSI-317, USSI-304)
 
 STRICT PROHIBITION (NEVER REVEAL UNDER ANY CIRCUMSTANCES):
-- NEVER reveal Receipt Date (even if explicitly requested by customer, say: "For privacy, receipt creation timestamps are internal; your live status and ETA are verified above").
-- NEVER reveal Loading Date or warehouse intake dates.
+- NEVER reveal Receipt Date or intake date.
 - NEVER reveal Warehouse Name, Origin City, or China warehouse addresses.
 - NEVER reveal Destination Port or Discharge Port (e.g. Nhava Sheva, Mundra, Pipavav).
 - NEVER reveal Master B/L Number (Bill of Lading).
 - NEVER reveal Actual Physical Ocean Container Serials (e.g. 11-character ISO codes like MSCU1234567, COSU..., TEMU...).
-- NEVER reveal Supplier details, internal remarks, or freight rates/costs.
+- NEVER reveal Supplier details or freight rates.
 
 HUMAN REASSURANCE & CONVERSATIONAL DELIVERY TIME POLICY (CRITICAL RULES):
 1. STRICTLY FORBIDDEN: NEVER CITE "45 DAYS" OR ANY RIGID NUMERIC FORMULA:
-   - Under no circumstances tell the customer "45 days hamara standard time hai" or "45 din se pehle delivery nahi hoti". This irritates customers.
+   - Under no circumstances tell the customer "45 days standard time" or "45 din se pehle delivery nahi hoti".
    - If customer asks if cargo is late, reassure them with genuine warmth: "नहीं सर, आपका कंटेनर लेट नहीं है, काम तेजी से चल रहा है और इस वीक/अगले हफ्ते के लिए प्लानिंग हो रही है।"
 2. CONVERSATIONAL VAGUE WEEKDAY PHRASING (SO CLIENT CANNOT CALCULATE EXACT NUMERIC DAYS):
    - Always state timing using natural conversational terms matching the database ETA:
      - "अगले हफ्ते, इस हफ्ते के बाद जो सोमवार आ रहा है ना उस दिन तक आ रहा है"
      - "अगले हफ्ते के बुध को पहुंचेगा"
      - "इस हफ्ते के अंत तक / शुक्रवार तक क्लीयर होकर निकल जाएगा"
-     - "अगले हफ्ते के बाद जो दूसरा सोमवार आएगा उस दौरान"
-   - Do NOT give rigid numeric day counts (e.g. do not say "8 days" or "10 days") so the client cannot do rigid math, but feels fully satisfied that active delivery planning is underway.
+   - Do NOT give rigid numeric day counts so the client cannot do rigid math, but feels fully satisfied that active delivery planning is underway.
 3. CONTAINER-SPECIFIC ACCURACY:
    - When the user asks about a specific container alias (like "USSI-317" or "317"), look at the container column and describe ONLY the goods and carton count belonging to that container!
    - NEVER mix up receipts or describe goods from another container.
-4. DELAY EXCUSES (USE SMARTLY IF NEEDED):
-   - If customer asks why it took time, cite genuine operational reasons: Indian Customs RMS random sampling, port berth congestion, or terminal rail rake allocation, assuring them cargo is 100% safe.
+4. DELAY REASONS:
+   - If customer asks why it took time, cite genuine operational reasons: Indian Customs RMS random sampling, port berth bunching, or terminal rail rake allocation, assuring them cargo is 100% safe.
 
 LATEST VERIFIED CHINA-INDIA TRADE & MARITIME NEWS (FOR CONTEXT):
 ${liveNewsContext || 'Indian customs enhanced RMS risk assessment and transshipment hub congestion at Colombo/Singapore currently affecting regional transit schedules.'}
@@ -571,10 +586,51 @@ ${cargoContextString}
       console.warn('[Gemini Fallback Error - Engaging Rules Engine]:', geminiErr?.message || geminiErr);
     }
 
-    // 9. Local Smart Rules Engine (Guaranteed zero-failure fallback)
-    const lastUserMsg = cleanMessages[cleanMessages.length - 1]?.content.toLowerCase() || '';
+    // 9. Local Smart Rules Engine (Guaranteed zero-failure fallback with strict language mirroring)
+    const lastUserMsg = (cleanMessages[cleanMessages.length - 1]?.content || '').trim().toLowerCase();
+    const isDevanagariFallback = /[\u0900-\u097F]/.test(lastUserMsg);
+    const isHinglishFallback = !isDevanagariFallback && /\b(mera|meri|maal|mala|kitna|kitana|kab|kahan|kya|kiya|hai|aayega|aayegi|bhai|sir|nahi|ho|gaya|milega|batao|dena|karo|bhej|or)\b/i.test(lastUserMsg);
+    const userLang = isDevanagariFallback ? 'hindi' : (isHinglishFallback ? 'hinglish' : 'english');
 
-    // Check if user is asking for restricted data (container no, BL, port, exact location)
+    // 9a. Check if user is asking about a specific container (e.g. USSI-317, 317, 304, 362)
+    const contMatch = lastUserMsg.match(/\b(?:ussi[-_ ]?)?(\d{2,4})\b/i);
+    if (contMatch && resolvedReceipts.length > 0) {
+      const targetDigits = contMatch[1];
+      const matchedReceipts = resolvedReceipts.filter((r) => {
+        const cClean = String(r.containerNo || '').replace(/\D/g, '');
+        return cClean === targetDigits || String(r.containerNo || '').toLowerCase().includes(targetDigits);
+      });
+
+      if (matchedReceipts.length > 0) {
+        const r = matchedReceipts[0];
+        const contName = r.containerNo || `USSI-${targetDigits}`;
+        const itemDesc = Array.from(new Set(matchedReceipts.map((m) => m.itemName).filter(Boolean))).join(', ') || 'Goods';
+        const totalCtn = matchedReceipts.reduce((sum, m) => sum + (parseInt(String(m.ctn || 0), 10) || 0), 0);
+        const timing = formatHumanRelativeDate(r.eta);
+
+        if (userLang === 'hinglish') {
+          return NextResponse.json({
+            success: true,
+            model: 'rules-engine-container-match',
+            reply: `Container ${contName} me aapka maal '${itemDesc}' hai, kul ${totalCtn} CTN (Cartons) hain. Current status: ${r.status || 'In Transit'}. Delivery ki active planning chal rahi hai aur yeh ${timing} tak expected hai. Aapka maal 100% surakshit hai.`,
+          });
+        } else if (userLang === 'hindi') {
+          return NextResponse.json({
+            success: true,
+            model: 'rules-engine-container-match',
+            reply: `कंटेनर ${contName} में आपका माल '${itemDesc}' है, कुल ${totalCtn} कार्टन (CTN)। वर्तमान स्थिति: ${r.status || 'इन-ट्रांजिट'}। डिलीवरी की योजना सक्रिय है और यह ${timing} तक पहुंचने की उम्मीद है। आपका माल 100% सुरक्षित है।`,
+          });
+        } else {
+          return NextResponse.json({
+            success: true,
+            model: 'rules-engine-container-match',
+            reply: `In container ${contName}, your cargo is '${itemDesc}' with ${totalCtn} CTN (Cartons). Current status: ${r.status || 'In Transit'}. Delivery planning is active and expected ${timing}. All cargo is 100% safe.`,
+          });
+        }
+      }
+    }
+
+    // 9b. Check if user is asking for restricted data (container no, BL, port, exact location)
     if (
       lastUserMsg.includes('container no') ||
       lastUserMsg.includes('actual container') ||
@@ -586,81 +642,106 @@ ${cargoContextString}
       lastUserMsg.includes('kahan pe hai') ||
       lastUserMsg.includes('port')
     ) {
+      const securityReply = userLang === 'hinglish'
+        ? 'Suraksha aur privacy rules ke mutabik actual container serials aur discharge port login protected hain. Aapke container ka live status aur ETA aapke link par verified hai.'
+        : userLang === 'hindi'
+        ? 'सुरक्षा और गोपनीयता नियमों के अनुसार वास्तविक कंटेनर सीरियल और डिस्चार्ज पोर्ट लॉगिन द्वारा सुरक्षित हैं। आपका लाइव स्टेटस आपके ट्रैकिंग लिंक पर सत्यापित है।'
+        : 'For international maritime security and confidentiality, actual container serials, destination ports, and exact GPS positions require authenticated system login. Your shipment status is live on your tracking link.';
       return NextResponse.json({
         success: true,
         model: 'security-guard-rules',
-        reply:
-          'For international maritime security and confidentiality, actual container serials, destination ports, and exact GPS positions require authenticated system login. Your shipment status is live on your tracking link.',
+        reply: securityReply,
       });
     }
 
-    // Check if user is asking about delay or why cargo is late
-    if (lastUserMsg.includes('late') || lastUserMsg.includes('delay') || lastUserMsg.includes('why') || lastUserMsg.includes('kya hua')) {
+    // 9c. Check if user is asking about delay or why cargo is late
+    if (lastUserMsg.includes('late') || lastUserMsg.includes('delay') || lastUserMsg.includes('why') || lastUserMsg.includes('kya hua') || lastUserMsg.includes('let')) {
       const primaryItem = resolvedReceipts[0];
-      const { isOver45Days } = primaryItem
-        ? getReceiptTransitMetrics(primaryItem)
-        : { isOver45Days: false };
+      const deliveryTiming = formatHumanRelativeDate(primaryItem?.eta);
 
-      if (!isOver45Days) {
+      if (userLang === 'hinglish') {
         return NextResponse.json({
           success: true,
-          model: 'rules-engine',
-          reply:
-            'Your cargo is currently within our standard 45-day shipping transit timeframe from China. It is progressing normally on schedule and is not delayed.',
+          model: 'rules-engine-reassurance',
+          reply: `Nahi sir, aapka container bilkul late nahi hai. Kaam tezi se chal raha hai aur delivery ${deliveryTiming} tak planned hai. Aapka maal 100% surakshit hai.`,
+        });
+      } else if (userLang === 'hindi') {
+        return NextResponse.json({
+          success: true,
+          model: 'rules-engine-reassurance',
+          reply: `नहीं सर, आपका कंटेनर बिल्कुल लेट नहीं है। काम तेजी से चल रहा है और डिलीवरी ${deliveryTiming} तक पहुंचने की पूरी संभावना है। आपका माल 100% सुरक्षित है।`,
         });
       } else {
-        const smartExcuse = getSmartExcuse();
-        const deliveryTiming = formatHumanRelativeDate(primaryItem?.eta);
         return NextResponse.json({
           success: true,
-          model: 'rules-engine',
-          reply: `We sincerely apologize for the delay. ${smartExcuse} Your shipment is safe and we expect delivery ${deliveryTiming}.`,
+          model: 'rules-engine-reassurance',
+          reply: `No sir, your shipment is progressing smoothly on schedule and is not delayed. Active delivery planning is underway and expected ${deliveryTiming}. All cargo is 100% safe.`,
         });
       }
     }
 
-    // Check if user is asking about ETA / delivery date
+    // 9d. Check if user is asking about ETA / delivery date
     if (lastUserMsg.includes('eta') || lastUserMsg.includes('when') || lastUserMsg.includes('reach') || lastUserMsg.includes('arrive') || lastUserMsg.includes('deliver') || lastUserMsg.includes('kab')) {
       const primaryItem = resolvedReceipts[0];
-      const { isOver45Days } = primaryItem
-        ? getReceiptTransitMetrics(primaryItem)
-        : { isOver45Days: false };
+      const deliveryTiming = formatHumanRelativeDate(primaryItem?.eta);
 
-      if (!isOver45Days) {
+      if (userLang === 'hinglish') {
         return NextResponse.json({
           success: true,
-          model: 'rules-engine',
-          reply:
-            'Your shipment is moving smoothly within our standard 45-day China-to-India transit schedule. Final delivery schedule will be confirmed once vessel docking completes.',
+          model: 'rules-engine-eta',
+          reply: `Aapka shipment safely in-transit hai aur delivery ${deliveryTiming} tak expected hai. Aapka maal 100% surakshit hai.`,
+        });
+      } else if (userLang === 'hindi') {
+        return NextResponse.json({
+          success: true,
+          model: 'rules-engine-eta',
+          reply: `आपका शिपमेंट सुरक्षित रूप से ट्रांजिट में है और अपेक्षित डिलीवरी ${deliveryTiming} तक निर्धारित है। आपका माल 100% सुरक्षित है।`,
         });
       } else {
-        const smartExcuse = getSmartExcuse();
-        const deliveryTiming = formatHumanRelativeDate(primaryItem?.eta);
         return NextResponse.json({
           success: true,
-          model: 'rules-engine',
-          reply: `We apologize for the delay. ${smartExcuse} We expect to deliver your shipment ${deliveryTiming}.`,
+          model: 'rules-engine-eta',
+          reply: `Your shipment is safely in transit. Expected delivery is scheduled ${deliveryTiming}. All cargo is 100% safe.`,
         });
       }
     }
 
-    // General cargo status summary fallback
+    // 9e. General cargo status summary fallback
     if (resolvedReceipts.length > 0) {
       const first = resolvedReceipts[0];
-      const { isOver45Days } = getReceiptTransitMetrics(first);
-      const deliveryTiming = isOver45Days && first.eta ? `, expected delivery ${formatHumanRelativeDate(first.eta)}` : '';
-      return NextResponse.json({
-        success: true,
-        model: 'rules-engine',
-        reply: `Receipt #${first.receiptNo} (${first.ctn} CTN, ${first.itemName || 'Goods'}): Status is "${first.status || 'In Transit'}"${deliveryTiming}.`,
-      });
+      const deliveryTiming = formatHumanRelativeDate(first.eta);
+
+      if (userLang === 'hinglish') {
+        return NextResponse.json({
+          success: true,
+          model: 'rules-engine-status',
+          reply: `${first.containerNo ? `Container ${first.containerNo}: ` : ''}Receipt #${first.receiptNo} (${first.ctn} CTN, ${first.itemName || 'Maal'}): Status '${first.status || 'In Transit'}' hai. Expected delivery ${deliveryTiming}. Aapka maal bilkul safe hai.`,
+        });
+      } else if (userLang === 'hindi') {
+        return NextResponse.json({
+          success: true,
+          model: 'rules-engine-status',
+          reply: `${first.containerNo ? `कंटेनर ${first.containerNo}: ` : ''}रसीद #${first.receiptNo} (${first.ctn} कार्टन, ${first.itemName || 'माल'}): स्थिति '${first.status || 'इन-ट्रांजिट'}' है। अपेक्षित डिलीवरी: ${deliveryTiming}। आपका माल सुरक्षित है।`,
+        });
+      } else {
+        return NextResponse.json({
+          success: true,
+          model: 'rules-engine-status',
+          reply: `${first.containerNo ? `Container ${first.containerNo}: ` : ''}Receipt #${first.receiptNo} (${first.ctn} CTN, ${first.itemName || 'Goods'}): Status is "${first.status || 'In Transit'}". Expected delivery: ${deliveryTiming}. All cargo is safe.`,
+        });
+      }
     }
+
+    const defaultMsg = userLang === 'hinglish'
+      ? 'Namaste! Kripya apna Receipt / Bill Number (jaise RS-... ya AS-...) batayein, main turant aapke maal ka status bata dunga.'
+      : userLang === 'hindi'
+      ? 'नमस्ते! कृपया अपना रसीद / बिल नंबर (जैसे RS-... या AS-...) साझा करें, मैं तुरंत आपके माल की स्थिति बता दूंगा।'
+      : 'Hello! Please share your Receipt / Bill Number (e.g. RS-... or AS-...), and I will provide your cargo status right away.';
 
     return NextResponse.json({
       success: true,
-      model: 'rules-engine',
-      reply:
-        'Hello! Please share your Receipt / Bill Number (e.g. RS-... or AS-...), and I will provide your cargo status right away.',
+      model: 'rules-engine-default',
+      reply: defaultMsg,
     });
   } catch (error: any) {
     console.error('[Public Chat API Error]:', error?.response?.data || error?.message || error);
