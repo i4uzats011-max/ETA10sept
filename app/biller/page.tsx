@@ -4108,6 +4108,20 @@ export default function BillerPortalPage() {
               <span>⚡ E-Way Bill (NIC API)</span>
             </button>
 
+            {/* PROMINENT HEADER BUTTON: E-WAY AI AGENT (AUTO-CANCEL & EXTEND SCHEDULER) */}
+            <button
+              type="button"
+              onClick={() => {
+                setCancelTimerTargetBill(null);
+                setShowCancelTimerModal(true);
+              }}
+              className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-red-600 via-rose-500 to-amber-500 hover:from-red-500 hover:to-amber-400 text-white text-xs font-black transition shadow-lg shadow-red-500/25 ring-2 ring-red-400/50 cursor-pointer"
+              title="🤖 AI Agent E-Way Bill Manager: Select Bill, View Basic Details, Auto-Cancel & Auto-Extend"
+            >
+              <Clock className="w-4 h-4 animate-pulse text-white" />
+              <span>🤖 E-Way AI Agent</span>
+            </button>
+
             <Link
               href="/dispatcher"
               className="inline-flex items-center space-x-1 sm:space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold transition"
