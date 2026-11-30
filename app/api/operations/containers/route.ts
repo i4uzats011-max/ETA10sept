@@ -202,10 +202,17 @@ export async function GET(req: NextRequest) {
         : (c.portDate || '');
       const portDate = rawPortDate ? (formatGlobalDate(rawPortDate) || rawPortDate) : '—';
 
-      const effectiveEta = c.destinationDate || c.eta || '';
-      const etaDisplay = effectiveEta && effectiveEta !== 'Pending' && effectiveEta !== 'N/A'
+      // ETA must reflect the true customs clearance ETA (c.eta), with fallback to destinationDate or portDate
+      const effectiveEta = (c.eta && c.eta !== 'Pending' && c.eta !== 'N/A' && c.eta !== '—')
+        ? c.eta
+        : (c.destinationDate && c.destinationDate !== 'Pending' && c.destinationDate !== 'N/A' && c.destinationDate !== '—' ? c.destinationDate : '');
+      const etaDisplay = effectiveEta
         ? (formatGlobalDate(effectiveEta) || effectiveEta)
         : (rawPortDate ? (formatGlobalDate(rawPortDate) || rawPortDate) : 'Pending');
+
+      const destinationDateDisplay = c.destinationDate && c.destinationDate !== 'Pending' && c.destinationDate !== 'N/A' && c.destinationDate !== '—'
+        ? (formatGlobalDate(c.destinationDate) || c.destinationDate)
+        : '';
 
       const isDelivered = Boolean(
         c.isDelivered ||
@@ -290,6 +297,8 @@ export async function GET(req: NextRequest) {
         shippedTo: c.shippedTo || 'India Port',
         destination: c.shippedTo || 'Nhava Sheva / Mundra, India',
         portDate: portDate,
+        destinationDate: destinationDateDisplay,
+        rawDestinationDate: c.destinationDate || '',
         eta: etaDisplay,
         rawEta: c.rawEta || '',
         loadingDate: c.loadingDate || c.startDate || '—',

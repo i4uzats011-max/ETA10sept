@@ -68,17 +68,17 @@ export interface IExceptionEvaluation {
 }
 
 /**
- * Checks whether a given (ctn, cbm, weight) triplet satisfies the Zero-Value Rule:
- * - If CTN is 0, CBM and Weight must also be 0.
- * - If CBM is 0, CTN and Weight must also be 0.
- * - If Weight is 0, CTN and CBM must also be 0.
+ * Checks whether a given (ctn, cbm, weight) triplet satisfies the Container Exception Rule:
  * 
- * Valid:
- * - (0, 0, 0): All 3 are zero
- * - (>0, >0, >0): All 3 are positive
+ * Valid (NOT an Exception):
+ * - All 3 positive: (>0, >0, >0) => CTN, CBM and Weight are all present.
+ * - All 3 zero: (0, 0, 0) => Empty / no entry.
+ * - CTN is 0, but CBM & Weight > 0: (0, >0, >0) => Cargo loaded without carton packaging.
+ * - CBM is 0, but CTN & Weight > 0: (>0, 0, >0) => Volume not recorded / weight-based cargo.
  * 
- * Exception:
- * - Exactly 1 or 2 metrics are zero while others are non-zero.
+ * Exceptions:
+ * - Exactly 1 metric is zero: ONLY when Weight is 0, while CTN and CBM are positive (>0).
+ * - Exactly 2 metrics are zero: Any two parameters are 0 while one is positive (>0).
  */
 export function checkZeroDiscrepancy(ctn: number, cbm: number, weight: number): IZeroDiscrepancyCheck {
   const isCtnZero = ctn <= 0;
@@ -87,33 +87,47 @@ export function checkZeroDiscrepancy(ctn: number, cbm: number, weight: number): 
 
   const zeroCount = (isCtnZero ? 1 : 0) + (isCbmZero ? 1 : 0) + (isWeightZero ? 1 : 0);
 
-  // If all 3 are zero or all 3 are non-zero => Valid!
+  // If all 3 are zero or all 3 are non-zero => Valid (Not an exception)
   if (zeroCount === 0 || zeroCount === 3) {
     return { hasZeroException: false };
   }
 
-  // Case 1: 1 metric is zero, 2 are non-zero
-  if (isCtnZero && !isCbmZero && !isWeightZero) {
-    return {
-      hasZeroException: true,
-      type: 'ZERO_CTN',
-      category: 'ZERO_CTN_EXCEPTION',
-      label: 'Zero CTN (CBM & Wt > 0)',
-      detail: `CTN is 0, but CBM (${cbm.toFixed(2)}) and Weight (${weight.toFixed(1)}kg) are present.`,
-    };
+  // Exactly 2 are zero, 1 is non-zero => EXCEPTION
+  // Rule: "ANY TWO IS ZERO BUT ONE PERMETRO IS NOT ZERO THIS EXCEPTION"
+  if (zeroCount === 2) {
+    if (!isCtnZero) {
+      return {
+        hasZeroException: true,
+        type: 'ZERO_CBM_WEIGHT',
+        category: 'ZERO_CBM_WEIGHT_EXCEPTION',
+        label: 'Zero CBM & Weight (Only CTN > 0)',
+        detail: `Only Cartons (${ctn}) are entered; CBM and Weight are both 0.`,
+      };
+    }
+    if (!isCbmZero) {
+      return {
+        hasZeroException: true,
+        type: 'ZERO_CTN_WEIGHT',
+        category: 'ZERO_CTN_WEIGHT_EXCEPTION',
+        label: 'Zero CTN & Weight (Only CBM > 0)',
+        detail: `Only CBM (${cbm.toFixed(2)}) is entered; CTN and Weight are both 0.`,
+      };
+    }
+    if (!isWeightZero) {
+      return {
+        hasZeroException: true,
+        type: 'ZERO_CTN_CBM',
+        category: 'ZERO_CTN_CBM_EXCEPTION',
+        label: 'Zero CTN & CBM (Only Weight > 0)',
+        detail: `Only Weight (${weight.toFixed(1)}kg) is entered; CTN and CBM are both 0.`,
+      };
+    }
   }
 
-  if (!isCtnZero && isCbmZero && !isWeightZero) {
-    return {
-      hasZeroException: true,
-      type: 'ZERO_CBM',
-      category: 'ZERO_CBM_EXCEPTION',
-      label: 'Zero CBM (CTN & Wt > 0)',
-      detail: `CBM is 0, but Cartons (${ctn}) and Weight (${weight.toFixed(1)}kg) are present.`,
-    };
-  }
-
-  if (!isCtnZero && !isCbmZero && isWeightZero) {
+  // Exactly 1 is zero, 2 are non-zero:
+  // Rule: "ONLY THOSE EXCEPTION WHICH WEIGHT IS ZERO BUT CBM AND CTN IS NOT ZERO"
+  // Note: CTN=0 with CBM & Weight > 0 is NOT an exception (normal loose/uncartoned cargo).
+  if (isWeightZero && !isCtnZero && !isCbmZero) {
     return {
       hasZeroException: true,
       type: 'ZERO_WEIGHT',
@@ -123,37 +137,7 @@ export function checkZeroDiscrepancy(ctn: number, cbm: number, weight: number): 
     };
   }
 
-  // Case 2: 2 metrics are zero, 1 is non-zero
-  if (isCtnZero && !isCbmZero && isWeightZero) {
-    return {
-      hasZeroException: true,
-      type: 'ZERO_CTN_WEIGHT',
-      category: 'ZERO_CTN_WEIGHT_EXCEPTION',
-      label: 'Zero CTN & Weight (Only CBM > 0)',
-      detail: `Only CBM (${cbm.toFixed(2)}) is entered; CTN and Weight are both 0.`,
-    };
-  }
-
-  if (isCtnZero && isCbmZero && !isWeightZero) {
-    return {
-      hasZeroException: true,
-      type: 'ZERO_CTN_CBM',
-      category: 'ZERO_CTN_CBM_EXCEPTION',
-      label: 'Zero CTN & CBM (Only Weight > 0)',
-      detail: `Only Weight (${weight.toFixed(1)}kg) is entered; CTN and CBM are both 0.`,
-    };
-  }
-
-  if (!isCtnZero && isCbmZero && isWeightZero) {
-    return {
-      hasZeroException: true,
-      type: 'ZERO_CBM_WEIGHT',
-      category: 'ZERO_CBM_WEIGHT_EXCEPTION',
-      label: 'Zero CBM & Weight (Only CTN > 0)',
-      detail: `Only Cartons (${ctn}) are entered; CBM and Weight are both 0.`,
-    };
-  }
-
+  // Other single-zero cases (e.g. CTN=0 with CBM & Weight > 0) are NOT exceptions
   return { hasZeroException: false };
 }
 
@@ -210,21 +194,21 @@ export function evaluateMetricsMismatch(
     if (recZero.hasZeroException && loadZero.hasZeroException) {
       zeroExceptionDetails = {
         side: 'BOTH',
-        type: recZero.type || 'ZERO_CTN',
+        type: recZero.type || loadZero.type || 'ZERO_WEIGHT',
         label: `Warehouse: ${recZero.label} | Loaded: ${loadZero.label}`,
         description: `Both Warehouse Entry (${recZero.detail}) and Loading Plan (${loadZero.detail}) have zero-metric exceptions.`,
       };
     } else if (recZero.hasZeroException) {
       zeroExceptionDetails = {
         side: 'WAREHOUSE',
-        type: recZero.type || 'ZERO_CTN',
+        type: recZero.type || 'ZERO_WEIGHT',
         label: `Warehouse: ${recZero.label}`,
         description: `Warehouse Entry: ${recZero.detail}`,
       };
     } else {
       zeroExceptionDetails = {
         side: 'LOADING_PLAN',
-        type: loadZero.type || 'ZERO_CTN',
+        type: loadZero.type || 'ZERO_WEIGHT',
         label: `Loading Plan: ${loadZero.label}`,
         description: `Loading Plan Entry: ${loadZero.detail}`,
       };

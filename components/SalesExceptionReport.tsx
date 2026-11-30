@@ -132,20 +132,26 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
     setCorrectionError(null);
   };
 
-  // Form zero-exception validation
+  // Form zero-exception validation according to user rules:
+  // Valid: All 3 zero, all 3 non-zero, CTN=0 with CBM & Weight > 0, CBM=0 with CTN & Weight > 0
+  // Exception: Weight is 0 with CTN & CBM > 0, OR any two parameters are 0 while one is > 0
   const parsedFormCtn = Math.max(0, parseInt(String(editCtn || 0), 10) || 0);
   const parsedFormCbm = Math.max(0, parseFloat(String(editCbm || 0)) || 0);
   const parsedFormWeight = Math.max(0, parseFloat(String(editWeight || 0)) || 0);
-  const isFormCtnZ = parsedFormCtn === 0;
+  const isFormCtnZ = parsedFormCtn <= 0;
   const isFormCbmZ = parsedFormCbm <= 0.0001;
   const isFormWtZ = parsedFormWeight <= 0.001;
   const formZeroCount = (isFormCtnZ ? 1 : 0) + (isFormCbmZ ? 1 : 0) + (isFormWtZ ? 1 : 0);
-  const hasFormZeroException = formZeroCount === 1 || formZeroCount === 2;
+  const hasFormZeroException = formZeroCount === 2 || (isFormWtZ && !isFormCtnZ && !isFormCbmZ);
 
   const handleSaveCorrection = async () => {
     if (!correctModalItem) return;
     if (hasFormZeroException) {
-      setCorrectionError('Exception rule violation: CTN, CBM and Weight must either all be 0 or all positive non-zero values.');
+      if (formZeroCount === 2) {
+        setCorrectionError('Exception rule violation: Any two parameters cannot be 0 while one is non-zero.');
+      } else {
+        setCorrectionError('Exception rule violation: Weight cannot be 0 when Cartons and CBM are present.');
+      }
       return;
     }
 
@@ -537,117 +543,129 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
           >
             <span className="flex items-center space-x-1">
               <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse inline-block mr-1"></span>
-              <span>Zero-Metric Exceptions</span>
+              <span>All Zero-Metric Exceptions</span>
             </span>
             <span className="ml-1 px-1.5 py-0.2 bg-amber-200/80 rounded-full text-[10px] font-bold text-amber-950">
               {summary.zeroExceptionsCount ?? categoryCounts['Zero Metric Discrepancy'] ?? 0}
             </span>
           </button>
 
-          {/* User Specific Scenario 1: Carton Matched, CBM/Weight Mismatch */}
-          <button
-            onClick={() => setSelectedCategory('Carton Matched, CBM/Weight Mismatch')}
-            className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-              selectedCategory === 'Carton Matched, CBM/Weight Mismatch'
-                ? 'bg-indigo-600 text-white shadow-xs'
-                : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200'
-            }`}
-          >
-            <span>CTN Matched, CBM/Wt Mismatch</span>
-            <span className="ml-1 px-1.5 py-0.2 bg-indigo-200/60 rounded-full text-[10px]">
-              {categoryCounts['Carton Matched, CBM/Weight Mismatch'] || 0}
-            </span>
-          </button>
+          {/* Zero Weight (CTN & CBM > 0) */}
+          {(categoryCounts['ZERO_WEIGHT_EXCEPTION'] ?? 0) > 0 && (
+            <button
+              onClick={() => setSelectedCategory('ZERO_WEIGHT_EXCEPTION')}
+              className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
+                selectedCategory === 'ZERO_WEIGHT_EXCEPTION'
+                  ? 'bg-rose-600 text-white shadow-xs'
+                  : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200'
+              }`}
+            >
+              <span>Zero Weight (CTN & CBM &gt; 0)</span>
+              <span className="ml-1 px-1.5 py-0.2 bg-rose-200/60 rounded-full text-[10px]">
+                {categoryCounts['ZERO_WEIGHT_EXCEPTION']}
+              </span>
+            </button>
+          )}
 
-          {/* User Specific Scenario 2: CBM Matched, Carton/Weight Mismatch */}
-          <button
-            onClick={() => setSelectedCategory('CBM Matched, Carton/Weight Mismatch')}
-            className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-              selectedCategory === 'CBM Matched, Carton/Weight Mismatch'
-                ? 'bg-purple-600 text-white shadow-xs'
-                : 'bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200'
-            }`}
-          >
-            <span>CBM Matched, CTN/Wt Mismatch</span>
-            <span className="ml-1 px-1.5 py-0.2 bg-purple-200/60 rounded-full text-[10px]">
-              {categoryCounts['CBM Matched, Carton/Weight Mismatch'] || 0}
-            </span>
-          </button>
+          {/* Only CTN > 0 (Zero CBM & Weight) */}
+          {(categoryCounts['ZERO_CBM_WEIGHT_EXCEPTION'] ?? 0) > 0 && (
+            <button
+              onClick={() => setSelectedCategory('ZERO_CBM_WEIGHT_EXCEPTION')}
+              className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
+                selectedCategory === 'ZERO_CBM_WEIGHT_EXCEPTION'
+                  ? 'bg-amber-600 text-white shadow-xs'
+                  : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300'
+              }`}
+            >
+              <span>Only CTN &gt; 0 (Zero CBM &amp; Wt)</span>
+              <span className="ml-1 px-1.5 py-0.2 bg-amber-200/60 rounded-full text-[10px]">
+                {categoryCounts['ZERO_CBM_WEIGHT_EXCEPTION']}
+              </span>
+            </button>
+          )}
 
-          {/* User Specific Scenario 3: Weight Matched */}
-          <button
-            onClick={() => setSelectedCategory('Weight Matched, Carton/CBM Mismatch')}
-            className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-              selectedCategory === 'Weight Matched, Carton/CBM Mismatch'
-                ? 'bg-teal-600 text-white shadow-xs'
-                : 'bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200'
-            }`}
-          >
-            <span>Weight Matched, CTN/CBM Mismatch</span>
-            <span className="ml-1 px-1.5 py-0.2 bg-teal-200/60 rounded-full text-[10px]">
-              {categoryCounts['Weight Matched, Carton/CBM Mismatch'] || 0}
-            </span>
-          </button>
+          {/* Only CBM > 0 (Zero CTN & Weight) */}
+          {(categoryCounts['ZERO_CTN_WEIGHT_EXCEPTION'] ?? 0) > 0 && (
+            <button
+              onClick={() => setSelectedCategory('ZERO_CTN_WEIGHT_EXCEPTION')}
+              className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
+                selectedCategory === 'ZERO_CTN_WEIGHT_EXCEPTION'
+                  ? 'bg-purple-600 text-white shadow-xs'
+                  : 'bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200'
+              }`}
+            >
+              <span>Only CBM &gt; 0 (Zero CTN &amp; Wt)</span>
+              <span className="ml-1 px-1.5 py-0.2 bg-purple-200/60 rounded-full text-[10px]">
+                {categoryCounts['ZERO_CTN_WEIGHT_EXCEPTION']}
+              </span>
+            </button>
+          )}
 
-          {/* Carton & Weight Matched, CBM Mismatch */}
-          <button
-            onClick={() => setSelectedCategory('Carton & Weight Matched, CBM Mismatch')}
-            className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-              selectedCategory === 'Carton & Weight Matched, CBM Mismatch'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200'
-            }`}
-          >
-            <span>CTN & Wt Matched, CBM Mismatch</span>
-            <span className="ml-1 px-1.5 py-0.2 bg-blue-200/60 rounded-full text-[10px]">
-              {categoryCounts['Carton & Weight Matched, CBM Mismatch'] || 0}
-            </span>
-          </button>
+          {/* Only Weight > 0 (Zero CTN & CBM) */}
+          {(categoryCounts['ZERO_CTN_CBM_EXCEPTION'] ?? 0) > 0 && (
+            <button
+              onClick={() => setSelectedCategory('ZERO_CTN_CBM_EXCEPTION')}
+              className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
+                selectedCategory === 'ZERO_CTN_CBM_EXCEPTION'
+                  ? 'bg-teal-600 text-white shadow-xs'
+                  : 'bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200'
+              }`}
+            >
+              <span>Only Weight &gt; 0 (Zero CTN &amp; CBM)</span>
+              <span className="ml-1 px-1.5 py-0.2 bg-teal-200/60 rounded-full text-[10px]">
+                {categoryCounts['ZERO_CTN_CBM_EXCEPTION']}
+              </span>
+            </button>
+          )}
 
-          {/* Carton & CBM Matched, Weight Mismatch */}
-          <button
-            onClick={() => setSelectedCategory('Carton & CBM Matched, Weight Mismatch')}
-            className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-              selectedCategory === 'Carton & CBM Matched, Weight Mismatch'
-                ? 'bg-sky-600 text-white shadow-xs'
-                : 'bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200'
-            }`}
-          >
-            <span>CTN & CBM Matched, Wt Mismatch</span>
-            <span className="ml-1 px-1.5 py-0.2 bg-sky-200/60 rounded-full text-[10px]">
-              {categoryCounts['Carton & CBM Matched, Weight Mismatch'] || 0}
-            </span>
-          </button>
+          {/* Conditional legacy mismatch categories (if any exist) */}
+          {(categoryCounts['Carton Matched, CBM/Weight Mismatch'] ?? 0) > 0 && (
+            <button
+              onClick={() => setSelectedCategory('Carton Matched, CBM/Weight Mismatch')}
+              className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
+                selectedCategory === 'Carton Matched, CBM/Weight Mismatch'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200'
+              }`}
+            >
+              <span>CTN Matched, CBM/Wt Mismatch</span>
+              <span className="ml-1 px-1.5 py-0.2 bg-indigo-200/60 rounded-full text-[10px]">
+                {categoryCounts['Carton Matched, CBM/Weight Mismatch']}
+              </span>
+            </button>
+          )}
 
-          {/* CBM & Weight Matched, Carton Mismatch */}
-          <button
-            onClick={() => setSelectedCategory('CBM & Weight Matched, Carton Mismatch')}
-            className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-              selectedCategory === 'CBM & Weight Matched, Carton Mismatch'
-                ? 'bg-cyan-600 text-white shadow-xs'
-                : 'bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-200'
-            }`}
-          >
-            <span>CBM & Wt Matched, CTN Mismatch</span>
-            <span className="ml-1 px-1.5 py-0.2 bg-cyan-200/60 rounded-full text-[10px]">
-              {categoryCounts['CBM & Weight Matched, Carton Mismatch'] || 0}
-            </span>
-          </button>
+          {(categoryCounts['Carton & Weight Matched, CBM Mismatch'] ?? 0) > 0 && (
+            <button
+              onClick={() => setSelectedCategory('Carton & Weight Matched, CBM Mismatch')}
+              className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
+                selectedCategory === 'Carton & Weight Matched, CBM Mismatch'
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200'
+              }`}
+            >
+              <span>CTN &amp; Wt Matched, CBM Mismatch</span>
+              <span className="ml-1 px-1.5 py-0.2 bg-blue-200/60 rounded-full text-[10px]">
+                {categoryCounts['Carton & Weight Matched, CBM Mismatch']}
+              </span>
+            </button>
+          )}
 
-          {/* Multi-Metric Discrepancy */}
-          <button
-            onClick={() => setSelectedCategory('Multi-Metric Mismatch')}
-            className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-              selectedCategory === 'Multi-Metric Mismatch'
-                ? 'bg-rose-600 text-white shadow-xs'
-                : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200'
-            }`}
-          >
-            <span>All Three Mismatched</span>
-            <span className="ml-1 px-1.5 py-0.2 bg-rose-200/60 rounded-full text-[10px]">
-              {categoryCounts['Multi-Metric Mismatch'] || 0}
-            </span>
-          </button>
+          {(categoryCounts['Carton & CBM Matched, Weight Mismatch'] ?? 0) > 0 && (
+            <button
+              onClick={() => setSelectedCategory('Carton & CBM Matched, Weight Mismatch')}
+              className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
+                selectedCategory === 'Carton & CBM Matched, Weight Mismatch'
+                  ? 'bg-sky-600 text-white shadow-xs'
+                  : 'bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200'
+              }`}
+            >
+              <span>CTN &amp; CBM Matched, Wt Mismatch</span>
+              <span className="ml-1 px-1.5 py-0.2 bg-sky-200/60 rounded-full text-[10px]">
+                {categoryCounts['Carton & CBM Matched, Weight Mismatch']}
+              </span>
+            </button>
+          )}
         </div>
       </div>
 

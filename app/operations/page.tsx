@@ -700,6 +700,10 @@ export default function OperationsPortalPage() {
     } else if (predicted?.remarks) {
       predictedSummary = simplifyText(predicted.remarks);
       predictedDate = predicted?.date || '';
+    } else if (c?.destinationDate && c?.destinationDate !== 'Pending' && c?.destinationDate !== '—' && c?.destinationDate !== actualDate) {
+      isFinalDestinationEta = true;
+      predictedSummary = `This is the final destination. Reaching by ${c.destinationDate}.`;
+      predictedDate = c.destinationDate;
     } else if (c?.eta && c?.eta !== actualDate) {
       // User rule: "अगर कुछ स्टेटस नहीं मिल रहा है, तो यह लिख दो कि दिस इज द फाइनल डेस्टिनेशन। इट विल बी रीच्ड बाय दिस।"
       isFinalDestinationEta = true;
@@ -1446,6 +1450,13 @@ export default function OperationsPortalPage() {
                                 <p className="font-bold text-blue-950 text-xs leading-snug">
                                   This is the final destination ({portInfo.finalDest}). Reaching by {milestones.predictedDate}.
                                 </p>
+                                {c.eta && c.eta !== milestones.predictedDate && (
+                                  <div className="text-[11px] font-semibold text-blue-900 mt-1 flex items-center gap-1 bg-white/70 px-2 py-0.5 rounded border border-blue-200/60">
+                                    <span>📦</span>
+                                    <span>Customs Clearance (+10d):</span>
+                                    <strong className="text-orange-700 font-bold font-mono">{c.eta}</strong>
+                                  </div>
+                                )}
                               </div>
                             ) : (
                               <div className="bg-amber-50/90 border border-amber-300 rounded-xl p-2.5 text-xs space-y-1.5 shadow-2xs">
@@ -1763,6 +1774,13 @@ export default function OperationsPortalPage() {
                                       <p className="font-bold text-blue-950 text-xs leading-snug">
                                         This is the final destination ({portInfo.finalDest}). Reaching by {milestones.predictedDate}.
                                       </p>
+                                      {c.eta && c.eta !== milestones.predictedDate && (
+                                        <div className="text-[11px] font-semibold text-blue-900 mt-1 flex items-center gap-1 bg-white/70 px-2 py-0.5 rounded border border-blue-200/60">
+                                          <span>📦</span>
+                                          <span>Customs Clearance (+10d):</span>
+                                          <strong className="text-orange-700 font-bold font-mono">{c.eta}</strong>
+                                        </div>
+                                      )}
                                     </div>
                                   ) : (
                                     <div className="bg-amber-50/90 border border-amber-300 rounded-lg p-2 text-xs shadow-2xs space-y-1">

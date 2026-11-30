@@ -18,8 +18,9 @@ export const dynamic = 'force-dynamic';
  *  1. Warehouse Entry (WarehouseReceipt): Received CTN, CBM, and Weight.
  *  2. Loading Plan Entry (Shipment): Loaded CTN, CBM, and Weight.
  * 
- * Enforces Zero-Value Rule:
- *  (ctn === 0 && cbm === 0 && weight === 0) OR (ctn > 0 && cbm > 0 && weight > 0)
+ * Enforces Container Exception Rules:
+ * - Allowed: all 3 positive (>0), all 3 zero (0), CTN=0 with CBM & Weight > 0, CBM=0 with CTN & Weight > 0
+ * - Disallowed (Exception): Weight is 0 with CTN & CBM > 0, or any two parameters are 0 while one is > 0
  */
 export async function POST(req: NextRequest) {
   // Enforce Sales Head or Developer Admin authentication
@@ -64,7 +65,7 @@ export async function POST(req: NextRequest) {
     if (zeroCheck.hasZeroException) {
       return NextResponse.json(
         {
-          error: `Invalid Entry: ${zeroCheck.detail} All three parameters (CTN, CBM, and Weight) must either all be 0 or all have positive non-zero values.`,
+          error: `Invalid Entry: ${zeroCheck.detail} (Weight cannot be 0 when CTN & CBM are present, and any two parameters cannot be 0 while one is non-zero).`,
         },
         { status: 400 }
       );

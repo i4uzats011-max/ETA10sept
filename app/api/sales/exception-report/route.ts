@@ -253,31 +253,33 @@ export async function GET(req: NextRequest) {
       overallReceivedWeight = Number((overallReceivedWeight + receivedWeight).toFixed(2));
       overallLoadedWeight = Number((overallLoadedWeight + item.loadedWeight).toFixed(2));
 
-      // STRICT USER RULE: Exclude fully matched items; display only mismatches in exception report.
-      // If fully matched, count in matched stats but EXCLUDE from Exception Report items!
-      if (evalResult.isFullyMatched) {
-        cStats.matchedCount += 1;
-        continue;
-      }
+      // STRICT USER RULES & DIRECTIVES:
+      // 1. "ENTERY SHOWIN ZERO , ALL THREE MISMATCH REMOVE IT"
+      //    If warehouse entry has all 3 zero or receipt is missing, it is NOT an exception.
+      //    "All Three Mismatched" (ALL_METRICS_MISMATCH) is completely excluded.
+      // 2. "WE LOAD CONTAINER , BUT SOME TIME CTN IS ZERO BUT CBM , WEIGHT IS NOT ZERO , JUST LIKE ALL COMBINATION , BUT IF ALL THREE ARE NOT ZERO THIS NOT EXCEPTION"
+      //    - If all three parameters are non-zero (CTN > 0, CBM > 0, WEIGHT > 0): NOT an exception.
+      //    - If CTN is 0 but CBM & Weight > 0: NOT an exception (normal loose/uncartoned cargo loading).
+      // 3. "ONLY THOSE EXCEPTION WHICH WEIGHT IS ZERO BUT CBM AND CTN IS NOT ZERO , ANY TWO IS ZERO BUT ONE PERMETRO IS NOT ZERO THIS EXCEP TION CHCNE THREE UNIT CTN, CBM, WEIGHT"
+      //    - Weight is 0, while CTN and CBM are positive (>0).
+      //    - Any two parameters are 0, while one parameter is positive (>0).
 
-      // CRITICAL USER DIRECTIVE:
-      // An item is an Exception ONLY if at least 1 or 2 parameters (Carton, CBM, Weight) is ZERO.
-      // If none of the parameters are zero (e.g. received has CBM, Weight, CTN > 0 and loaded has CBM, Weight, CTN > 0),
-      // it is NOT part of the Exceptions Report and must be excluded!
-      const isWarehouseAnyZero = receivedQty <= 0 || receivedCbm <= 0.0001 || receivedWeight <= 0.001;
-      const isLoadedAnyZero = item.loadedQty <= 0 || item.loadedCbm <= 0.0001 || item.loadedWeight <= 0.001;
-      const qualifiesAsZeroException = isWarehouseAnyZero || isLoadedAnyZero || evalResult.hasZeroException;
-
-      if (!qualifiesAsZeroException) {
+      // An item qualifies for the Exception Report ONLY if it has an active zero exception (evalResult.hasZeroException === true)
+      // and is NOT an "all three mismatch" or missing entry.
+      if (!evalResult.hasZeroException || evalResult.category === 'ALL_METRICS_MISMATCH') {
         cStats.matchedCount += 1;
         continue;
       }
 
       // Mismatch detected!
       cStats.mismatchCount += 1;
-      const catKey = evalResult.categoryGroup || 'Multi-Metric Mismatch';
+      const catKey = evalResult.categoryGroup || 'Zero Metric Discrepancy';
       cStats.categories[catKey] = (cStats.categories[catKey] || 0) + 1;
       globalCategoryCounts[catKey] = (globalCategoryCounts[catKey] || 0) + 1;
+      if (evalResult.category && evalResult.category !== catKey) {
+        cStats.categories[evalResult.category] = (cStats.categories[evalResult.category] || 0) + 1;
+        globalCategoryCounts[evalResult.category] = (globalCategoryCounts[evalResult.category] || 0) + 1;
+      }
 
       // Track aggregate diffs
       if (evalResult.carton.diff > 0) totalExcessCartons += evalResult.carton.diff;
