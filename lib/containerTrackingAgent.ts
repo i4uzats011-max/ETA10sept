@@ -1,6 +1,10 @@
 import { connectToDatabase } from '@/lib/mongodb';
 import Container, { IContainer } from '@/models/Container';
 import ApiUsageLog from '@/models/ApiUsageLog';
+import Shipment from '@/models/Shipment';
+import { invalidateContainerCache } from '@/lib/redis';
+import { notifyWebPushOfContainerUpdate } from '@/lib/webPushNotifier';
+import { notifySubscribersOfContainerUpdate } from '@/lib/telegramNotifier';
 
 export interface ILdbTrackResult {
   found: boolean;
@@ -771,6 +775,9 @@ export async function confirmAgentPortDate(
     throw new Error('Container not found');
   }
 
+  const oldEta = c.eta;
+  const oldPortDate = c.portDate;
+
   // 1. Set confirmed Port Date
   c.portDate = confirmedPortDate;
   c.rawEta = confirmedPortDate;
@@ -787,6 +794,9 @@ export async function confirmAgentPortDate(
   if (!isNaN(pd.getTime())) {
     const etaDate = new Date(pd.getTime() + bufferDays * 86400000);
     calculatedEta = etaDate.toISOString().slice(0, 10);
+    if (c.eta && c.eta !== 'Pending' && c.eta !== calculatedEta) {
+      c.previousEta = c.eta;
+    }
     c.eta = calculatedEta;
     c.destinationDate = calculatedEta;
     c.etaUpdatedAt = new Date();
@@ -822,6 +832,80 @@ export async function confirmAgentPortDate(
   }
 
   await c.save();
+
+  // 4. Synchronize all linked shipments in database so public tracking and billing reflect the confirmed dates
+  const shipmentUpdates: any = {
+    portDate: confirmedPortDate,
+    rawEta: confirmedPortDate,
+    eta: calculatedEta,
+    destinationDate: calculatedEta,
+    etaUpdatedAt: new Date(),
+    etaChangeMessage: c.etaChangeMessage,
+  };
+  if (oldEta && oldEta !== 'Pending' && oldEta !== calculatedEta) {
+    shipmentUpdates.previousEta = oldEta;
+  }
+  if (c.loadingDate) {
+    shipmentUpdates.loadingDate = c.loadingDate;
+    shipmentUpdates.startDate = c.loadingDate;
+  }
+  if (c.shippingLine) {
+    shipmentUpdates.shippingLine = c.shippingLine;
+  }
+  if (c.shippedTo) {
+    shipmentUpdates.shippedTo = c.shippedTo;
+  }
+
+  const containerRegex = new RegExp(`^${c.container.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+  await Shipment.updateMany(
+    {
+      $or: [
+        { container: containerRegex },
+        ...(c.containerNumber ? [{ containerNumber: new RegExp(`^${c.containerNumber.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }] : []),
+      ],
+    },
+    { $set: shipmentUpdates }
+  ).catch((err) => console.error('[TrackingAgent] Shipment sync error:', err));
+
+  // 5. Invalidate cached container data
+  await invalidateContainerCache(c.container).catch(() => {});
+  if (c.containerNumber) {
+    await invalidateContainerCache(c.containerNumber).catch(() => {});
+  }
+
+  // 6. Push dynamic web notifications & Telegram notifications (Strict zero-cross-talk isolation)
+  const isEtaChanged = Boolean(oldEta && oldEta !== 'Pending' && oldEta !== calculatedEta);
+  const isPortDateChanged = Boolean(oldPortDate && oldPortDate !== 'Pending' && oldPortDate !== confirmedPortDate);
+
+  if (isEtaChanged || isPortDateChanged || calculatedEta !== 'Pending') {
+    notifyWebPushOfContainerUpdate({
+      container: c.container,
+      containerNumber: c.containerNumber,
+      blNumber: c.blNumber,
+      shippingLine: c.shippingLine,
+      portName: c.shippedTo,
+      loadingDate: c.loadingDate,
+      oldEta,
+      newEta: calculatedEta,
+      oldPortDate,
+      newPortDate: confirmedPortDate,
+      remarks: remarksToAppend.map((r) => r.remark).join('; ') || '',
+    }).catch((err) => console.error('[TrackingAgent] Web push ETA update error:', err));
+
+    notifySubscribersOfContainerUpdate({
+      container: c.container,
+      containerNumber: c.containerNumber,
+      blNumber: c.blNumber,
+      shippingLine: c.shippingLine,
+      portName: c.shippedTo,
+      loadingDate: c.loadingDate,
+      oldEta,
+      newEta: calculatedEta,
+      oldPortDate,
+      newPortDate: confirmedPortDate,
+      remarks: remarksToAppend.map((r) => r.remark).join('; ') || '',
+    }).catch((err) => console.error('[TrackingAgent] Telegram notification error:', err));
+  }
 
   const staged = stagedComparisonResults.find((s) => s.containerId === containerId);
   if (staged) {
