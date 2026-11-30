@@ -253,19 +253,21 @@ export async function GET(req: NextRequest) {
       overallReceivedWeight = Number((overallReceivedWeight + receivedWeight).toFixed(2));
       overallLoadedWeight = Number((overallLoadedWeight + item.loadedWeight).toFixed(2));
 
-      // STRICT USER RULES & DIRECTIVES:
-      // 1. "ENTERY SHOWIN ZERO , ALL THREE MISMATCH REMOVE IT"
-      //    If warehouse entry has all 3 zero or receipt is missing, it is NOT an exception.
-      //    "All Three Mismatched" (ALL_METRICS_MISMATCH) is completely excluded.
-      // 2. "WE LOAD CONTAINER , BUT SOME TIME CTN IS ZERO BUT CBM , WEIGHT IS NOT ZERO , JUST LIKE ALL COMBINATION , BUT IF ALL THREE ARE NOT ZERO THIS NOT EXCEPTION"
-      //    - If all three parameters are non-zero (CTN > 0, CBM > 0, WEIGHT > 0): NOT an exception.
-      //    - If CTN is 0 but CBM & Weight > 0: NOT an exception (normal loose/uncartoned cargo loading).
-      // 3. "ONLY THOSE EXCEPTION WHICH WEIGHT IS ZERO BUT CBM AND CTN IS NOT ZERO , ANY TWO IS ZERO BUT ONE PERMETRO IS NOT ZERO THIS EXCEP TION CHCNE THREE UNIT CTN, CBM, WEIGHT"
-      //    - Weight is 0, while CTN and CBM are positive (>0).
-      //    - Any two parameters are 0, while one parameter is positive (>0).
+      // EXCEPTION REPORT RULES — ALL 6 PERMUTATIONS (Carton, CBM, Weight):
+      //
+      //  EXCEPTIONS (at least 1 zero AND at least 1 non-zero):
+      //   1. CTN=0,    CBM>0,   Weight>0  → ZERO_CTN_EXCEPTION
+      //   2. CBM=0,    CTN>0,   Weight>0  → ZERO_CBM_EXCEPTION
+      //   3. Weight=0, CTN>0,   CBM>0     → ZERO_WEIGHT_EXCEPTION
+      //   4. CTN=0,    Weight=0, CBM>0    → ZERO_CTN_WEIGHT_EXCEPTION
+      //   5. CTN=0,    CBM=0,   Weight>0  → ZERO_CTN_CBM_EXCEPTION
+      //   6. CBM=0,    Weight=0, CTN>0    → ZERO_CBM_WEIGHT_EXCEPTION
+      //
+      //  NOT EXCEPTIONS:
+      //   - All three ZERO  (0, 0, 0)       → empty entry, skip
+      //   - All three > 0   (>0, >0, >0)    → fully matched, skip
+      //   - ALL_METRICS_MISMATCH            → excluded from this report
 
-      // An item qualifies for the Exception Report ONLY if it has an active zero exception (evalResult.hasZeroException === true)
-      // and is NOT an "all three mismatch" or missing entry.
       if (!evalResult.hasZeroException || evalResult.category === 'ALL_METRICS_MISMATCH') {
         cStats.matchedCount += 1;
         continue;
@@ -377,7 +379,7 @@ export async function GET(req: NextRequest) {
         shippingLine: cDoc?.shippingLine || 'MSC',
         warehouse: cDoc?.warehouse || 'China Warehouse',
         loadingDate: cDoc?.loadingDate || '',
-        eta: cDoc?.destinationDate || cDoc?.eta || 'Pending',
+        eta: (cDoc?.eta && cDoc.eta !== 'N/A') ? cDoc.eta : (cDoc?.destinationDate || 'Pending'),
         planStatus: cDoc?.planStatus || (cDoc?.containerNumber ? 'Finalized' : 'Planning'),
         isFinalized: Boolean(cDoc?.isFinalized),
         isDelivered: Boolean(cDoc?.isDelivered),

@@ -18,9 +18,13 @@ export const dynamic = 'force-dynamic';
  *  1. Warehouse Entry (WarehouseReceipt): Received CTN, CBM, and Weight.
  *  2. Loading Plan Entry (Shipment): Loaded CTN, CBM, and Weight.
  * 
- * Enforces Container Exception Rules:
- * - Allowed: all 3 positive (>0), all 3 zero (0), CTN=0 with CBM & Weight > 0, CBM=0 with CTN & Weight > 0
- * - Disallowed (Exception): Weight is 0 with CTN & CBM > 0, or any two parameters are 0 while one is > 0
+ * Enforces Container Exception Rules — ALL 6 ZERO PERMUTATIONS:
+ * - EXCEPTION (flagged, cannot save as-is):
+ *     CTN=0 & CBM>0 & Weight>0, CBM=0 & CTN>0 & Weight>0, Weight=0 & CTN>0 & CBM>0,
+ *     CTN=0 & Weight=0 & CBM>0, CTN=0 & CBM=0 & Weight>0, CBM=0 & Weight=0 & CTN>0
+ * - NOT EXCEPTION (allowed):
+ *     All 3 zero (0,0,0) → empty entry, skip.
+ *     All 3 non-zero (>0,>0,>0) → fully matched.
  */
 export async function POST(req: NextRequest) {
   // Enforce Sales Head or Developer Admin authentication
@@ -65,7 +69,7 @@ export async function POST(req: NextRequest) {
     if (zeroCheck.hasZeroException) {
       return NextResponse.json(
         {
-          error: `Invalid Entry: ${zeroCheck.detail} (Weight cannot be 0 when CTN & CBM are present, and any two parameters cannot be 0 while one is non-zero).`,
+          error: `Invalid Entry: ${zeroCheck.detail} — Any mix of zero and non-zero values in CTN, CBM, or Weight is a data exception. Please correct all three fields before saving.`,
         },
         { status: 400 }
       );
