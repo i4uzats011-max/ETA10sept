@@ -224,6 +224,25 @@ export async function GET(req: NextRequest) {
       const daysRemaining = calculateDaysRemaining(effectiveEta || c.rawEta || '');
       const etaBucket = getEtaBucket(daysRemaining, isDelivered);
 
+      // Total Taking Time (Days from Loading Date to ETA Date)
+      const rawLoadStr =
+        c.loadingDate && c.loadingDate !== '—' && !/pending|n\/a/i.test(c.loadingDate)
+          ? c.loadingDate
+          : c.startDate && c.startDate !== '—' && !/pending|n\/a/i.test(c.startDate)
+          ? c.startDate
+          : '';
+      const rawEtaForTaking = effectiveEta || c.rawEta || '';
+      let totalTakingDays: number | null = null;
+      if (rawLoadStr && rawEtaForTaking) {
+        const loadDt = parseReceiptDate(rawLoadStr);
+        const etaDt = parseReceiptDate(rawEtaForTaking);
+        if (loadDt && etaDt) {
+          const loadUtc = Date.UTC(loadDt.getUTCFullYear(), loadDt.getUTCMonth(), loadDt.getUTCDate());
+          const etaUtc = Date.UTC(etaDt.getUTCFullYear(), etaDt.getUTCMonth(), etaDt.getUTCDate());
+          totalTakingDays = Math.round((etaUtc - loadUtc) / 86400000);
+        }
+      }
+
       // Extract Chronological Remarks: Distinguish between Actual Past Events and Future Predicted Events
       // Filter out non-milestone admin notes / junk remarks (e.g. Parul notes, B/L update notices)
       const isAuthenticMilestone = (r: any) => {
@@ -309,6 +328,7 @@ export async function GET(req: NextRequest) {
         eta: etaDisplay,
         rawEta: c.rawEta || '',
         loadingDate: c.loadingDate || c.startDate || '—',
+        totalTakingDays,
         deliveryDate: c.deliveryDate || '',
         isDelivered,
         daysRemaining,

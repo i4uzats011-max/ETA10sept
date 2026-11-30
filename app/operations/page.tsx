@@ -43,6 +43,7 @@ import {
 import SalesDatePickerCalendar from '@/components/SalesDatePickerCalendar';
 import SearchableContainerSelect from '@/components/SearchableContainerSelect';
 import CustomerQueriesManager from '@/components/CustomerQueriesManager';
+import OperationsEtaChatBot from '@/components/OperationsEtaChatBot';
 import { parseMetricNumber } from '@/lib/metricUtils';
 import { clearMobileSession } from '@/lib/mobileBridge';
 
@@ -410,6 +411,7 @@ export default function OperationsPortalPage() {
       'Total Weight (KG)': c.totalWeight,
       'Shipping Line': c.shippingLine,
       'Loading Date': c.loadingDate,
+      'Total Taking Time (Days)': c.totalTakingDays !== null && c.totalTakingDays !== undefined ? `${c.totalTakingDays} Days` : '—',
     }));
     const ws = XLSX.utils.json_to_sheet(exportRows);
     const wb = XLSX.utils.book_new();
@@ -542,6 +544,7 @@ export default function OperationsPortalPage() {
       'Total Weight (KG)': c.totalWeight,
       'Shipping Line': c.shippingLine,
       'Loading Date': c.loadingDate,
+      'Total Taking Time (Days)': c.totalTakingDays !== null && c.totalTakingDays !== undefined ? `${c.totalTakingDays} Days` : '—',
     }));
 
     const ws = XLSX.utils.json_to_sheet(exportRows);
@@ -1490,39 +1493,47 @@ export default function OperationsPortalPage() {
                           </div>
                         </div>
 
-                        {/* Dates Group: ETA, Port Date, Loading Date */}
-                        <div className="grid grid-cols-3 gap-1.5 p-2 bg-orange-50/40 border border-orange-200/60 rounded-xl text-center">
-                          <div>
-                            <span className="text-[10px] text-orange-900 font-bold block">ETA</span>
-                            <span className="text-xs font-mono font-black text-orange-800 block">
-                              {c.eta}
-                            </span>
-                            {c.daysRemaining !== null && !isDelivered && (
-                              <span
-                                className={`text-[9px] font-bold px-1 rounded ${
-                                  c.daysRemaining <= 0
-                                    ? 'bg-rose-100 text-rose-700'
-                                    : c.daysRemaining <= 3
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-emerald-100 text-emerald-800'
-                                }`}
-                              >
-                                {c.daysRemaining <= 0 ? 'Arrived' : `${c.daysRemaining}d left`}
+                        {/* Dates Group: ETA, Port Date, Loading Date, Total Taking Time */}
+                        <div className="space-y-1.5">
+                          <div className="grid grid-cols-3 gap-1.5 p-2 bg-orange-50/40 border border-orange-200/60 rounded-xl text-center">
+                            <div>
+                              <span className="text-[10px] text-orange-900 font-bold block">ETA</span>
+                              <span className="text-xs font-mono font-black text-orange-800 block">
+                                {c.eta}
                               </span>
-                            )}
+                              {c.daysRemaining !== null && !isDelivered && (
+                                <span
+                                  className={`text-[9px] font-bold px-1 rounded ${
+                                    c.daysRemaining <= 0
+                                      ? 'bg-rose-100 text-rose-700'
+                                      : c.daysRemaining <= 3
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-emerald-100 text-emerald-800'
+                                  }`}
+                                >
+                                  {c.daysRemaining <= 0 ? 'Arrived' : `${c.daysRemaining}d left`}
+                                </span>
+                              )}
+                            </div>
+                            <div className="border-x border-orange-200/80 px-1">
+                              <span className="text-[10px] text-slate-500 block font-medium">Port Date</span>
+                              <span className="text-xs font-mono text-slate-800 block font-semibold">
+                                {c.portDate || '—'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-[10px] text-slate-500 block font-medium">Loading Date</span>
+                              <span className="text-xs font-mono text-slate-800 block font-semibold">
+                                {c.loadingDate || '—'}
+                              </span>
+                            </div>
                           </div>
-                          <div className="border-x border-orange-200/80 px-1">
-                            <span className="text-[10px] text-slate-500 block font-medium">Port Date</span>
-                            <span className="text-xs font-mono text-slate-800 block font-semibold">
-                              {c.portDate || '—'}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-[10px] text-slate-500 block font-medium">Loading Date</span>
-                            <span className="text-xs font-mono text-slate-800 block font-semibold">
-                              {c.loadingDate || '—'}
-                            </span>
-                          </div>
+                          {c.totalTakingDays !== null && c.totalTakingDays !== undefined && (
+                            <div className="flex items-center justify-between px-2.5 py-1 bg-indigo-50 border border-indigo-200 rounded-lg text-[10.5px]">
+                              <span className="font-bold text-indigo-900">Total Taking Time (Load → ETA):</span>
+                              <span className="font-mono font-black text-indigo-700">{c.totalTakingDays} Days</span>
+                            </div>
+                          )}
                         </div>
 
                         {/* Cargo Metrics Group: Total CTN, Total CBM, Total WT */}
@@ -1609,8 +1620,8 @@ export default function OperationsPortalPage() {
                       <th className="py-2.5 px-2.5 border-r border-slate-800 whitespace-nowrap text-slate-200 text-[11px] font-bold max-w-[155px]">
                         PORT & ROUTE ⚓
                       </th>
-                      <th className="py-2.5 px-2.5 border-r border-slate-800 whitespace-nowrap bg-orange-950/90 text-orange-200 font-black text-xs tracking-wide max-w-[165px]">
-                        DATES (ETA • PORT • LOAD) 📅
+                      <th className="py-2.5 px-2.5 border-r border-slate-800 whitespace-nowrap bg-orange-950/90 text-orange-200 font-black text-xs tracking-wide max-w-[185px]">
+                        DATES (ETA • PORT • LOAD • TIME) 📅
                       </th>
                       <th className="py-2.5 px-2.5 border-r border-slate-800 text-right whitespace-nowrap bg-slate-950 text-slate-200 text-[11px] font-bold max-w-[115px]">
                         CARGO (CTN • CBM • WT) 📦
@@ -1812,8 +1823,8 @@ export default function OperationsPortalPage() {
                               </div>
                             </td>
 
-                            {/* 4. DATES (ETA • PORT • LOAD) */}
-                            <td className="py-2 px-2.5 border-r border-slate-200 font-mono bg-orange-50/20 max-w-[165px]">
+                            {/* 4. DATES (ETA • PORT • LOAD • TOTAL TAKING TIME) */}
+                            <td className="py-2 px-2.5 border-r border-slate-200 font-mono bg-orange-50/20 max-w-[185px]">
                               <div className="space-y-1">
                                 {/* ETA Date (Top) */}
                                 <div className="flex items-center justify-between gap-1">
@@ -1840,11 +1851,18 @@ export default function OperationsPortalPage() {
                                   <span className="text-[9.5px] font-bold text-slate-500 uppercase shrink-0">Port:</span>
                                   <span className="font-semibold text-slate-800 truncate" title={c.portDate}>{c.portDate || '—'}</span>
                                 </div>
-                                {/* Loading Date (Bottom - Stacked Below) */}
+                                {/* Loading Date */}
                                 <div className="flex items-center space-x-1 text-[10px] text-slate-500 truncate">
                                   <span className="text-[9.5px] font-bold text-slate-500 uppercase shrink-0">Load:</span>
                                   <span className="font-medium text-slate-700 truncate" title={c.loadingDate}>{c.loadingDate || '—'}</span>
                                 </div>
+                                {/* Total Taking Time (Load Date -> ETA Date) */}
+                                {c.totalTakingDays !== null && c.totalTakingDays !== undefined && (
+                                  <div className="flex items-center justify-between bg-indigo-50 border border-indigo-200 rounded px-1.5 py-0.5 text-[10px]">
+                                    <span className="font-sans font-bold text-indigo-900">Taking Time:</span>
+                                    <span className="font-black text-indigo-700">{c.totalTakingDays} Days</span>
+                                  </div>
+                                )}
                               </div>
                             </td>
 
@@ -3393,6 +3411,9 @@ export default function OperationsPortalPage() {
           </div>
         </div>
       )}
+
+      {/* AI ETA Assistant Chatbot (Marka, Receipt, Container + Public Link Format JPG/PDF) */}
+      <OperationsEtaChatBot />
     </div>
   );
 }
