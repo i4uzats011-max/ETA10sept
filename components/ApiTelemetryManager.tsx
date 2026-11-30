@@ -28,14 +28,24 @@ interface PluginApiItem {
   endpoints?: string[];
   dailyLimit: number;
   callsToday: number;
+  callsThisMonth?: number;
   remainingToday: number;
   usagePercent: number;
   tokensToday?: number;
   tokensTotal?: number;
   callsTotal: number;
+  creditsRemaining?: number;
   avgLatencyMs?: number;
   successRate?: number;
   description: string;
+}
+
+interface TelemetrySummary {
+  tillNowUsage: number;
+  dailyUsage: number;
+  monthlyUsage: number;
+  activeCount: number;
+  totalApis: number;
 }
 
 interface NvidiaTelemetry {
@@ -96,6 +106,7 @@ export default function ApiTelemetryManager() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [summary, setSummary] = useState<TelemetrySummary | null>(null);
   const [pluginApis, setPluginApis] = useState<PluginApiItem[]>([]);
   const [gemini, setGemini] = useState<GeminiTelemetry | null>(null);
   const [nvidia, setNvidia] = useState<NvidiaTelemetry | null>(null);
@@ -113,6 +124,7 @@ export default function ApiTelemetryManager() {
         throw new Error(`Failed to load telemetry (HTTP ${res.status})`);
       }
       const data = await res.json();
+      setSummary(data.summary || null);
       setPluginApis(data.pluginApis || []);
       setGemini(data.gemini || null);
       setGroq(data.groq || null);
@@ -200,6 +212,46 @@ export default function ApiTelemetryManager() {
           </button>
         </div>
       </div>
+
+      {/* ── API USAGE EXECUTIVE SUMMARY ── */}
+      {summary && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
+          <div className="p-4 bg-slate-900/90 border border-slate-800 rounded-2xl shadow space-y-1">
+            <span className="text-[11px] font-mono text-slate-400 block">🚀 Till Now Usage (कुल अब तक)</span>
+            <div className="text-xl sm:text-2xl font-black font-mono text-cyan-400">
+              {summary.tillNowUsage.toLocaleString()}
+            </div>
+            <span className="text-[10px] text-slate-500 block">All-time calls across {summary.totalApis} APIs</span>
+          </div>
+
+          <div className="p-4 bg-slate-900/90 border border-slate-800 rounded-2xl shadow space-y-1">
+            <span className="text-[11px] font-mono text-slate-400 block">📅 Daily Usage (आज का यूसेज)</span>
+            <div className="text-xl sm:text-2xl font-black font-mono text-emerald-400">
+              {summary.dailyUsage.toLocaleString()}
+            </div>
+            <span className="text-[10px] text-slate-500 block">Calls executed today</span>
+          </div>
+
+          <div className="p-4 bg-slate-900/90 border border-slate-800 rounded-2xl shadow space-y-1">
+            <span className="text-[11px] font-mono text-slate-400 block">📆 Monthly Usage (इस महीने)</span>
+            <div className="text-xl sm:text-2xl font-black font-mono text-indigo-400">
+              {summary.monthlyUsage.toLocaleString()}
+            </div>
+            <span className="text-[10px] text-slate-500 block">Current calendar month calls</span>
+          </div>
+
+          <div className="p-4 bg-slate-900/90 border border-amber-500/30 rounded-2xl shadow space-y-1 bg-gradient-to-br from-slate-900 to-amber-950/30">
+            <span className="text-[11px] font-mono text-amber-300 block flex items-center justify-between">
+              <span>🧾 E-Way Bill Balance</span>
+              <span className="px-1.5 py-0.2 bg-amber-500/20 text-amber-400 rounded text-[9px] font-bold">GSTIN API</span>
+            </span>
+            <div className="text-xl sm:text-2xl font-black font-mono text-amber-300">
+              {pluginApis.find((a) => a.id === 'gstin_ewaybill')?.creditsRemaining ?? 60} Credits
+            </div>
+            <span className="text-[10px] text-slate-400 block">3 cr/generation, 0 cr/validation</span>
+          </div>
+        </div>
+      )}
 
       {/* ── GOOGLE GEMINI AI HERO QUOTA CARD ── */}
       {gemini && (
@@ -485,11 +537,39 @@ export default function ApiTelemetryManager() {
 
               <p className="text-xs text-slate-400 leading-relaxed">{plugin.description}</p>
 
+              {/* Daily, Monthly, and Till Now Breakdown */}
+              <div className="grid grid-cols-3 gap-2 p-2.5 bg-slate-950/70 border border-slate-800 rounded-xl text-center">
+                <div>
+                  <span className="text-[10px] text-slate-500 font-mono block">Today (आज)</span>
+                  <span className="text-xs font-mono font-bold text-white">{plugin.callsToday.toLocaleString()}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-500 font-mono block">Month (महीने)</span>
+                  <span className="text-xs font-mono font-bold text-cyan-300">{(plugin.callsThisMonth ?? plugin.callsToday).toLocaleString()}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-500 font-mono block">Total (अब तक)</span>
+                  <span className="text-xs font-mono font-bold text-emerald-400">{plugin.callsTotal.toLocaleString()}</span>
+                </div>
+              </div>
+
+              {plugin.creditsRemaining !== undefined && (
+                <div className="p-2 bg-amber-950/40 border border-amber-500/30 rounded-xl flex items-center justify-between text-xs">
+                  <span className="text-amber-300 font-bold flex items-center space-x-1.5">
+                    <Zap className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Government Credits Balance:</span>
+                  </span>
+                  <span className="font-mono font-black text-white text-sm bg-amber-500/20 px-2 py-0.5 rounded border border-amber-500/40">
+                    {plugin.creditsRemaining} Available
+                  </span>
+                </div>
+              )}
+
               {/* Progress Bar */}
               <div className="space-y-1.5">
                 <div className="flex justify-between text-[11px] font-mono">
                   <span className="text-slate-400">
-                    Used: <strong className="text-white">{plugin.callsToday}</strong> calls
+                    Quota Used: <strong className="text-white">{plugin.callsToday}</strong> calls
                   </span>
                   <span className="text-emerald-400 font-bold">
                     {plugin.remainingToday} remaining ({plugin.usagePercent}%)

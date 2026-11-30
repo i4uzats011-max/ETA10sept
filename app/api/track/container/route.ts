@@ -4,6 +4,7 @@ import Shipment from '@/models/Shipment';
 import Container from '@/models/Container';
 import { formatGlobalDate } from '@/lib/dateUtils';
 import { getCache, setCache, deleteCache, evaluateContainerEtaTTL } from '@/lib/redis';
+import { isAnyAuthenticated } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -132,13 +133,15 @@ export async function GET(req: NextRequest) {
       (publicEta !== 'Pending' ? target.updatedAt || target.uploadedAt : null);
     const etaUpdatedAt = rawEtaUpdated ? new Date(rawEtaUpdated).toISOString() : null;
 
+    const isStaff = isAnyAuthenticated(req);
+
     const payload = {
       success: true,
       container: target.container,
-      containerNumber: target.containerNumber || '',
-      blNumber: target.blNumber || '',
-      shippingLine: target.shippingLine || '',
-      portDate: portDate || null,
+      containerNumber: isStaff ? (target.containerNumber || '') : undefined,
+      blNumber: isStaff ? (target.blNumber || '') : undefined,
+      shippingLine: isStaff ? (target.shippingLine || '') : undefined,
+      portDate: isStaff ? (portDate || null) : undefined,
       eta: publicEta,
       deliveryDate: formattedDeliveryDate,
       dateOfDelivery: isDelivered ? formattedDeliveryDate : publicEta,
@@ -146,7 +149,7 @@ export async function GET(req: NextRequest) {
       status: isDelivered ? (target.status || 'Delivered') : 'In Transit',
       daysToDeliver: target.daysToDeliver ?? null,
       etaUpdatedAt: null,
-      remarks: target.remarks || target.containerRemarks || [],
+      remarks: isStaff ? (target.remarks || target.containerRemarks || []) : undefined,
     };
 
     // Container ETA Caching Rule:

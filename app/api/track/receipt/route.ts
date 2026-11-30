@@ -7,6 +7,7 @@ import { translateToEnglish } from '@/lib/translate';
 import { formatGlobalDate } from '@/lib/dateUtils';
 import { calculateCommittedEta, getContainerForReceiptDate } from '@/lib/committedEtaHelper';
 import { fetchSingleReceiptFromChina } from '@/lib/chinaSyncEngine';
+import { isAnyAuthenticated } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -211,6 +212,8 @@ export async function GET(req: NextRequest) {
       }
     });
 
+    const isStaff = isAnyAuthenticated(req);
+
     // STRICT DATA MASKING & ENGLISH ONLY TRANSLATION: Omit containerNumber; Translate commodities to English ONLY
     const publicCargoDetails = await Promise.all(rawShipments.map(async (shipment) => {
       const cClean = (shipment.container || '').toLowerCase().trim();
@@ -284,7 +287,7 @@ export async function GET(req: NextRequest) {
         party: shipment.party || whItem?.party || 'General Party',
         container: finalContainer,
         status: isItemDelivered ? 'Delivered' : (shipment.status && shipment.status !== 'Planning' ? shipment.status : 'In Transit'),
-        portDate: formattedPortDate || null,
+        portDate: isStaff ? (formattedPortDate || null) : undefined,
         dateOfDelivery: isItemDelivered ? formattedDeliveryDate : publicDeliveryDate,
         expectedDeliveryDate: publicDeliveryDate,
         eta: publicDeliveryDate,

@@ -6,6 +6,7 @@ import { connectToDatabase } from '@/lib/mongodb';
 import ApiUsageLog from '@/models/ApiUsageLog';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
 import Container from '@/models/Container';
+import { getGstinCreditStats } from '@/lib/ewayBillService';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,6 +24,8 @@ export async function GET(req: NextRequest) {
 
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
+
+    const startOfMonth = new Date(startOfToday.getFullYear(), startOfToday.getMonth(), 1);
 
     // 1. Fetch Google Gemini AI Telemetry
     const geminiTelemetry = await getGeminiApiTelemetry();
@@ -104,8 +107,55 @@ export async function GET(req: NextRequest) {
       apiName: 'telegram',
     });
 
-    // 7. Dynamic API Discovery from ApiUsageLog (Captures ANY future API plugged in)
-    const knownApiNames = ['gemini', 'nvidia', 'china_warehouse', 'jsoncargo', 'typesense', 'ldb_gatishakti', 'telegram', 'web_push', 'upstash_redis'];
+    // 7b. GSTIN & E-Way Bill Telemetry (gstinapi.in)
+    const gstinApiKey = (process.env.GSTIN_API_KEY || '').trim();
+    const isGstinConfigured = Boolean(gstinApiKey && !gstinApiKey.includes('your_gstin'));
+    const gstinStats = await getGstinCreditStats().catch(() => ({ success: false, credits_remaining: 60, total_calls: 0 }));
+    const ewayCallsToday = await ApiUsageLog.countDocuments({
+      apiName: { $in: ['gstin', 'ewaybill', 'gstin_ewaybill'] },
+      createdAt: { $gte: startOfToday },
+    });
+    const ewayCallsThisMonth = await ApiUsageLog.countDocuments({
+      apiName: { $in: ['gstin', 'ewaybill', 'gstin_ewaybill'] },
+      createdAt: { $gte: startOfMonth },
+    });
+    const ewayCallsTotal = await ApiUsageLog.countDocuments({
+      apiName: { $in: ['gstin', 'ewaybill', 'gstin_ewaybill'] },
+    });
+
+    // 7c. Notion API Telemetry
+    const notionApiKey = (process.env.NOTION_API_KEY || '').trim();
+    const isNotionConfigured = Boolean(notionApiKey && !notionApiKey.includes('your_notion'));
+    const notionCallsToday = await ApiUsageLog.countDocuments({
+      apiName: 'notion',
+      createdAt: { $gte: startOfToday },
+    });
+    const notionCallsThisMonth = await ApiUsageLog.countDocuments({
+      apiName: 'notion',
+      createdAt: { $gte: startOfMonth },
+    });
+    const notionCallsTotal = await ApiUsageLog.countDocuments({
+      apiName: 'notion',
+    });
+
+    // 7d. Dynamic API Discovery from ApiUsageLog (Captures ANY future API plugged in)
+    const knownApiNames = [
+      'gemini',
+      'nvidia',
+      'groq',
+      'groq_ai',
+      'china_warehouse',
+      'jsoncargo',
+      'typesense',
+      'ldb_gatishakti',
+      'telegram',
+      'web_push',
+      'upstash_redis',
+      'gstin',
+      'ewaybill',
+      'gstin_ewaybill',
+      'notion',
+    ];
     const customApiAgg = await ApiUsageLog.aggregate([
       { $match: { apiName: { $nin: knownApiNames } } },
       {
@@ -237,6 +287,35 @@ export async function GET(req: NextRequest) {
         callsTotal: totalStockCount,
         description: 'Sub-millisecond typo-tolerant full-text search indexing for China warehouse receipts and shipment containers.',
       },
+      {
+        id: 'gstin_ewaybill',
+        name: 'National E-Way Bill & GSTIN API (gstinapi.in)',
+        category: 'Statutory GST & E-Way Bill Filing',
+        status: isGstinConfigured ? 'active' : 'not_configured',
+        endpoints: ['/v1/ewaybill', '/v1/ewaybill/validate', '/v1/ewaybill/pdf', '/v1/gstin/stats/me'],
+        dailyLimit: 1000,
+        callsToday: ewayCallsToday,
+        callsThisMonth: ewayCallsThisMonth,
+        remainingToday: Math.max(0, 1000 - ewayCallsToday),
+        usagePercent: Number(((ewayCallsToday / 1000) * 100).toFixed(1)),
+        callsTotal: ewayCallsTotal || gstinStats.total_calls || 0,
+        creditsRemaining: gstinStats.credits_remaining !== undefined ? gstinStats.credits_remaining : 60,
+        description: 'Official Indian government E-Way Bill filing, pre-validation (0 credits), and PDF printing with automatic credit saving safeguards.',
+      },
+      {
+        id: 'notion',
+        name: 'Notion Workspace API (api.notion.com)',
+        category: 'Documentation & Workspace Sync',
+        status: isNotionConfigured ? 'active' : 'idle',
+        endpoints: ['/v1/users/me', '/v1/search', '/v1/pages', '/v1/databases'],
+        dailyLimit: 3000,
+        callsToday: notionCallsToday,
+        callsThisMonth: notionCallsThisMonth,
+        remainingToday: Math.max(0, 3000 - notionCallsToday),
+        usagePercent: Number(((notionCallsToday / 3000) * 100).toFixed(1)),
+        callsTotal: notionCallsTotal,
+        description: 'Automated sync of container status milestones, daily delivery logs, and team logistics documentation to Notion workspace.',
+      },
       // Automatically incorporate dynamically discovered future APIs
       ...customApiAgg.map((c) => ({
         id: c._id,
@@ -253,9 +332,21 @@ export async function GET(req: NextRequest) {
       })),
     ];
 
+    const totalCallsToday = pluginApis.reduce((sum: number, api: any) => sum + (api.callsToday || 0), 0);
+    const totalCallsThisMonth = pluginApis.reduce((sum: number, api: any) => sum + (api.callsThisMonth || api.callsToday || 0), 0);
+    const totalCallsOverall = pluginApis.reduce((sum: number, api: any) => sum + (api.callsTotal || 0), 0);
+    const activeApisCount = pluginApis.filter((api: any) => api.status === 'active').length;
+
     return NextResponse.json({
       success: true,
       timestamp: new Date().toISOString(),
+      summary: {
+        tillNowUsage: totalCallsOverall,
+        dailyUsage: totalCallsToday,
+        monthlyUsage: totalCallsThisMonth,
+        activeCount: activeApisCount,
+        totalApis: pluginApis.length,
+      },
       pluginsCount: pluginApis.length,
       pluginApis,
       gemini: geminiTelemetry,

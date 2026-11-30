@@ -1,0 +1,523 @@
+/**
+ * Service for GSTIN API (https://www.gstinapi.in)
+ * Handles E-Way Bill pre-validation (free), generation, PDF download, and credit tracking.
+ */
+
+const GSTIN_API_BASE = 'https://www.gstinapi.in';
+
+export function getGstinApiKey(): string {
+  return process.env.GSTIN_API_KEY || '';
+}
+
+/**
+ * Format Vehicle Number to meet government NIC specifications (e.g., 'DL01AB1234' uppercase without spaces or hyphens)
+ */
+export function sanitizeVehicleNumber(veh?: string): string {
+  if (!veh) return '';
+  return String(veh).replace(/[\s\-_]/g, '').toUpperCase();
+}
+
+/**
+ * Check Developer Credit Stats from gstinapi.in
+ */
+export async function getGstinCreditStats(): Promise<{
+  success: boolean;
+  total_calls?: number;
+  credits_used?: number | null;
+  credits_remaining?: number;
+  raw?: any;
+  error?: string;
+}> {
+  try {
+    const apiKey = getGstinApiKey();
+    const res = await fetch(`${GSTIN_API_BASE}/v1/gstin/stats/me`, {
+      method: 'GET',
+      headers: {
+        'x-api-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      cache: 'no-store',
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      return { success: false, error: `Stats API error (${res.status}): ${errText}` };
+    }
+
+    const data = await res.json();
+    return {
+      success: true,
+      total_calls: data.total_calls ?? 0,
+      credits_used: data.credits_used,
+      credits_remaining: data.credits_remaining,
+      raw: data,
+    };
+  } catch (error: any) {
+    return { success: false, error: error?.message || 'Failed to fetch credit stats' };
+  }
+}
+
+/**
+ * Free Pre-Validation of E-Way Bill (Costs 0 credits).
+ * Checks document number, date rules, GSTIN formats, pincodes, HSNs, vehicle numbers.
+ */
+export async function validateEwayBillPayload(payload: Record<string, any>): Promise<{
+  success: boolean;
+  valid: boolean;
+  errors?: Array<{ severity: string; field: string; code: string; message: string; fix?: string }>;
+  warnings?: Array<{ severity: string; field: string; code: string; message: string; fix?: string }>;
+  charged: number;
+  error?: string;
+}> {
+  try {
+    const apiKey = getGstinApiKey();
+
+    // Auto-sanitize vehicle number if provided
+    if (payload.vehicleNo) {
+      payload.vehicleNo = sanitizeVehicleNumber(payload.vehicleNo);
+    }
+    if (!payload.vehicleType && payload.vehicleNo) {
+      payload.vehicleType = 'R'; // Regular cargo
+    }
+
+    const res = await fetch(`${GSTIN_API_BASE}/v1/ewaybill/validate`, {
+      method: 'POST',
+      headers: {
+        'x-api-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ payload }),
+      cache: 'no-store',
+    });
+
+    const data = await res.json();
+    if (!res.ok && !data.errors) {
+      return {
+        success: false,
+        valid: false,
+        charged: 0,
+        error: data.error || data.message || `Validation error HTTP ${res.status}`,
+      };
+    }
+
+    return {
+      success: true,
+      valid: Boolean(data.valid),
+      errors: data.errors || [],
+      warnings: data.warnings || [],
+      charged: 0,
+    };
+  } catch (error: any) {
+    return {
+      success: false,
+      valid: false,
+      charged: 0,
+      error: error?.message || 'Failed to contact validation endpoint',
+    };
+  }
+}
+
+export interface IGenerateEwayBillParams {
+  gstin: string;
+  gstin_username: string;
+  password?: string;
+  payload: Record<string, any>;
+  test_mode?: boolean;
+}
+
+/**
+ * Generate E-Way Bill on Government Network via gstinapi.in.
+ * Optimized for Credit Usage:
+ * 1. Sanitizes inputs
+ * 2. Runs free pre-validation to avoid wasting credits on malformed payloads
+ * 3. Handles safe retries
+ */
+export async function generateEwayBill(params: IGenerateEwayBillParams): Promise<{
+  success: boolean;
+  ewaybill_no?: string;
+  ewaybill_date?: string;
+  valid_upto?: string;
+  doc_no?: string;
+  distance_km?: string;
+  already_existed?: boolean;
+  credits_remaining?: number;
+  test_mode?: boolean;
+  message?: string;
+  error?: string;
+  validationErrors?: any[];
+}> {
+  const { gstin, gstin_username, password, payload, test_mode } = params;
+
+  if (!gstin || !gstin_username) {
+    return {
+      success: false,
+      error: 'GSTIN and E-Way Bill Portal API Username are required.',
+    };
+  }
+
+  // Sanitize vehicle number in payload
+  if (payload.vehicleNo) {
+    payload.vehicleNo = sanitizeVehicleNumber(payload.vehicleNo);
+  }
+  if (!payload.vehicleType && payload.vehicleNo) {
+    payload.vehicleType = 'R';
+  }
+
+  // Pre-validate first for free (0 credits) to protect user's balance
+  if (!test_mode) {
+    const valResult = await validateEwayBillPayload(payload);
+    if (valResult.errors && valResult.errors.length > 0) {
+      const topError = valResult.errors[0];
+      return {
+        success: false,
+        error: `Pre-validation failed: ${topError.message}${topError.fix ? ` (${topError.fix})` : ''}`,
+        validationErrors: valResult.errors,
+      };
+    }
+  }
+
+  try {
+    const apiKey = getGstinApiKey();
+    const reqBody: any = {
+      gstin: gstin.trim().toUpperCase(),
+      gstin_username: gstin_username.trim(),
+      password: (password || '').trim(),
+      payload,
+    };
+
+    if (test_mode) {
+      reqBody.test_mode = true;
+    }
+
+    const res = await fetch(`${GSTIN_API_BASE}/v1/ewaybill`, {
+      method: 'POST',
+      headers: {
+        'x-api-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(reqBody),
+      cache: 'no-store',
+    });
+
+    const data = await res.json();
+
+    if (!res.ok || !data.success) {
+      const errMsg =
+        data.error ||
+        data.message ||
+        (Array.isArray(data.errors) && data.errors.map((e: any) => e.message || e).join(', ')) ||
+        `E-Way Bill generation failed (${res.status})`;
+      return {
+        success: false,
+        error: errMsg,
+        credits_remaining: data.credits_remaining,
+      };
+    }
+
+    return {
+      success: true,
+      ewaybill_no: data.ewaybill_no,
+      ewaybill_date: data.ewaybill_date,
+      valid_upto: data.valid_upto,
+      doc_no: data.doc_no,
+      distance_km: data.distance_km,
+      already_existed: Boolean(data.already_existed),
+      credits_remaining: data.credits_remaining,
+      test_mode: Boolean(data.test_mode),
+      message: data.message,
+    };
+  } catch (error: any) {
+    return {
+      success: false,
+      error: error?.message || 'Error occurred while connecting to E-Way Bill network',
+    };
+  }
+}
+
+/**
+ * Fetch Official E-Way Bill PDF
+ */
+export async function fetchEwayBillPdf(params: {
+  gstin: string;
+  gstin_username: string;
+  password?: string;
+  ewaybill_no: string;
+  print_type?: 'detailed' | 'regular';
+  test_mode?: boolean;
+}): Promise<{
+  success: boolean;
+  pdf_base64?: string;
+  error?: string;
+}> {
+  const { gstin, gstin_username, password, ewaybill_no, print_type = 'detailed', test_mode } = params;
+
+  if (!ewaybill_no) {
+    return { success: false, error: 'E-Way Bill Number is required.' };
+  }
+
+  try {
+    const apiKey = getGstinApiKey();
+    const res = await fetch(`${GSTIN_API_BASE}/v1/ewaybill/pdf`, {
+      method: 'POST',
+      headers: {
+        'x-api-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        gstin: (gstin || '').trim().toUpperCase(),
+        gstin_username: (gstin_username || '').trim(),
+        password: (password || '').trim(),
+        ewaybill_no: String(ewaybill_no).trim(),
+        print_type,
+        format: 'base64',
+        test_mode: Boolean(test_mode),
+      }),
+      cache: 'no-store',
+    });
+
+    const data = await res.json();
+    if (!res.ok || !data.pdf_base64) {
+      return {
+        success: false,
+        error: data.error || data.message || 'Failed to download E-Way Bill PDF',
+      };
+    }
+
+    return {
+      success: true,
+      pdf_base64: data.pdf_base64,
+    };
+  } catch (error: any) {
+    return { success: false, error: error?.message || 'Error downloading PDF' };
+  }
+}
+
+/**
+ * Update Vehicle / Part-B transit details on an active E-Way Bill (Breakdown, Transshipment, etc.)
+ * POST /v1/ewaybill/update-vehicle
+ */
+export async function updateEwayBillVehicle(params: {
+  gstin: string;
+  gstin_username: string;
+  password?: string;
+  ewaybill_no: string;
+  vehicle_no: string;
+  from_place: string;
+  from_state: number;
+  reason_code: string; // 1: Break Down, 2: Transhipment, 3: Others, 4: First Time
+  trans_mode?: string; // 1: Road (default), 2: Rail, 3: Air, 4: Ship
+  trans_doc_no?: string;
+  trans_doc_date?: string;
+  remarks?: string;
+  test_mode?: boolean;
+}): Promise<{
+  success: boolean;
+  message?: string;
+  valid_upto?: string;
+  credits_remaining?: number;
+  error?: string;
+}> {
+  const {
+    gstin,
+    gstin_username,
+    password,
+    ewaybill_no,
+    vehicle_no,
+    from_place,
+    from_state,
+    reason_code,
+    trans_mode = '1',
+    trans_doc_no,
+    trans_doc_date,
+    remarks,
+    test_mode,
+  } = params;
+
+  if (!ewaybill_no || !vehicle_no) {
+    return { success: false, error: 'E-Way Bill Number and new Vehicle Number are required.' };
+  }
+
+  try {
+    const apiKey = getGstinApiKey();
+    const cleanVehicle = sanitizeVehicleNumber(vehicle_no);
+
+    const reqBody: any = {
+      gstin: (gstin || '').trim().toUpperCase(),
+      gstin_username: (gstin_username || '').trim(),
+      password: (password || '').trim(),
+      ewaybill_no: String(ewaybill_no).trim(),
+      vehicle_no: cleanVehicle,
+      from_place: (from_place || 'Delhi').trim(),
+      from_state: Number(from_state) || 7,
+      reason_code: String(reason_code || '2'),
+      trans_mode: String(trans_mode || '1'),
+    };
+
+    if (trans_doc_no) reqBody.trans_doc_no = String(trans_doc_no).trim();
+    if (trans_doc_date) reqBody.trans_doc_date = String(trans_doc_date).trim();
+    if (remarks) reqBody.remarks = String(remarks).trim();
+    if (test_mode) reqBody.test_mode = true;
+
+    const res = await fetch(`${GSTIN_API_BASE}/v1/ewaybill/update-vehicle`, {
+      method: 'POST',
+      headers: {
+        'x-api-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(reqBody),
+      cache: 'no-store',
+    });
+
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        error: data.error || data.message || `Failed to update vehicle (${res.status})`,
+        credits_remaining: data.credits_remaining,
+      };
+    }
+
+    return {
+      success: true,
+      message: data.message || `Vehicle ${cleanVehicle} updated successfully on E-Way Bill ${ewaybill_no}`,
+      valid_upto: data.valid_upto,
+      credits_remaining: data.credits_remaining,
+    };
+  } catch (error: any) {
+    return { success: false, error: error?.message || 'Failed to update vehicle on government portal' };
+  }
+}
+
+/**
+ * Cancel an active E-Way Bill (Allowed within 24 hours of generation)
+ * POST /v1/ewaybill/cancel
+ */
+export async function cancelEwayBill(params: {
+  gstin: string;
+  gstin_username: string;
+  password?: string;
+  ewaybill_no: string;
+  cancel_reason_code: number | string; // 1: Duplicate, 2: Order Cancelled, 3: Data Entry Error, 4: Others
+  cancel_remarks: string;
+  test_mode?: boolean;
+}): Promise<{
+  success: boolean;
+  message?: string;
+  cancel_date?: string;
+  credits_remaining?: number;
+  error?: string;
+}> {
+  const { gstin, gstin_username, password, ewaybill_no, cancel_reason_code, cancel_remarks, test_mode } = params;
+
+  if (!ewaybill_no) {
+    return { success: false, error: 'E-Way Bill Number is required for cancellation.' };
+  }
+  if (!cancel_remarks) {
+    return { success: false, error: 'Cancellation remarks are mandatory.' };
+  }
+
+  try {
+    const apiKey = getGstinApiKey();
+    const reqBody: any = {
+      gstin: (gstin || '').trim().toUpperCase(),
+      gstin_username: (gstin_username || '').trim(),
+      password: (password || '').trim(),
+      ewaybill_no: String(ewaybill_no).trim(),
+      cancel_reason_code: Number(cancel_reason_code) || 2,
+      cancel_remarks: String(cancel_remarks).trim(),
+    };
+    if (test_mode) reqBody.test_mode = true;
+
+    const res = await fetch(`${GSTIN_API_BASE}/v1/ewaybill/cancel`, {
+      method: 'POST',
+      headers: {
+        'x-api-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(reqBody),
+      cache: 'no-store',
+    });
+
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        error: data.error || data.message || `Failed to cancel E-Way Bill (${res.status})`,
+        credits_remaining: data.credits_remaining,
+      };
+    }
+
+    return {
+      success: true,
+      message: data.message || `E-Way Bill ${ewaybill_no} cancelled successfully.`,
+      cancel_date: data.cancel_date,
+      credits_remaining: data.credits_remaining,
+    };
+  } catch (error: any) {
+    return { success: false, error: error?.message || 'Failed to cancel E-Way Bill on government portal' };
+  }
+}
+
+/**
+ * Assign or Update Transporter ID on an active E-Way Bill
+ * POST /v1/ewaybill/update-transporter
+ */
+export async function updateEwayBillTransporter(params: {
+  gstin: string;
+  gstin_username: string;
+  password?: string;
+  ewaybill_no: string;
+  transporter_id: string;
+  test_mode?: boolean;
+}): Promise<{
+  success: boolean;
+  message?: string;
+  credits_remaining?: number;
+  error?: string;
+}> {
+  const { gstin, gstin_username, password, ewaybill_no, transporter_id, test_mode } = params;
+
+  if (!ewaybill_no || !transporter_id) {
+    return { success: false, error: 'E-Way Bill Number and new Transporter ID are required.' };
+  }
+
+  try {
+    const apiKey = getGstinApiKey();
+    const reqBody: any = {
+      gstin: (gstin || '').trim().toUpperCase(),
+      gstin_username: (gstin_username || '').trim(),
+      password: (password || '').trim(),
+      ewaybill_no: String(ewaybill_no).trim(),
+      transporter_id: String(transporter_id).trim().toUpperCase(),
+    };
+    if (test_mode) reqBody.test_mode = true;
+
+    const res = await fetch(`${GSTIN_API_BASE}/v1/ewaybill/update-transporter`, {
+      method: 'POST',
+      headers: {
+        'x-api-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(reqBody),
+      cache: 'no-store',
+    });
+
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        error: data.error || data.message || `Failed to update transporter (${res.status})`,
+        credits_remaining: data.credits_remaining,
+      };
+    }
+
+    return {
+      success: true,
+      message: data.message || `Transporter updated to ${transporter_id} on E-Way Bill ${ewaybill_no}`,
+      credits_remaining: data.credits_remaining,
+    };
+  } catch (error: any) {
+    return { success: false, error: error?.message || 'Failed to update transporter on government portal' };
+  }
+}
+

@@ -22,6 +22,7 @@ import {
   Layers,
   Box,
   Truck,
+  Zap,
   ArrowRight,
   ShieldCheck,
   Check,
@@ -49,6 +50,8 @@ import {
   Moon,
 } from 'lucide-react';
 import ChangePasswordModal from '@/components/ChangePasswordModal';
+import ContainerDeliveryModal from '@/components/ContainerDeliveryModal';
+import EWayBillGeneratorModal from '@/components/EWayBillGeneratorModal';
 import { generateBillPDF, generateEWayBillPDF, generateBothBillAndEWayPDF } from '@/lib/billPdf';
 import { downloadEWayBillJson } from '@/lib/ewayBillJson';
 import { INDIAN_STATES, getStateCode, getStateName, getStateCodeByName, getStateByGstinOrCode, detectStateFromAddress } from '@/lib/states';
@@ -249,6 +252,17 @@ export default function BillerPortalPage() {
   const [justCreatedBill, setJustCreatedBill] = useState<BillItem | null>(null);
   const [justCreatedEWayNo, setJustCreatedEWayNo] = useState('');
   const [isSavingJustCreatedEWay, setIsSavingJustCreatedEWay] = useState(false);
+
+  // Container Delivery Prompt Modal State
+  const [deliveryModalContainer, setDeliveryModalContainer] = useState<string>('');
+  const [deliveryModalReceipt, setDeliveryModalReceipt] = useState<string>('');
+  const [showDeliveryModal, setShowDeliveryModal] = useState<boolean>(false);
+  const [confirmedDeliveredContainers, setConfirmedDeliveredContainers] = useState<Set<string>>(new Set());
+
+  // E-Way Bill Generator Modal State (Official NIC API via gstinapi.in)
+  const [showEWayGeneratorModal, setShowEWayGeneratorModal] = useState<boolean>(false);
+  const [eWayModalTab, setEWayModalTab] = useState<'form' | 'json_upload' | 'manage_ewb' | 'profiles'>('form');
+  const [eWayGeneratorTargetBill, setEWayGeneratorTargetBill] = useState<any>(null);
 
   const [manualInvoiceNo, setManualInvoiceNo] = useState(''); // Generated taking receipt as invoice no with last 2/3 digits random
   const [formBillNumber, setFormBillNumber] = useState('');
@@ -3320,6 +3334,27 @@ export default function BillerPortalPage() {
         handleInstantSaveMarkaAddress().catch((err: any) => console.warn('Background marka save:', err));
       }
 
+      // Check if container should be prompted for delivery (Single Bill Mode)
+      const effectiveContainer = singleContainer || containerAlias;
+      if (effectiveContainer && effectiveContainer !== 'all') {
+        const cleanCont = effectiveContainer.trim();
+        const foundCont = containersList.find(
+          (c: any) =>
+            (c.container && c.container.toLowerCase() === cleanCont.toLowerCase()) ||
+            (c.containerNumber && c.containerNumber.toLowerCase() === cleanCont.toLowerCase())
+        );
+        const isAlreadyDelivered = Boolean(
+          foundCont?.isDelivered ||
+          (foundCont?.status && foundCont.status.toLowerCase().includes('deliver'))
+        );
+
+        if (!isAlreadyDelivered && !confirmedDeliveredContainers.has(cleanCont.toLowerCase())) {
+          setDeliveryModalContainer(foundCont?.container || cleanCont);
+          setDeliveryModalReceipt(finalReceiptNo || cleanCont);
+          setShowDeliveryModal(true);
+        }
+      }
+
       setManualSuccessMsg(
         autoDownloadOnGenerate
           ? `✓ Bill generated and downloaded successfully! Bill No #${finalBillNumber} (Receipt #${finalReceiptNo}) — Auto-deletes in 1 hour`
@@ -3682,6 +3717,40 @@ export default function BillerPortalPage() {
     };
   }, [bills]);
 
+  // Open E-Way Bill Modal with current active form or selected bill data
+  const openEWayBillModalWithCurrentData = (tab?: 'form' | 'json_upload' | 'manage_ewb' | 'profiles' | React.MouseEvent) => {
+    const effectiveTab = typeof tab === 'string' ? tab : 'form';
+    setEWayModalTab(effectiveTab);
+    setEWayGeneratorTargetBill({
+      billNumber: formBillNumber || receiptNo || 'INV-001',
+      receipt: receiptNo,
+      sellerGstin: currentSeller?.gstin || '',
+      sellerName: currentSeller?.name || 'US Logistics',
+      sellerAddress: currentSeller?.address || '',
+      sellerCity: currentSeller?.city || 'Delhi',
+      sellerPincode: currentSeller?.pincode || '110006',
+      sellerStateCode: currentSeller?.stateCode || '07',
+      consigneeGstin: purchaserGstin || '',
+      consigneeName: purchaserName || partyName || 'General Party',
+      consigneeAddress: purchaserAddress || '',
+      consigneeState: consigneeState || 'Delhi',
+      party: partyName || purchaserName || 'General Party',
+      totalAmount: calculatedTotalAmt,
+      taxableValue: invoiceTaxableTotal,
+      cgstAmount: isDeliveryInDelhi ? (calculatedTotalAmt - invoiceTaxableTotal) / 2 : 0,
+      sgstAmount: isDeliveryInDelhi ? (calculatedTotalAmt - invoiceTaxableTotal) / 2 : 0,
+      igstAmount: !isDeliveryInDelhi ? (calculatedTotalAmt - invoiceTaxableTotal) : 0,
+      totalCartons: Number(totalCartons) || 1,
+      commodity: commodity || lineDescription,
+      hsnCode: hsnCode || lineHsn,
+      vehicleNumber: formVehicleNumber,
+      destination: formDestination,
+      eWayBillNo: formEWayBillNo,
+      items: invoiceItems.length > 0 ? invoiceItems : undefined,
+    });
+    setShowEWayGeneratorModal(true);
+  };
+
   // Handle Logout
   const handleLogout = async () => {
     await fetch('/api/auth/logout', { method: 'POST' });
@@ -3756,6 +3825,17 @@ export default function BillerPortalPage() {
               </select>
             </div>
 
+            {/* PROMINENT HEADER BUTTON: OFFICIAL E-WAY BILL GENERATOR (NIC API) */}
+            <button
+              type="button"
+              onClick={openEWayBillModalWithCurrentData}
+              className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 text-xs font-black transition shadow-lg shadow-amber-500/30 ring-2 ring-amber-400/70 cursor-pointer"
+              title="Official Government NIC E-Way Bill Generator (Auto-fill & 1-Click PDF)"
+            >
+              <Zap className="w-4 h-4 fill-current text-slate-950" />
+              <span>⚡ E-Way Bill (NIC API)</span>
+            </button>
+
             <Link
               href="/dispatcher"
               className="inline-flex items-center space-x-1 sm:space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold transition"
@@ -3791,6 +3871,46 @@ export default function BillerPortalPage() {
 
       {/* Main Container */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6">
+        {/* ========================================================================= */}
+        {/* PROMINENT GOVERNMENT E-WAY BILL GENERATOR QUICK-ACTION BANNER            */}
+        {/* ========================================================================= */}
+        <div className="bg-gradient-to-r from-amber-950/70 via-slate-900 to-amber-900/50 border-2 border-amber-500/50 rounded-3xl p-4 sm:p-5 shadow-2xl flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-start sm:items-center space-x-3.5">
+            <div className="p-3 bg-gradient-to-br from-amber-500 to-yellow-600 rounded-2xl text-slate-950 font-black shrink-0 shadow-lg shadow-amber-500/30">
+              <Zap className="w-7 h-7 fill-current" />
+            </div>
+            <div>
+              <div className="flex items-center space-x-2 flex-wrap">
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-500 text-slate-950">
+                  Government NIC Portal Live
+                </span>
+                <span className="text-xs font-black text-amber-400">
+                  Official E-Way Bill API Generation
+                </span>
+              </div>
+              <h2 className="text-sm sm:text-base font-black text-white mt-0.5">
+                Generate Government E-Way Bill, Pre-Validate (0-Credit Free) &amp; Download Official PDF
+              </h2>
+              <p className="text-xs text-slate-300 mt-0.5">
+                {singleContainer || containerAlias
+                  ? `Active Selection: Container ${singleContainer || containerAlias} • Party: ${purchaserName || partyName || 'Ready'}`
+                  : 'Select any container & marka below or click to create with custom details'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={openEWayBillModalWithCurrentData}
+              className="w-full sm:w-auto px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 text-xs sm:text-sm font-black transition shadow-xl shadow-amber-500/25 flex items-center justify-center space-x-2 cursor-pointer active:scale-95"
+            >
+              <Zap className="w-4 h-4 fill-current text-slate-950" />
+              <span>⚡ Generate Official E-Way Bill</span>
+            </button>
+          </div>
+        </div>
+
         {/* CONTAINER SELECTION & EXCEL DOWNLOAD CARD (User Workflow Feature) */}
         <div className="bg-gradient-to-r from-amber-950/40 via-slate-900 to-slate-900 border border-amber-500/30 rounded-3xl p-5 shadow-xl space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -4082,6 +4202,16 @@ export default function BillerPortalPage() {
                     {pendingDispatchRequests.length}
                   </span>
                 )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openEWayBillModalWithCurrentData('json_upload')}
+                className="flex items-center space-x-2 px-4 py-2.5 rounded-2xl text-xs font-black transition bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 shadow-lg shadow-amber-500/25 ring-2 ring-amber-400/60 cursor-pointer"
+                title="Direct JSON Upload & Make Official E-Way Bill"
+              >
+                <Zap className="w-4 h-4 fill-current text-slate-950" />
+                <span>⚡ Direct JSON Upload &amp; E-Way Bill</span>
               </button>
             </div>
 
@@ -4956,17 +5086,58 @@ export default function BillerPortalPage() {
                         </span>
                       )}
                     </label>
-                    <input
-                      type="text"
-                      value={formEWayBillNo}
-                      onChange={(e) => setFormEWayBillNo(e.target.value)}
-                      placeholder="e.g. 751656900676"
-                      className={`w-full px-3 py-2 bg-slate-900 rounded-xl text-xs font-mono font-bold tracking-wider focus:outline-none focus:ring-2 ${
-                        isEWayBillMissing
-                          ? 'border-2 border-red-500 text-red-200 focus:ring-red-500'
-                          : 'border border-slate-700 text-white focus:ring-amber-500'
-                      }`}
-                    />
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={formEWayBillNo}
+                        onChange={(e) => setFormEWayBillNo(e.target.value)}
+                        placeholder="e.g. 751656900676"
+                        className={`w-full px-3 py-2 bg-slate-900 rounded-xl text-xs font-mono font-bold tracking-wider focus:outline-none focus:ring-2 ${
+                          isEWayBillMissing
+                            ? 'border-2 border-red-500 text-red-200 focus:ring-red-500'
+                            : 'border border-slate-700 text-white focus:ring-amber-500'
+                        }`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEWayGeneratorTargetBill({
+                            billNumber: formBillNumber || receiptNo || 'INV-001',
+                            receipt: receiptNo,
+                            sellerGstin: currentSeller?.gstin || '',
+                            sellerName: currentSeller?.name || 'US Logistics',
+                            sellerAddress: currentSeller?.address || '',
+                            sellerCity: currentSeller?.city || 'Delhi',
+                            sellerPincode: currentSeller?.pincode || '110006',
+                            sellerStateCode: currentSeller?.stateCode || '07',
+                            consigneeGstin: purchaserGstin || '',
+                            consigneeName: purchaserName || partyName || 'General Party',
+                            consigneeAddress: purchaserAddress || '',
+                            consigneeState: consigneeState || 'Delhi',
+                            party: partyName || purchaserName || 'General Party',
+                            totalAmount: calculatedTotalAmt,
+                            taxableValue: invoiceTaxableTotal,
+                            cgstAmount: isDeliveryInDelhi ? (calculatedTotalAmt - invoiceTaxableTotal) / 2 : 0,
+                            sgstAmount: isDeliveryInDelhi ? (calculatedTotalAmt - invoiceTaxableTotal) / 2 : 0,
+                            igstAmount: !isDeliveryInDelhi ? (calculatedTotalAmt - invoiceTaxableTotal) : 0,
+                            totalCartons: Number(totalCartons) || 1,
+                            commodity: commodity || lineDescription,
+                            hsnCode: hsnCode || lineHsn,
+                            vehicleNumber: formVehicleNumber,
+                            destination: formDestination,
+                            eWayBillNo: formEWayBillNo,
+                            items: invoiceItems.length > 0 ? invoiceItems : undefined,
+                          });
+                          setShowEWayGeneratorModal(true);
+                        }}
+                        title="Generate Official E-Way Bill via Government NIC API"
+                        className="px-2.5 py-1.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-black font-black text-[11px] rounded-xl flex items-center space-x-1 shadow transition flex-shrink-0"
+                      >
+                        <Zap className="w-3.5 h-3.5 fill-current" />
+                        <span className="hidden sm:inline">⚡ API Generate</span>
+                        <span className="sm:hidden">API</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -6138,6 +6309,17 @@ export default function BillerPortalPage() {
                       </span>
                     </label>
 
+                    {/* Button: Generate Official Government E-Way Bill (NIC API) */}
+                    <button
+                      type="button"
+                      onClick={openEWayBillModalWithCurrentData}
+                      className="w-full sm:w-auto px-5 py-3 bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 font-black rounded-2xl text-xs transition shadow-xl shadow-amber-500/25 flex items-center justify-center space-x-2 cursor-pointer border border-amber-300"
+                      title="Open Official Government NIC E-Way Bill Generator"
+                    >
+                      <Zap className="w-4 h-4 fill-current text-slate-950" />
+                      <span>⚡ Generate Official E-Way Bill</span>
+                    </button>
+
                     <button
                       type="submit"
                       disabled={isSubmittingManual || invoiceTaxableTotal <= 0}
@@ -6395,23 +6577,50 @@ export default function BillerPortalPage() {
                         <div className="font-bold text-white">{b.receipt}</div>
                         <div className="text-[10px] text-slate-500 font-mono">{b.billNumber}</div>
                         {b.eWayBillNo ? (
-                          <div
-                            onClick={() => handleOpenEWayPrintModal(b, 'both')}
-                            title="E-Way Bill Number (Click to print)"
-                            className="inline-flex items-center space-x-1 text-[9px] font-mono font-bold text-amber-300 hover:text-amber-200 bg-amber-950/60 border border-amber-800/60 rounded px-1.5 py-0.5 mt-0.5 cursor-pointer"
-                          >
-                            <Truck className="w-2.5 h-2.5 text-amber-400" />
-                            <span>{b.eWayBillNo}</span>
+                          <div className="flex items-center space-x-1 mt-0.5">
+                            <div
+                              onClick={() => handleOpenEWayPrintModal(b, 'both')}
+                              title="E-Way Bill Number (Click to print)"
+                              className="inline-flex items-center space-x-1 text-[9px] font-mono font-bold text-amber-300 hover:text-amber-200 bg-amber-950/60 border border-amber-800/60 rounded px-1.5 py-0.5 cursor-pointer"
+                            >
+                              <Truck className="w-2.5 h-2.5 text-amber-400" />
+                              <span>{b.eWayBillNo}</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEWayGeneratorTargetBill(b);
+                                setShowEWayGeneratorModal(true);
+                              }}
+                              title="E-Way Bill Details & Official PDF"
+                              className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-700"
+                            >
+                              <Zap className="w-2.5 h-2.5 fill-current" />
+                            </button>
                           </div>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEWayPrintModal(b, 'both')}
-                            className="text-[9px] text-amber-400/80 hover:text-amber-300 underline block mt-0.5"
-                            title="Enter E-Way Bill Number and print"
-                          >
-                            + e-Way No.
-                          </button>
+                          <div className="flex items-center space-x-1.5 mt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEWayPrintModal(b, 'both')}
+                              className="text-[9px] text-amber-400/80 hover:text-amber-300 underline block"
+                              title="Enter E-Way Bill Number and print"
+                            >
+                              + e-Way No.
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEWayGeneratorTargetBill(b);
+                                setShowEWayGeneratorModal(true);
+                              }}
+                              className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 font-bold border border-amber-500/30 flex items-center space-x-0.5"
+                              title="Generate E-Way Bill via Official NIC API"
+                            >
+                              <Zap className="w-2.5 h-2.5 fill-current" />
+                              <span>API</span>
+                            </button>
+                          </div>
                         )}
                       </td>
                       <td className="p-3.5">
@@ -7193,6 +7402,17 @@ export default function BillerPortalPage() {
                     >
                       Close
                     </button>
+                    {/* Button: Generate Official Government E-Way Bill (NIC API) */}
+                    <button
+                      type="button"
+                      onClick={openEWayBillModalWithCurrentData}
+                      className="w-full sm:w-auto px-5 py-3 bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 font-black rounded-2xl text-xs transition shadow-xl shadow-amber-500/25 flex items-center justify-center space-x-2 cursor-pointer border border-amber-300"
+                      title="Open Official Government NIC E-Way Bill Generator"
+                    >
+                      <Zap className="w-4 h-4 fill-current text-slate-950" />
+                      <span>⚡ Generate Official E-Way Bill</span>
+                    </button>
+
                     <button
                       type="submit"
                       disabled={isSavingDirMarka}
@@ -8647,6 +8867,18 @@ export default function BillerPortalPage() {
             <div className="pt-2 flex flex-col sm:flex-row gap-2">
               <button
                 type="button"
+                onClick={() => {
+                  setEWayGeneratorTargetBill(eWayModalBill);
+                  setShowEWayGeneratorModal(true);
+                  setEWayModalBill(null);
+                }}
+                className="py-2.5 px-3 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-black font-black rounded-xl text-xs transition flex items-center justify-center space-x-1.5 shadow"
+              >
+                <Zap className="w-3.5 h-3.5 fill-current" />
+                <span>⚡ Generate via API</span>
+              </button>
+              <button
+                type="button"
                 disabled={isSavingEWayModal}
                 onClick={() => handleConfirmPrintEWay('both')}
                 className="flex-1 py-2.5 px-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black rounded-xl text-xs transition flex items-center justify-center space-x-1.5 shadow-lg shadow-emerald-950/40"
@@ -8661,12 +8893,56 @@ export default function BillerPortalPage() {
                 className="py-2.5 px-3 bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold rounded-xl text-xs transition flex items-center justify-center space-x-1.5 border border-amber-500/30"
               >
                 <Truck className="w-3.5 h-3.5" />
-                <span>e-Way Bill Only</span>
+                <span>e-Way Only</span>
               </button>
             </div>
           </div>
         </div>
       )}
+
+      {/* Container Delivery Prompt Modal */}
+      <ContainerDeliveryModal
+        isOpen={showDeliveryModal}
+        container={deliveryModalContainer}
+        receiptNo={deliveryModalReceipt}
+        onClose={() => {
+          if (deliveryModalContainer) {
+            setConfirmedDeliveredContainers((prev) => new Set(prev).add(deliveryModalContainer.toLowerCase()));
+          }
+          setShowDeliveryModal(false);
+        }}
+        onDeliveredSuccess={(cont) => {
+          setConfirmedDeliveredContainers((prev) => new Set(prev).add(cont.toLowerCase()));
+          setContainersList((prev) =>
+            prev.map((c: any) =>
+              c.container?.toLowerCase() === cont.toLowerCase()
+                ? { ...c, isDelivered: true, status: 'Delivered' }
+                : c
+            )
+          );
+          setManualSuccessMsg(`✓ Container ${cont} marked Delivered successfully!`);
+        }}
+      />
+
+      {/* Official Government E-Way Bill Generator Modal */}
+      <EWayBillGeneratorModal
+        isOpen={showEWayGeneratorModal}
+        initialTab={eWayModalTab}
+        onClose={() => {
+          setShowEWayGeneratorModal(false);
+          setEWayGeneratorTargetBill(null);
+        }}
+        billData={eWayGeneratorTargetBill}
+        onSuccess={(newEwbNo) => {
+          if (eWayGeneratorTargetBill?._id) {
+            setBills((prev) =>
+              prev.map((b) => (b._id === eWayGeneratorTargetBill._id ? { ...b, eWayBillNo: newEwbNo } : b))
+            );
+          } else {
+            setFormEWayBillNo(newEwbNo);
+          }
+        }}
+      />
 
       {/* Change Password Modal */}
       <ChangePasswordModal

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { connectToDatabase } from '@/lib/mongodb';
 import Container from '@/models/Container';
 import Shipment from '@/models/Shipment';
-import { isStaffOrAdminAuthenticated, getAuthenticatedUser } from '@/lib/auth';
+import { isStaffOrAdminAuthenticated, isBillerAuthenticated, isDispatcherAuthenticated, getAuthenticatedUser } from '@/lib/auth';
 import { recordEditLog } from '@/lib/auditLog';
 import { calculateDaysBetween, formatReceiptDate } from '@/lib/dateUtils';
 import { invalidateContainerCache } from '@/lib/redis';
@@ -12,7 +12,7 @@ import { notifyTelegramOfDelivery } from '@/lib/telegramNotifier';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
-  if (!isStaffOrAdminAuthenticated(req)) {
+  if (!isStaffOrAdminAuthenticated(req) && !isBillerAuthenticated(req) && !isDispatcherAuthenticated(req)) {
     return NextResponse.json(
       { error: 'Unauthorized: Please log in to mark container delivered or undelivered.' },
       { status: 401 }
