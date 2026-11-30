@@ -266,6 +266,71 @@ export async function notifyWebPushOfGoodsLoaded(payload: GoodsLoadedPushPayload
   }
 }
 
+/**
+ * Dispatches Web Push Notification when a new cargo entry/receipt is added to a specific tracking link token.
+ * Zero cross-talk: Only devices subscribed to THIS token receive this alert.
+ */
+export async function notifyWebPushOfNewEntryToToken(
+  token: string,
+  entry: { receiptNo: string; ctn?: string; containerNo?: string; eta?: string; marka?: string }
+): Promise<{ success: boolean; notifiedCount: number }> {
+  if (!ensureVapidDetails()) return { success: false, notifiedCount: 0 };
+  const cleanToken = (token || '').trim();
+  if (!cleanToken) return { success: false, notifiedCount: 0 };
+
+  try {
+    await connectToDatabase();
+    const subscriptions = await WebPushSubscription.find({ token: cleanToken, active: true }).lean();
+    if (!subscriptions || subscriptions.length === 0) {
+      return { success: true, notifiedCount: 0 };
+    }
+
+    const appBaseUrl =
+      process.env.NEXT_PUBLIC_APP_URL ||
+      process.env.APP_URL ||
+      'https://cargotracker.usinternationallogistics.com';
+
+    const title = `📦 Naya Maal Jud Gaya: Receipt #${entry.receiptNo}`;
+    const ctnStr = entry.ctn ? `${entry.ctn} CTN ` : '';
+    const containerStr = entry.containerNo ? ` • Container: ${entry.containerNo}` : '';
+    const body = `Aapke tracking link mein naya maal (${ctnStr})add kar diya gaya hai!${containerStr}`;
+    const trackingUrl = `${appBaseUrl}/track/${cleanToken}?notif=new_cargo&t=${Date.now()}`;
+
+    const pushPayload = JSON.stringify({
+      title,
+      body,
+      icon: '/favicon.ico',
+      badge: '/favicon.ico',
+      url: trackingUrl,
+      token: cleanToken,
+      receiptNo: entry.receiptNo,
+    });
+
+    let notifiedCount = 0;
+    for (const sub of subscriptions) {
+      try {
+        await webpush.sendNotification(
+          {
+            endpoint: sub.endpoint,
+            keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth },
+          },
+          pushPayload
+        );
+        notifiedCount++;
+      } catch (pushErr: any) {
+        if (pushErr?.statusCode === 410 || pushErr?.statusCode === 404) {
+          await WebPushSubscription.updateOne({ endpoint: sub.endpoint }, { $set: { active: false } }).catch(() => {});
+        }
+      }
+    }
+
+    return { success: true, notifiedCount };
+  } catch (err: any) {
+    console.error('[WebPushNotifier] Error dispatching new entry push:', err);
+    return { success: false, notifiedCount: 0 };
+  }
+}
+
 export interface ContainerDeliveryPushPayload {
   container: string;
   containerNumber?: string;

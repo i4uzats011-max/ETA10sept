@@ -5,6 +5,7 @@ import Shipment from '@/models/Shipment';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
 import { fetchSingleReceiptFromChina } from '@/lib/chinaSyncEngine';
 import { calculateRemainDays, isMarkaMatch } from '@/lib/liveTrackingResolver';
+import { notifyWebPushOfNewEntryToToken } from '@/lib/webPushNotifier';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -380,6 +381,15 @@ export async function POST(
     trackingDoc.receipts.push(newEntry);
     trackingDoc.updatedAt = new Date();
     await trackingDoc.save();
+
+    // Trigger instant web push notification to all subscribed devices of this specific tracking link
+    notifyWebPushOfNewEntryToToken(token, {
+      receiptNo: newEntry.receiptNo,
+      ctn: newEntry.ctn,
+      containerNo: newEntry.containerNo,
+      eta: newEntry.eta,
+      marka: newEntry.marka,
+    }).catch((err) => console.error('[Push Notification Error] Failed to send new entry alert:', err));
 
     const whDisplayLabel = targetWarehouse ? `${targetWarehouse} Warehouse` : "Warehouse";
     return NextResponse.json({
