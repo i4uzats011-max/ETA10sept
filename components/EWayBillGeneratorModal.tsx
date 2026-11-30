@@ -32,7 +32,9 @@ interface EWayBillGeneratorModalProps {
   onClose: () => void;
   billData?: any;
   onSuccess?: (ewayBillNo: string) => void;
-  initialTab?: 'form' | 'json_upload' | 'manage_ewb' | 'profiles';
+  initialTab?: 'json_upload' | 'manage_ewb';
+  activeSellerId?: string;
+  onOpenSellerModal?: (sellerId?: string) => void;
 }
 
 export default function EWayBillGeneratorModal({
@@ -40,13 +42,15 @@ export default function EWayBillGeneratorModal({
   onClose,
   billData,
   onSuccess,
-  initialTab = 'form',
+  initialTab = 'json_upload',
+  activeSellerId,
+  onOpenSellerModal,
 }: EWayBillGeneratorModalProps) {
-  // Navigation Tabs: 'form' | 'json_upload' | 'manage_ewb' | 'profiles'
-  const [activeTab, setActiveTab] = useState<'form' | 'json_upload' | 'manage_ewb' | 'profiles'>(initialTab);
+  // Navigation Tabs: 'json_upload' | 'manage_ewb'
+  const [activeTab, setActiveTab] = useState<'json_upload' | 'manage_ewb'>(initialTab);
 
   // ---------------------------------------------------------------------------
-  // Profile & Credentials State (Multi-Company Profiles)
+  // Billing Company / Seller Credentials State
   // ---------------------------------------------------------------------------
   const [savedProfiles, setSavedProfiles] = useState<any[]>([]);
   const [selectedProfileId, setSelectedProfileId] = useState<string>('');
@@ -55,14 +59,6 @@ export default function EWayBillGeneratorModal({
   const [password, setPassword] = useState<string>('');
   const [fromPlace, setFromPlace] = useState<string>('Delhi');
   const [fromPincode, setFromPincode] = useState<string>('110006');
-  const [profileLabel, setProfileLabel] = useState<string>('Primary Business Profile');
-  const [isDefaultProfile, setIsDefaultProfile] = useState<boolean>(true);
-  const [isSavingProfile, setIsSavingProfile] = useState<boolean>(false);
-  const [profileSaveSuccess, setProfileSaveSuccess] = useState<string | null>(null);
-  const [showHelpGuide, setShowHelpGuide] = useState<boolean>(false);
-  const [copiedGspName, setCopiedGspName] = useState<boolean>(false);
-  const [profileTestingId, setProfileTestingId] = useState<string | null>(null);
-  const [profileTestResults, setProfileTestResults] = useState<Record<string, { success: boolean; message: string }>>({});
   const [fromStateCode, setFromStateCode] = useState<number>(7);
   const [fromAddress, setFromAddress] = useState<string>('');
 
@@ -188,238 +184,7 @@ export default function EWayBillGeneratorModal({
     }
   };
 
-  // Save / Update Company Profile
-  const handleSaveProfile = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!profileLabel.trim() || !gstin.trim() || !username.trim()) {
-      setGeneralError('Please enter Company Profile Label, GSTIN and Portal Username.');
-      return;
-    }
-
-    setIsSavingProfile(true);
-    setProfileSaveSuccess(null);
-    setGeneralError(null);
-
-    try {
-      const res = await fetch('/api/billing/ewaybill', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'save_credential',
-          id: selectedProfileId || undefined,
-          label: profileLabel.trim(),
-          gstin: gstin.trim().toUpperCase(),
-          gstin_username: username.trim(),
-          password: password.trim(),
-          fromPlace: fromPlace.trim(),
-          fromPincode: fromPincode.trim(),
-          fromStateCode: 7,
-          isDefault: isDefaultProfile,
-        }),
-      });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to save profile');
-
-      setProfileSaveSuccess(`✓ Profile "${profileLabel}" saved successfully!`);
-      await fetchInitialData();
-      setTimeout(() => setProfileSaveSuccess(null), 4000);
-    } catch (err: any) {
-      setGeneralError(err?.message || 'Error saving credential profile');
-    } finally {
-      setIsSavingProfile(false);
-    }
-  };
-
-  // Delete Profile
-  const handleDeleteProfile = async (id: string) => {
-    if (!window.confirm('Are you sure you want to delete this company profile?')) return;
-    try {
-      const res = await fetch('/api/billing/ewaybill', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'delete_credential', id }),
-      });
-      if (res.ok) {
-        if (selectedProfileId === id) setSelectedProfileId('');
-        await fetchInitialData();
-      }
-    } catch (err: any) {
-      alert(err?.message || 'Failed to delete profile');
-    }
-  };
-
-  const handleCopyGspName = () => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      navigator.clipboard.writeText('Chartered Information Systems Private Limited');
-      setCopiedGspName(true);
-      setTimeout(() => setCopiedGspName(false), 2500);
-    }
-  };
-
-  const handleTestSingleProfile = async (p: any) => {
-    setProfileTestingId(p.id);
-    try {
-      const res = await fetch('/api/billing/ewaybill', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'test_credentials',
-          credentialId: p.id,
-          gstin: p.gstin,
-          gstin_username: p.gstin_username,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        setProfileTestResults((prev) => ({
-          ...prev,
-          [p.id]: { success: false, message: data.error || 'Verification failed on portal' },
-        }));
-      } else {
-        setProfileTestResults((prev) => ({
-          ...prev,
-          [p.id]: { success: true, message: '✓ 100% Verified! Valid & Ready' },
-        }));
-      }
-    } catch (err: any) {
-      setProfileTestResults((prev) => ({
-        ...prev,
-        [p.id]: { success: false, message: err?.message || 'Network error testing API' },
-      }));
-    } finally {
-      setProfileTestingId(null);
-    }
-  };
-
-  // Test Credentials with government portal for free (0 credits)
-  const [isTestingCreds, setIsTestingCreds] = useState<boolean>(false);
-  const [testCredsMsg, setTestCredsMsg] = useState<{ success: boolean; message: string } | null>(null);
-
-  const handleTestCredentials = async () => {
-    if (!gstin.trim() || !username.trim() || !password.trim()) {
-      alert('Please enter GSTIN, API Username, and API Password to test.');
-      return;
-    }
-
-    setIsTestingCreds(true);
-    setTestCredsMsg(null);
-    setGeneralError(null);
-
-    try {
-      const res = await fetch('/api/billing/ewaybill', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'test_credentials',
-          credentialId: selectedProfileId || undefined,
-          gstin: gstin.trim().toUpperCase(),
-          gstin_username: username.trim(),
-          password: password.trim(),
-        }),
-      });
-
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Failed to verify API credentials on government portal.');
-      }
-
-      setTestCredsMsg({
-        success: true,
-        message: data.message || '✓ 100% Verified! GSP API credentials are valid and ready to generate E-Way Bills without OTP.',
-      });
-    } catch (err: any) {
-      setTestCredsMsg({
-        success: false,
-        message: err?.message || 'Credentials test failed. Please verify that GSP is set to "Chartered Information Systems Private Limited".',
-      });
-    } finally {
-      setIsTestingCreds(false);
-    }
-  };
-
-  // Build current NIC payload from billData (Tab 1)
-  const buildCurrentPayload = () => {
-    const cleanVeh = sanitizeVehicleNumber(vehicleNumber || billData?.vehicleNumber || 'DL01AB1234');
-    const docNo = String(billData?.billNumber || billData?.receipt || 'INV-001')
-      .replace(/[^a-zA-Z0-9\-_/]/g, '')
-      .slice(0, 16);
-
-    const todayDate = new Date();
-    const formattedDate = `${String(todayDate.getDate()).padStart(2, '0')}/${String(todayDate.getMonth() + 1).padStart(2, '0')}/${todayDate.getFullYear()}`;
-
-    const taxableVal = Number(billData?.taxableValue || 1000);
-    const isDelhi = String(billData?.consigneeState || billData?.buyerState || 'Delhi')
-      .toLowerCase()
-      .includes('delhi');
-    const cgstVal = isDelhi ? Number(billData?.cgstAmount || (taxableVal * 0.09).toFixed(2)) : 0;
-    const sgstVal = isDelhi ? Number(billData?.sgstAmount || (taxableVal * 0.09).toFixed(2)) : 0;
-    const igstVal = !isDelhi ? Number(billData?.igstAmount || (taxableVal * 0.18).toFixed(2)) : 0;
-    const totInvVal = Number(billData?.totalAmount || taxableVal + cgstVal + sgstVal + igstVal);
-
-    const toPincodeRaw =
-      String(billData?.consigneeAddress || billData?.buyerAddress || '').match(/\b\d{6}\b/)?.[0] || '110001';
-
-    return {
-      supplyType: 'O',
-      subSupplyType: 1,
-      docType: 'INV',
-      docNo,
-      docDate: formattedDate,
-      fromGstin: gstin || '07AAIHH1727F1ZH',
-      fromTrdName: billData?.sellerName || 'Consignor Company',
-      fromAddr1: billData?.sellerAddress || 'Delhi Warehouse',
-      fromPlace: billData?.sellerCity || fromPlace || 'Delhi',
-      fromPincode: Number(fromPincode) || 110006,
-      fromStateCode: 7,
-      actFromStateCode: 7,
-      toGstin: (billData?.consigneeGstin || billData?.buyerGstin || 'URP').toUpperCase(),
-      toTrdName: billData?.consigneeName || billData?.party || 'Consignee',
-      toAddr1: billData?.consigneeAddress || 'Destination Address',
-      toPlace: billData?.destination || 'Delhi',
-      toPincode: Number(toPincodeRaw) || 110001,
-      toStateCode: isDelhi ? 7 : 8,
-      actToStateCode: isDelhi ? 7 : 8,
-      transactionType: 1,
-      transDistance: Number(transDistance) || 50,
-      totalValue: taxableVal,
-      cgstValue: cgstVal,
-      sgstValue: sgstVal,
-      igstValue: igstVal,
-      totInvValue: totInvVal,
-      vehicleNo: cleanVeh,
-      vehicleType: 'R',
-      itemList: Array.isArray(billData?.items) && billData.items.length > 0
-        ? billData.items.map((it: any) => ({
-            productName: it.description || 'Cargo Item',
-            productDesc: it.description || 'Cargo Item',
-            hsnCode: Number(String(it.hsnCode || '39269099').replace(/\D/g, '')) || 39269099,
-            quantity: Number(it.quantity || 1),
-            qtyUnit: it.unit || 'PCS',
-            taxableAmount: Number(it.amount || taxableVal),
-            cgstRate: isDelhi ? 9 : 0,
-            sgstRate: isDelhi ? 9 : 0,
-            igstRate: !isDelhi ? 18 : 0,
-            cessRate: 0,
-          }))
-        : [
-            {
-              productName: billData?.commodity || 'Commercial Cargo',
-              productDesc: billData?.commodity || 'Commercial Cargo',
-              hsnCode: Number(String(billData?.hsnCode || '39269099').replace(/\D/g, '')) || 39269099,
-              quantity: Number(billData?.totalCartons || 1),
-              qtyUnit: 'PCS',
-              taxableAmount: taxableVal,
-              cgstRate: isDelhi ? 9 : 0,
-              sgstRate: isDelhi ? 9 : 0,
-              igstRate: !isDelhi ? 18 : 0,
-              cessRate: 0,
-            },
-          ],
-    };
-  };
-
-  // Handle JSON File Selection (Tab 2)
+  // Handle File Upload for JSON
   const handleJsonFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -427,16 +192,15 @@ export default function EWayBillGeneratorModal({
     setJsonFileName(file.name);
     const reader = new FileReader();
     reader.onload = (event) => {
+      const content = event.target?.result as string;
+      setUploadedJsonString(content);
       try {
-        const text = String(event.target?.result || '');
-        setUploadedJsonString(text);
-        const parsed = JSON.parse(text);
-        // Normalize payload: If wrapped under { payload: ... }, unwrap it
+        const parsed = JSON.parse(content);
         const actualPayload = parsed.payload ? parsed.payload : parsed;
         setParsedJsonPayload(actualPayload);
         setJsonParseError(null);
       } catch (err: any) {
-        setJsonParseError(`Invalid JSON format: ${err.message}`);
+        setJsonParseError(`Invalid JSON file format: ${err.message}`);
         setParsedJsonPayload(null);
       }
     };
@@ -468,7 +232,7 @@ export default function EWayBillGeneratorModal({
     setValidationResult(null);
     setIsValidating(true);
 
-    const payloadToValidate = customPayload || (activeTab === 'json_upload' ? parsedJsonPayload : buildCurrentPayload());
+    const payloadToValidate = customPayload || parsedJsonPayload;
 
     if (!payloadToValidate) {
       setGeneralError('Please upload or enter a valid JSON payload first.');
@@ -506,14 +270,14 @@ export default function EWayBillGeneratorModal({
   // 2. Generate Official E-Way Bill
   const handleGenerateOfficialEwb = async (customPayload?: any) => {
     if (!gstin.trim() || !username.trim()) {
-      setGeneralError('Please enter GSTIN and E-Way Bill Portal API Username, or select a saved Company Profile.');
+      setGeneralError('Please configure E-Way API Username & Password in Seller Party for this company.');
       return;
     }
 
-    const payloadToUse = customPayload || (activeTab === 'json_upload' ? parsedJsonPayload : buildCurrentPayload());
+    const payloadToUse = customPayload || parsedJsonPayload;
 
     if (!payloadToUse) {
-      setGeneralError('No valid E-Way Bill data found to submit.');
+      setGeneralError('No valid E-Way Bill JSON found to submit. Please upload or paste a JSON first.');
       return;
     }
 
@@ -521,25 +285,20 @@ export default function EWayBillGeneratorModal({
     setGeneralError(null);
 
     try {
-      // Auto-save credentials if requested
-      if (saveForFuture && (!selectedProfileId || password)) {
-        handleSaveProfile();
-      }
-
       const res = await fetch('/api/billing/ewaybill', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'generate',
           billId: billData?._id,
+          sellerId: selectedProfileId || undefined,
           credentialId: selectedProfileId || undefined,
           gstin: gstin.trim().toUpperCase(),
           gstin_username: username.trim(),
           password: password.trim(),
           payload: payloadToUse,
-          test_mode: testMode,
-          vehicleNumber: vehicleNumber || payloadToUse.vehicleNo,
-          transDistance,
+          test_mode: false,
+          vehicleNumber: payloadToUse.vehicleNo,
         }),
       });
 
@@ -756,7 +515,7 @@ export default function EWayBillGeneratorModal({
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
-                Generate via Form, Upload JSON directly, Update Vehicle (Part-B) &amp; Cancel Bills
+                Direct JSON Upload &amp; Live NIC Filing, Update Vehicle (Part-B) &amp; Cancel Bills
               </p>
             </div>
           </div>
@@ -782,19 +541,6 @@ export default function EWayBillGeneratorModal({
         <div className="flex items-center px-4 pt-3 border-b border-slate-800 bg-slate-950/50 gap-2 overflow-x-auto">
           <button
             type="button"
-            onClick={() => setActiveTab('form')}
-            className={`px-3.5 py-2 rounded-t-xl text-xs font-bold transition flex items-center space-x-1.5 whitespace-nowrap border-b-2 ${
-              activeTab === 'form'
-                ? 'border-amber-400 text-amber-300 bg-amber-500/10'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Truck className="w-3.5 h-3.5" />
-            <span>Single Bill Mode</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => setActiveTab('json_upload')}
             className={`px-3.5 py-2 rounded-t-xl text-xs font-bold transition flex items-center space-x-1.5 whitespace-nowrap border-b-2 ${
               activeTab === 'json_upload'
@@ -818,137 +564,67 @@ export default function EWayBillGeneratorModal({
             <RotateCw className="w-3.5 h-3.5 text-cyan-400" />
             <span>🛠️ Update Vehicle / Cancel</span>
           </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('profiles')}
-            className={`px-3.5 py-2 rounded-t-xl text-xs font-bold transition flex items-center space-x-1.5 whitespace-nowrap border-b-2 ${
-              activeTab === 'profiles'
-                ? 'border-amber-400 text-amber-300 bg-amber-500/10'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Building className="w-3.5 h-3.5 text-emerald-400" />
-            <span>🏢 Company Profiles</span>
-          </button>
         </div>
 
         {/* Scrollable Body */}
         <div className="p-4 sm:p-6 overflow-y-auto space-y-4 text-xs">
-          {/* Universal Company Profile Selector (Applies to all tabs) */}
+          {/* Universal Billing Company / Seller Selector */}
           <div className="p-3.5 bg-slate-950/70 border border-slate-800 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center space-x-2.5">
               <Building className="w-4 h-4 text-amber-400 shrink-0" />
               <div>
-                <span className="text-[11px] font-bold text-slate-300 block">Filing Company Profile:</span>
-                <span className="text-[10px] text-slate-400">Choose which company credentials file this E-Way Bill</span>
+                <span className="text-[11px] font-bold text-white block">Billing Company / Seller (Invoice Header):</span>
+                <span className="text-[10px] text-slate-400">Credentials &amp; dispatch details are saved in Seller Party</span>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center flex-wrap gap-2">
               {savedProfiles.length > 0 ? (
-                <select
-                  value={selectedProfileId}
-                  onChange={(e) => handleSelectProfile(e.target.value)}
-                  className="px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-bold outline-none cursor-pointer"
-                >
-                  {savedProfiles.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.label} ({p.gstin})
-                    </option>
-                  ))}
-                </select>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <select
+                    value={selectedProfileId}
+                    onChange={(e) => handleSelectProfile(e.target.value)}
+                    className="px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-bold outline-none cursor-pointer"
+                  >
+                    {savedProfiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label || p.name} ({p.gstin})
+                      </option>
+                    ))}
+                  </select>
+
+                  {/* Status Indicator */}
+                  {(() => {
+                    const activeP = savedProfiles.find((p) => p.id === selectedProfileId);
+                    const isConfigured = Boolean(activeP?.gstin_username && (activeP?.hasPassword || activeP?.password));
+                    return isConfigured ? (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-black flex items-center space-x-1">
+                        <Check className="w-3 h-3 text-emerald-400" />
+                        <span>API Ready ({activeP.gstin_username})</span>
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">
+                        ⚠️ API ID/Password Needed
+                      </span>
+                    );
+                  })()}
+                </div>
               ) : (
-                <span className="text-[11px] text-amber-400 font-medium">No saved profiles yet.</span>
+                <span className="text-[11px] text-amber-400 font-medium">No billing companies found.</span>
               )}
 
-              <button
-                type="button"
-                onClick={() => setActiveTab('profiles')}
-                className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-[11px] font-bold transition whitespace-nowrap"
-              >
-                + Add / Manage
-              </button>
-            </div>
-          </div>
-
-          {/* ========================================================================= */}
-          {/* TAB 1: SINGLE BILL FORM GENERATION                                        */}
-          {/* ========================================================================= */}
-          {activeTab === 'form' && (
-            <div className="space-y-4 animate-fadeIn">
-              {/* Bill Details Chip */}
-              {billData && (
-                <div className="p-3 bg-slate-950/90 border border-slate-800 rounded-2xl grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                  <div>
-                    <span className="text-slate-400 block">Bill Number:</span>
-                    <strong className="text-white font-mono">{billData.billNumber || billData.receipt || 'Draft'}</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block">Consignee:</span>
-                    <strong className="text-white truncate block">{billData.consigneeName || billData.party || 'General'}</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block">Destination:</span>
-                    <strong className="text-white">{billData.destination || billData.consigneeState || 'Delhi'}</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block">Total Amount:</span>
-                    <strong className="text-emerald-400 font-mono">₹{Number(billData.totalAmount || 0).toLocaleString('en-IN')}</strong>
-                  </div>
-                </div>
-              )}
-
-              {/* Transit Parameters */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 bg-slate-950/50 border border-slate-800/80 rounded-2xl">
-                <div>
-                  <label className="text-[11px] font-bold text-slate-300 block mb-1">Vehicle Number (Part-B):</label>
-                  <input
-                    type="text"
-                    value={vehicleNumber}
-                    onChange={(e) => setVehicleNumber(sanitizeVehicleNumber(e.target.value))}
-                    placeholder="e.g. DL01AB1234"
-                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs font-mono font-bold uppercase text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] font-bold text-slate-300 block mb-1">Transit Distance (KM):</label>
-                  <input
-                    type="number"
-                    value={transDistance}
-                    onChange={(e) => setTransDistance(Number(e.target.value) || 50)}
-                    placeholder="e.g. 50"
-                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs font-mono font-bold text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
-                  />
-                </div>
-              </div>
-
-              {/* Action Buttons */}
-              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
+              {onOpenSellerModal && (
                 <button
                   type="button"
-                  disabled={isValidating}
-                  onClick={() => handlePreValidate()}
-                  className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold transition flex items-center justify-center space-x-1.5"
+                  onClick={() => onOpenSellerModal(selectedProfileId)}
+                  className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-sky-300 rounded-xl text-[11px] font-bold transition whitespace-nowrap flex items-center space-x-1"
                 >
-                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                  <span>{isValidating ? 'Validating...' : '🔍 Pre-Validate (Free 0 Credits)'}</span>
+                  <Edit3 className="w-3 h-3 text-sky-400" />
+                  <span>Configure in Seller Party</span>
                 </button>
-
-                <div className="flex items-center gap-2 w-full sm:w-auto">
-                  <button
-                    type="button"
-                    disabled={isGenerating}
-                    onClick={() => handleGenerateOfficialEwb()}
-                    className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 text-xs font-black transition shadow-lg shadow-amber-500/20 flex items-center justify-center space-x-2"
-                  >
-                    <Zap className="w-4 h-4 fill-current text-slate-950" />
-                    <span>{isGenerating ? 'Filing with NIC...' : '⚡ Generate Official E-Way Bill'}</span>
-                  </button>
-                </div>
-              </div>
+              )}
             </div>
-          )}
+          </div>
 
           {/* ========================================================================= */}
           {/* TAB 2: STANDALONE DIRECT JSON UPLOAD & GENERATE                           */}
@@ -1262,468 +938,6 @@ export default function EWayBillGeneratorModal({
                   <span>{manageSuccessMsg}</span>
                 </div>
               )}
-            </div>
-          )}
-
-          {/* ========================================================================= */}
-          {/* TAB 4: COMPANY PROFILES MANAGER (USER-FRIENDLY & MOBILE RESPONSIVE)        */}
-          {/* ========================================================================= */}
-          {activeTab === 'profiles' && (
-            <div className="space-y-4 animate-fadeIn">
-              {/* Header with Help & Quick Action Buttons */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2 border-b border-slate-800">
-                <div>
-                  <h4 className="text-sm font-black text-white flex items-center space-x-2">
-                    <Building className="w-4 h-4 text-amber-400" />
-                    <span>Company Profiles & E-Way Bill API Credentials</span>
-                  </h4>
-                  <p className="text-[11px] text-slate-400">
-                    Save multiple company GSTINs and portal credentials for 1-click automatic E-Way Bill generation.
-                  </p>
-                </div>
-
-                <div className="flex items-center space-x-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setShowHelpGuide(!showHelpGuide)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 border shadow-sm ${
-                      showHelpGuide
-                        ? 'bg-cyan-950 text-cyan-300 border-cyan-400'
-                        : 'bg-slate-900 hover:bg-slate-800 text-cyan-400 border-cyan-500/40'
-                    }`}
-                  >
-                    <HelpCircle className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                    <span>{showHelpGuide ? 'Hide Help Guide' : '📖 Help: How to Create API ID?'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedProfileId('');
-                      setProfileLabel('');
-                      setGstin('');
-                      setUsername('');
-                      setPassword('');
-                      setFromPlace('Delhi');
-                      setFromPincode('110006');
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs font-bold transition"
-                  >
-                    + New Profile
-                  </button>
-                </div>
-              </div>
-
-              {/* Dedicated Step-by-Step Help & Setup Guide Card */}
-              {showHelpGuide && (
-                <div className="p-4 bg-gradient-to-r from-blue-950/80 via-indigo-950/70 to-slate-900 border-2 border-cyan-400/50 rounded-2xl text-xs space-y-3 animate-fadeIn">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center space-x-2">
-                      <ShieldCheck className="w-5 h-5 text-cyan-400 shrink-0" />
-                      <div>
-                        <strong className="text-white font-bold text-sm block">
-                          E-Way Bill Portal API Registration Guide (OTP Bypass)
-                        </strong>
-                        <span className="text-[10px] text-cyan-300">
-                          सरकारी पोर्टल पर केवल एक बार यह 1-टाइम सेटअप करें, जिसके बाद कभी मोबाइल OTP की आवश्यकता नहीं होगी।
-                        </span>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowHelpGuide(false)}
-                      className="p-1 text-slate-400 hover:text-white"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <ol className="list-decimal pl-5 space-y-2 text-slate-200 text-[11px] leading-relaxed">
-                    <li>
-                      Go to the official government portal{' '}
-                      <a
-                        href="https://ewaybillgst.gov.in"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-cyan-400 font-bold underline inline-flex items-center space-x-0.5"
-                      >
-                        <span>ewaybillgst.gov.in</span>
-                      </a>{' '}
-                      and log in with your primary admin username and password.
-                    </li>
-                    <li>
-                      In the left navigation sidebar, click <strong>Registration</strong> ➔ <strong>For GSP</strong>.
-                    </li>
-                    <li>
-                      Click <strong>Send OTP</strong> on the registered mobile number and verify it (needed strictly once!).
-                    </li>
-                    <li>
-                      Click on the <strong>Add / New</strong> button to register an API User.
-                    </li>
-                    <li className="bg-slate-950/70 p-2.5 rounded-xl border border-cyan-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div>
-                        <span className="font-bold text-amber-300 block">Under GSP Name dropdown, select exactly:</span>
-                        <code className="text-white font-bold text-xs bg-slate-900 px-2 py-0.5 rounded border border-slate-700 font-mono mt-0.5 inline-block">
-                          Chartered Information Systems Private Limited
-                        </code>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleCopyGspName}
-                        className="px-3 py-1.5 bg-cyan-500 hover:bg-cyan-400 text-slate-950 rounded-lg text-[10px] font-black shrink-0 flex items-center space-x-1 shadow"
-                      >
-                        {copiedGspName ? <Check className="w-3 h-3 text-emerald-900" /> : <Copy className="w-3 h-3" />}
-                        <span>{copiedGspName ? 'Copied!' : 'Copy GSP Name'}</span>
-                      </button>
-                    </li>
-                    <li>
-                      Enter your desired <strong>API Username</strong> (with a suffix like <code>api01</code>) and set an alphanumeric <strong>API Password</strong> (letters and digits only, without special symbols).
-                    </li>
-                    <li>
-                      Click <strong>Add</strong>. Now enter these exact credentials in the form below and click <strong>Save Profile</strong>!
-                    </li>
-                  </ol>
-                </div>
-              )}
-
-              {/* Saved Profiles List */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <h4 className="text-xs font-black text-amber-300 flex items-center space-x-1.5">
-                    <span>Active Company Profiles ({savedProfiles.length})</span>
-                  </h4>
-                  <span className="text-[10px] text-slate-400">Click &quot;Use Profile&quot; to auto-fill e-way bill forms</span>
-                </div>
-
-                {savedProfiles.length === 0 ? (
-                  <div className="p-4 bg-slate-950/60 border border-slate-800 rounded-2xl text-center space-y-1">
-                    <p className="text-slate-300 text-xs font-bold">No company profiles saved yet.</p>
-                    <p className="text-slate-500 text-[11px]">
-                      Fill out the form below with your company GSTIN and GSP API credentials to get started.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {savedProfiles.map((p) => {
-                      const isSelected = selectedProfileId === p.id;
-                      const testRes = profileTestResults[p.id];
-                      const isTesting = profileTestingId === p.id;
-
-                      return (
-                        <div
-                          key={p.id}
-                          className={`p-3.5 rounded-2xl border text-xs flex flex-col justify-between transition space-y-3 ${
-                            isSelected
-                              ? 'bg-amber-950/50 border-amber-400 shadow-md ring-1 ring-amber-400/30'
-                              : 'bg-slate-950 border-slate-800 hover:border-slate-700'
-                          }`}
-                        >
-                          <div className="space-y-1.5">
-                            <div className="flex items-start justify-between">
-                              <div className="flex items-center space-x-2">
-                                <Building className="w-4 h-4 text-amber-400 shrink-0" />
-                                <strong className="text-white font-bold text-xs">{p.label}</strong>
-                              </div>
-                              {p.isDefault && (
-                                <span className="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 font-black text-[9px] uppercase tracking-wider">
-                                  Default
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-2 pt-1 text-[11px]">
-                              <div>
-                                <span className="text-slate-500 block text-[10px] uppercase font-bold">GSTIN:</span>
-                                <span className="text-white font-mono font-bold">{p.gstin}</span>
-                              </div>
-                              <div>
-                                <span className="text-slate-500 block text-[10px] uppercase font-bold">API User:</span>
-                                <span className="text-slate-200 font-mono">{p.gstin_username}</span>
-                              </div>
-                              <div>
-                                <span className="text-slate-500 block text-[10px] uppercase font-bold">Dispatch:</span>
-                                <span className="text-slate-300">{p.fromPlace || 'Delhi'} ({p.fromPincode || '110006'})</span>
-                              </div>
-                              <div>
-                                <span className="text-slate-500 block text-[10px] uppercase font-bold">Security:</span>
-                                <span className="text-emerald-400 font-semibold">GSP Chartered Encr.</span>
-                              </div>
-                            </div>
-
-                            {/* Inline Test Credentials Result */}
-                            {testRes && (
-                              <div
-                                className={`p-2 rounded-xl border text-[11px] font-bold flex items-center space-x-1.5 ${
-                                  testRes.success
-                                    ? 'bg-emerald-950/80 border-emerald-500/60 text-emerald-200'
-                                    : 'bg-red-950/80 border-red-500/60 text-red-200'
-                                }`}
-                              >
-                                {testRes.success ? (
-                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                                ) : (
-                                  <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0" />
-                                )}
-                                <span className="truncate">{testRes.message}</span>
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="flex items-center justify-between pt-2 border-t border-slate-900">
-                            <div className="flex items-center space-x-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleTestSingleProfile(p)}
-                                disabled={isTesting}
-                                className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-cyan-300 border border-cyan-500/30 rounded-xl text-[10px] font-bold transition flex items-center space-x-1"
-                              >
-                                <RefreshCw className={`w-3 h-3 ${isTesting ? 'animate-spin' : ''}`} />
-                                <span>{isTesting ? 'Testing...' : 'Test (0 Credits)'}</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteProfile(p.id)}
-                                className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-950/30 rounded-lg transition"
-                                title="Delete Profile"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() => applyProfile(p)}
-                              className={`px-3 py-1.5 rounded-xl text-[11px] font-black transition flex items-center space-x-1 ${
-                                isSelected
-                                  ? 'bg-amber-400 text-slate-950 shadow-sm'
-                                  : 'bg-slate-800 hover:bg-slate-700 text-amber-300'
-                              }`}
-                            >
-                              <span>{isSelected ? '✓ Selected' : 'Use Profile'}</span>
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Dedicated Add / Edit Profile Form with Clear Mandatory vs Optional Indicators */}
-              <form
-                onSubmit={handleSaveProfile}
-                className="p-4 bg-slate-950/80 border border-slate-800 rounded-2xl space-y-4 shadow-xl"
-              >
-                <div className="flex items-center justify-between pb-2 border-b border-slate-800/80">
-                  <div className="flex items-center space-x-2">
-                    <Building className="w-4 h-4 text-amber-400" />
-                    <h4 className="text-xs font-black text-white uppercase tracking-wider">
-                      {selectedProfileId ? 'Update Company Profile' : 'Add New Company Profile'}
-                    </h4>
-                  </div>
-                  <div className="flex items-center space-x-2 text-[10px]">
-                    <span className="px-1.5 py-0.5 rounded bg-red-950 border border-red-700/60 text-red-400 font-bold">
-                      * Mandatory Fields
-                    </span>
-                    <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 font-medium">
-                      Optional Fields
-                    </span>
-                  </div>
-                </div>
-
-                {/* SECTION 1: MANDATORY PROFILE CREDENTIALS */}
-                <div className="space-y-2">
-                  <div className="text-[11px] font-black text-amber-400 flex items-center space-x-1">
-                    <span>1. MANDATORY CREDENTIALS (आवश्यक क्रेडेंशियल्स)</span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-[11px] font-bold text-slate-200">
-                          Company Profile Label
-                        </label>
-                        <span className="text-[10px] font-black text-red-400 bg-red-950/70 px-1.5 py-0.2 rounded border border-red-800/50">
-                          * Mandatory
-                        </span>
-                      </div>
-                      <input
-                        type="text"
-                        value={profileLabel}
-                        onChange={(e) => setProfileLabel(e.target.value)}
-                        placeholder="e.g. US International Logistics"
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl text-xs text-white"
-                        required
-                      />
-                    </div>
-
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-[11px] font-bold text-slate-200">
-                          Company GSTIN (15 Digits)
-                        </label>
-                        <span className="text-[10px] font-black text-red-400 bg-red-950/70 px-1.5 py-0.2 rounded border border-red-800/50">
-                          * Mandatory
-                        </span>
-                      </div>
-                      <input
-                        type="text"
-                        value={gstin}
-                        onChange={(e) => setGstin(e.target.value.toUpperCase())}
-                        placeholder="e.g. 07AAIHH1727F1ZH"
-                        maxLength={15}
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl text-xs font-mono font-bold uppercase text-white tracking-wider"
-                        required
-                      />
-                    </div>
-
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-[11px] font-bold text-slate-200">
-                          Portal API Username
-                        </label>
-                        <span className="text-[10px] font-black text-red-400 bg-red-950/70 px-1.5 py-0.2 rounded border border-red-800/50">
-                          * Mandatory
-                        </span>
-                      </div>
-                      <input
-                        type="text"
-                        value={username}
-                        onChange={(e) => setUsername(e.target.value)}
-                        placeholder="e.g. user_api01"
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl text-xs text-white"
-                        required
-                      />
-                    </div>
-
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-[11px] font-bold text-slate-200">
-                          Portal API Password
-                        </label>
-                        <span className="text-[10px] font-black text-red-400 bg-red-950/70 px-1.5 py-0.2 rounded border border-red-800/50">
-                          * Mandatory
-                        </span>
-                      </div>
-                      <input
-                        type="password"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="••••••••"
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl text-xs text-white"
-                        required={!selectedProfileId}
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* SECTION 2: OPTIONAL DISPATCH LOCATION FIELDS */}
-                <div className="space-y-2 pt-2 border-t border-slate-900">
-                  <div className="text-[11px] font-black text-slate-400 flex items-center space-x-1">
-                    <span>2. DISPATCH LOCATION DETAILS (वैकल्पिक / ऑप्शनल जानकारी)</span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-[11px] font-medium text-slate-300">
-                          Dispatch City / Place
-                        </label>
-                        <span className="text-[9px] text-slate-400 bg-slate-900 px-1.5 py-0.2 rounded border border-slate-800">
-                          Optional (Default: Delhi)
-                        </span>
-                      </div>
-                      <input
-                        type="text"
-                        value={fromPlace}
-                        onChange={(e) => setFromPlace(e.target.value)}
-                        placeholder="e.g. Delhi"
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-[11px] font-medium text-slate-300">
-                          Dispatch Pincode
-                        </label>
-                        <span className="text-[9px] text-slate-400 bg-slate-900 px-1.5 py-0.2 rounded border border-slate-800">
-                          Optional (Default: 110006)
-                        </span>
-                      </div>
-                      <input
-                        type="text"
-                        value={fromPincode}
-                        onChange={(e) => setFromPincode(e.target.value)}
-                        placeholder="e.g. 110006"
-                        maxLength={6}
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white font-mono"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Action Bar */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-900">
-                  <label className="flex items-center space-x-2 text-xs text-slate-300 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={isDefaultProfile}
-                      onChange={(e) => setIsDefaultProfile(e.target.checked)}
-                      className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500 bg-slate-900 border-slate-700"
-                    />
-                    <span>Set as Default Company Profile</span>
-                  </label>
-
-                  <div className="flex items-center space-x-2">
-                    <button
-                      type="button"
-                      onClick={handleTestCredentials}
-                      disabled={isTestingCreds}
-                      className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-cyan-300 border border-cyan-500/40 text-xs font-bold transition flex items-center space-x-1.5"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${isTestingCreds ? 'animate-spin' : ''}`} />
-                      <span>{isTestingCreds ? 'Testing Portal...' : 'Test Credentials (0 Credits)'}</span>
-                    </button>
-
-                    <button
-                      type="submit"
-                      disabled={isSavingProfile}
-                      className="px-5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 text-slate-950 text-xs font-black transition flex items-center space-x-1.5 shadow-lg shadow-amber-500/20"
-                    >
-                      <Save className="w-3.5 h-3.5" />
-                      <span>{isSavingProfile ? 'Saving...' : 'Save Profile'}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Testing Result Message */}
-                {testCredsMsg && (
-                  <div
-                    className={`p-3 rounded-xl border text-xs font-bold flex items-center space-x-2 ${
-                      testCredsMsg.success
-                        ? 'bg-emerald-950/80 border-emerald-500/60 text-emerald-200'
-                        : 'bg-red-950/80 border-red-500/60 text-red-200'
-                    }`}
-                  >
-                    {testCredsMsg.success ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    ) : (
-                      <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
-                    )}
-                    <span>{testCredsMsg.message}</span>
-                  </div>
-                )}
-
-                {/* Profile Save Success Message */}
-                {profileSaveSuccess && (
-                  <div className="p-3 bg-emerald-950/80 border border-emerald-500/50 rounded-xl text-emerald-200 text-xs font-bold flex items-center space-x-2 animate-fadeIn">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>{profileSaveSuccess}</span>
-                  </div>
-                )}
-              </form>
             </div>
           )}
 

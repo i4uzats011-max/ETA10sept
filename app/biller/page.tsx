@@ -48,6 +48,9 @@ import {
   Sparkles,
   Sun,
   Moon,
+  Copy,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import ChangePasswordModal from '@/components/ChangePasswordModal';
 import ContainerDeliveryModal from '@/components/ContainerDeliveryModal';
@@ -96,6 +99,15 @@ interface SellerItem {
   phone?: string;
   email?: string;
   isDefault: boolean;
+  ewayApiUsername?: string;
+  ewayApiPassword?: string;
+  hasEwayPassword?: boolean;
+  hasEwayCredentials?: boolean;
+  ewayGspName?: string;
+  dispatchAddress?: string;
+  dispatchCity?: string;
+  dispatchPincode?: string;
+  dispatchStateCode?: string;
 }
 
 interface BillItem {
@@ -216,6 +228,17 @@ export default function BillerPortalPage() {
   const [newSellerStateCode, setNewSellerStateCode] = useState('07');
   const [newSellerPhone, setNewSellerPhone] = useState('');
   const [newSellerEmail, setNewSellerEmail] = useState('');
+  const [newSellerEwayUsername, setNewSellerEwayUsername] = useState('');
+  const [newSellerEwayPassword, setNewSellerEwayPassword] = useState('');
+  const [newSellerDispatchAddress, setNewSellerDispatchAddress] = useState('');
+  const [newSellerDispatchCity, setNewSellerDispatchCity] = useState('Delhi');
+  const [newSellerDispatchPincode, setNewSellerDispatchPincode] = useState('');
+  const [newSellerDispatchStateCode, setNewSellerDispatchStateCode] = useState('07');
+  const [showEwayPassword, setShowEwayPassword] = useState(false);
+  const [isTestingSellerCreds, setIsTestingSellerCreds] = useState(false);
+  const [sellerTestResult, setSellerTestResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [copiedSellerGsp, setCopiedSellerGsp] = useState(false);
+  const [showSellerGspGuide, setShowSellerGspGuide] = useState(false);
   const [isSavingSeller, setIsSavingSeller] = useState(false);
 
   // Marka Directory State
@@ -261,7 +284,7 @@ export default function BillerPortalPage() {
 
   // E-Way Bill Generator Modal State (Official NIC API via gstinapi.in)
   const [showEWayGeneratorModal, setShowEWayGeneratorModal] = useState<boolean>(false);
-  const [eWayModalTab, setEWayModalTab] = useState<'form' | 'json_upload' | 'manage_ewb' | 'profiles'>('form');
+  const [eWayModalTab, setEWayModalTab] = useState<'json_upload' | 'manage_ewb'>('json_upload');
   const [eWayGeneratorTargetBill, setEWayGeneratorTargetBill] = useState<any>(null);
 
   const [manualInvoiceNo, setManualInvoiceNo] = useState(''); // Generated taking receipt as invoice no with last 2/3 digits random
@@ -2688,6 +2711,14 @@ export default function BillerPortalPage() {
     setNewSellerStateCode('07');
     setNewSellerPhone('');
     setNewSellerEmail('');
+    setNewSellerEwayUsername('');
+    setNewSellerEwayPassword('');
+    setNewSellerDispatchAddress('');
+    setNewSellerDispatchCity('Delhi');
+    setNewSellerDispatchPincode('');
+    setNewSellerDispatchStateCode('07');
+    setSellerTestResult(null);
+    setShowEwayPassword(false);
     setShowSellerModal(true);
   };
 
@@ -2702,7 +2733,70 @@ export default function BillerPortalPage() {
     setNewSellerStateCode(s.stateCode || '07');
     setNewSellerPhone(s.phone || '');
     setNewSellerEmail(s.email || '');
+    setNewSellerEwayUsername(s.ewayApiUsername || '');
+    setNewSellerEwayPassword(s.hasEwayPassword ? '••••••••' : '');
+    setNewSellerDispatchAddress(s.dispatchAddress || s.address || '');
+    setNewSellerDispatchCity(s.dispatchCity || s.city || 'Delhi');
+    setNewSellerDispatchPincode(s.dispatchPincode || s.pincode || '');
+    setNewSellerDispatchStateCode(s.dispatchStateCode || s.stateCode || '07');
+    setSellerTestResult(null);
+    setShowEwayPassword(false);
     setShowSellerModal(true);
+  };
+
+  const handleTestSellerCredentials = async () => {
+    if (!newSellerGstin.trim()) {
+      alert('Please enter GSTIN first.');
+      return;
+    }
+    if (!newSellerEwayUsername.trim()) {
+      alert('Please enter Government E-Way Bill API Username.');
+      return;
+    }
+    if (!newSellerEwayPassword.trim() && !editingSellerId) {
+      alert('Please enter API Password.');
+      return;
+    }
+
+    setIsTestingSellerCreds(true);
+    setSellerTestResult(null);
+
+    try {
+      const res = await fetch('/api/billing/ewaybill', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'test_credentials',
+          sellerId: editingSellerId || undefined,
+          gstin: newSellerGstin.trim().toUpperCase(),
+          gstin_username: newSellerEwayUsername.trim(),
+          password:
+            newSellerEwayPassword.trim() && newSellerEwayPassword !== '••••••••'
+              ? newSellerEwayPassword.trim()
+              : undefined,
+        }),
+      });
+
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setSellerTestResult({
+          success: true,
+          message: data.message || '✓ Verified! These E-Way Bill credentials work with gstinapi.in.',
+        });
+      } else {
+        setSellerTestResult({
+          success: false,
+          message: data.error || data.message || 'Credentials test failed. Ensure GSP is set to Chartered Information Systems Private Limited.',
+        });
+      }
+    } catch (err: any) {
+      setSellerTestResult({
+        success: false,
+        message: err.message || 'Network error while testing credentials.',
+      });
+    } finally {
+      setIsTestingSellerCreds(false);
+    }
   };
 
   const handleDeleteSeller = async (id: string) => {
@@ -2744,6 +2838,15 @@ export default function BillerPortalPage() {
           stateCode: newSellerStateCode.trim(),
           phone: newSellerPhone.trim(),
           email: newSellerEmail.trim(),
+          ewayApiUsername: newSellerEwayUsername.trim(),
+          ewayApiPassword:
+            newSellerEwayPassword.trim() && newSellerEwayPassword !== '••••••••'
+              ? newSellerEwayPassword.trim()
+              : undefined,
+          dispatchAddress: (newSellerDispatchAddress || newSellerAddress).trim(),
+          dispatchCity: (newSellerDispatchCity || newSellerCity || 'Delhi').trim(),
+          dispatchPincode: (newSellerDispatchPincode || newSellerPincode || '').trim(),
+          dispatchStateCode: (newSellerDispatchStateCode || newSellerStateCode || '07').trim(),
           isDefault: sellers.length === 0 || editingSellerId === selectedSellerId,
         }),
       });
@@ -3718,8 +3821,8 @@ export default function BillerPortalPage() {
   }, [bills]);
 
   // Open E-Way Bill Modal with current active form or selected bill data
-  const openEWayBillModalWithCurrentData = (tab?: 'form' | 'json_upload' | 'manage_ewb' | 'profiles' | React.MouseEvent) => {
-    const effectiveTab = typeof tab === 'string' ? tab : 'form';
+  const openEWayBillModalWithCurrentData = (tab?: 'json_upload' | 'manage_ewb' | React.MouseEvent) => {
+    const effectiveTab = typeof tab === 'string' ? tab : 'json_upload';
     setEWayModalTab(effectiveTab);
     setEWayGeneratorTargetBill({
       billNumber: formBillNumber || receiptNo || 'INV-001',
@@ -6802,12 +6905,12 @@ export default function BillerPortalPage() {
       {/* MODAL: ADD / EDIT SELLER PARTIES */}
       {showSellerModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-2xl w-full p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center space-x-2">
                 <Building2 className="w-5 h-5 text-sky-400" />
                 <h3 className="text-sm font-black text-white">
-                  {editingSellerId ? 'Edit Seller Party' : 'Add New Seller Party'}
+                  {editingSellerId ? 'Edit Seller Party & E-Way API Setup' : 'Add New Seller Party & E-Way API Setup'}
                 </h3>
               </div>
               <button
@@ -6821,7 +6924,7 @@ export default function BillerPortalPage() {
               </button>
             </div>
 
-            <form onSubmit={handleSaveSeller} className="space-y-3 text-xs">
+            <form onSubmit={handleSaveSeller} className="space-y-4 text-xs">
               <div>
                 <label className="text-[11px] font-bold text-slate-300 block mb-1">
                   Company / Seller Legal Name *
@@ -6839,13 +6942,14 @@ export default function BillerPortalPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="text-[11px] font-bold text-slate-300 block mb-1">
-                    GSTIN (15-Digit GST Number)
+                    GSTIN (15-Digit GST Number) *
                   </label>
                   <input
                     type="text"
+                    required
                     value={newSellerGstin}
                     onChange={(e) => setNewSellerGstin(e.target.value.toUpperCase())}
-                    placeholder="e.g. 07AAIFS1314B1ZU"
+                    placeholder="e.g. 07AAIHH1727F1ZH"
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-white font-mono uppercase font-bold"
                   />
                 </div>
@@ -6931,6 +7035,194 @@ export default function BillerPortalPage() {
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-white font-mono"
                   />
                 </div>
+              </div>
+
+              {/* GOVERNMENT E-WAY BILL PORTAL API SETUP & DISPATCH */}
+              <div className="p-4 bg-slate-950/80 border border-amber-500/30 rounded-2xl space-y-3.5">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-800/80">
+                  <div className="flex items-center space-x-2">
+                    <Truck className="w-4 h-4 text-amber-400" />
+                    <span className="text-xs font-black text-white">Government E-Way Bill Portal API Setup (gstinapi.in)</span>
+                  </div>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/20 font-bold">
+                    1-Click Live E-Way Bill Filing
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 block mb-1">
+                      API Username (GSP User ID)
+                    </label>
+                    <input
+                      type="text"
+                      value={newSellerEwayUsername}
+                      onChange={(e) => setNewSellerEwayUsername(e.target.value)}
+                      placeholder="e.g. Himanshuu__API_ch"
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-xs font-bold"
+                    />
+                    <span className="text-[10px] text-slate-400 mt-1 block">Created on portal under Registration &gt; For GSP</span>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] font-bold text-slate-300">
+                        API Password
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setShowEwayPassword(!showEwayPassword)}
+                        className="text-[10px] text-sky-400 hover:text-sky-300 flex items-center space-x-1"
+                      >
+                        {showEwayPassword ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                        <span>{showEwayPassword ? 'Hide' : 'Show'}</span>
+                      </button>
+                    </div>
+                    <input
+                      type={showEwayPassword ? 'text' : 'password'}
+                      value={newSellerEwayPassword}
+                      onChange={(e) => setNewSellerEwayPassword(e.target.value)}
+                      placeholder={editingSellerId ? 'Leave blank to retain password' : 'e.g. Itr@9298'}
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-xs font-bold"
+                    />
+                    <span className="text-[10px] text-slate-400 mt-1 block">Password chosen during GSP user registration</span>
+                  </div>
+                </div>
+
+                {/* Dispatch Warehouse Address */}
+                <div className="pt-2 border-t border-slate-800/80 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-300">Dispatch Location / Warehouse (Part-A)</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewSellerDispatchAddress(newSellerAddress);
+                        setNewSellerDispatchCity(newSellerCity || 'Delhi');
+                        setNewSellerDispatchPincode(newSellerPincode);
+                        setNewSellerDispatchStateCode(newSellerStateCode || '07');
+                      }}
+                      className="text-[10px] text-emerald-400 hover:text-emerald-300 flex items-center space-x-1 font-bold"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>Copy from Company Address</span>
+                    </button>
+                  </div>
+
+                  <input
+                    type="text"
+                    value={newSellerDispatchAddress}
+                    onChange={(e) => setNewSellerDispatchAddress(e.target.value)}
+                    placeholder="Dispatch Warehouse Street Address (leave blank to use company address)"
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
+                  />
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="text-[10px] text-slate-400 block mb-0.5">Dispatch City</label>
+                      <input
+                        type="text"
+                        value={newSellerDispatchCity}
+                        onChange={(e) => setNewSellerDispatchCity(e.target.value)}
+                        placeholder="Delhi"
+                        className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-slate-400 block mb-0.5">Dispatch Pincode</label>
+                      <input
+                        type="text"
+                        value={newSellerDispatchPincode}
+                        onChange={(e) => setNewSellerDispatchPincode(e.target.value)}
+                        placeholder="110042"
+                        className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] text-slate-400 block mb-0.5">State Code</label>
+                      <input
+                        type="text"
+                        value={newSellerDispatchStateCode}
+                        onChange={(e) => setNewSellerDispatchStateCode(e.target.value)}
+                        placeholder="07"
+                        className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs font-mono"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Instant Test Credentials Button & GSP Setup Guide */}
+                <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={handleTestSellerCredentials}
+                    disabled={isTestingSellerCreds}
+                    className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1.5 shadow"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>{isTestingSellerCreds ? 'Testing Portal Access...' : 'Test Credentials (0 Credits)'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowSellerGspGuide(!showSellerGspGuide)}
+                    className="text-[11px] text-amber-400 hover:text-amber-300 flex items-center justify-center space-x-1 font-bold py-1"
+                  >
+                    <HelpCircle className="w-3.5 h-3.5" />
+                    <span>{showSellerGspGuide ? 'Hide GSP Setup Guide' : '📖 How to create API ID on portal?'}</span>
+                  </button>
+                </div>
+
+                {/* Live Test Result Banner */}
+                {sellerTestResult && (
+                  <div
+                    className={`p-2.5 rounded-xl text-xs font-bold flex items-start space-x-2 ${
+                      sellerTestResult.success
+                        ? 'bg-emerald-950/60 border border-emerald-800 text-emerald-300'
+                        : 'bg-red-950/60 border border-red-800 text-red-300'
+                    }`}
+                  >
+                    {sellerTestResult.success ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                    )}
+                    <span>{sellerTestResult.message}</span>
+                  </div>
+                )}
+
+                {/* Expandable GSP Setup Guide */}
+                {showSellerGspGuide && (
+                  <div className="p-3 bg-slate-900/90 border border-slate-700 rounded-xl space-y-2 text-[11px] text-slate-300">
+                    <p className="font-bold text-white flex items-center space-x-1">
+                      <span>Government Portal GSP Instructions:</span>
+                    </p>
+                    <ol className="list-decimal pl-4 space-y-1 text-slate-300">
+                      <li>Log in to official portal: <span className="text-sky-400 font-mono">ewaybillgst.gov.in</span></li>
+                      <li>Go to <strong>Registration &gt; For GSP</strong> from the left menu.</li>
+                      <li>Click <strong>Send OTP</strong> on registered mobile, enter OTP, then click <strong>Add New</strong>.</li>
+                      <li>Select GSP Name exactly as:
+                        <div className="mt-1 flex items-center space-x-2">
+                          <code className="bg-slate-950 px-2 py-1 rounded text-amber-300 font-bold border border-slate-700">
+                            Chartered Information Systems Private Limited
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText('Chartered Information Systems Private Limited');
+                              setCopiedSellerGsp(true);
+                              setTimeout(() => setCopiedSellerGsp(false), 2500);
+                            }}
+                            className="px-2 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black rounded text-[10px] transition flex items-center space-x-1"
+                          >
+                            <Copy className="w-3 h-3" />
+                            <span>{copiedSellerGsp ? 'Copied!' : 'Copy GSP'}</span>
+                          </button>
+                        </div>
+                      </li>
+                      <li>Enter your 3-character API username suffix and password, then save them above!</li>
+                    </ol>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-between pt-4 border-t border-slate-800">
@@ -8928,6 +9220,16 @@ export default function BillerPortalPage() {
       <EWayBillGeneratorModal
         isOpen={showEWayGeneratorModal}
         initialTab={eWayModalTab}
+        activeSellerId={selectedSellerId}
+        onOpenSellerModal={(id) => {
+          if (id) {
+            const found = sellers.find((s) => s._id === id);
+            if (found) openEditSellerModal(found);
+            else openNewSellerModal();
+          } else {
+            openNewSellerModal();
+          }
+        }}
         onClose={() => {
           setShowEWayGeneratorModal(false);
           setEWayGeneratorTargetBill(null);

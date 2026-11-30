@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { connectToDatabase } from '@/lib/mongodb';
 import Bill from '@/models/Bill';
 import EwayCredential from '@/models/EwayCredential';
+import Seller from '@/models/Seller';
 import { isAnyAuthenticated, getAuthenticatedUser } from '@/lib/auth';
 import {
   getGstinCreditStats,
@@ -18,6 +19,92 @@ import { getStateCode } from '@/lib/states';
 
 export const dynamic = 'force-dynamic';
 
+async function resolveEwayCredentials(params: {
+  sellerId?: string;
+  credentialId?: string;
+  gstin?: string;
+  gstin_username?: string;
+  password?: string;
+  fromPlace?: string;
+  fromPincode?: string;
+  fromStateCode?: string;
+}) {
+  let gstin = (params.gstin || '').trim().toUpperCase();
+  let gstin_username = (params.gstin_username || '').trim();
+  let password = (params.password || '').trim();
+  let fromPlace = (params.fromPlace || 'Delhi').trim();
+  let fromPincode = (params.fromPincode || '').trim();
+  let fromStateCode = (params.fromStateCode || '07').trim();
+  let sellerName = '';
+
+  const targetId = params.sellerId || params.credentialId;
+  if (targetId) {
+    const seller = await Seller.findById(targetId);
+    if (seller) {
+      sellerName = seller.name;
+      gstin = seller.gstin || gstin;
+      gstin_username = seller.ewayApiUsername || gstin_username;
+      password = seller.ewayApiPassword || password;
+      fromPlace = seller.dispatchCity || seller.city || fromPlace;
+      fromPincode = seller.dispatchPincode || seller.pincode || fromPincode;
+      fromStateCode = seller.dispatchStateCode || seller.stateCode || fromStateCode;
+    } else {
+      const saved = await EwayCredential.findById(targetId);
+      if (saved) {
+        sellerName = saved.label;
+        gstin = saved.gstin;
+        gstin_username = saved.gstin_username;
+        password = saved.password || password;
+        fromPlace = saved.fromPlace || fromPlace;
+        fromPincode = saved.fromPincode || fromPincode;
+        fromStateCode = saved.fromStateCode || fromStateCode;
+      }
+    }
+  }
+
+  // If still no username or password, check default or configured seller
+  if (!gstin_username || !password) {
+    let sellerQuery: any = { isDefault: true };
+    if (gstin) sellerQuery = { gstin };
+
+    let candidateSeller = await Seller.findOne(sellerQuery);
+    if (!candidateSeller?.ewayApiUsername) {
+      candidateSeller = await Seller.findOne({ ewayApiUsername: { $exists: true, $ne: '' } });
+    }
+
+    if (candidateSeller) {
+      sellerName = sellerName || candidateSeller.name;
+      gstin = gstin || candidateSeller.gstin;
+      gstin_username = gstin_username || candidateSeller.ewayApiUsername;
+      password = password || candidateSeller.ewayApiPassword;
+      fromPlace = fromPlace || candidateSeller.dispatchCity || candidateSeller.city;
+      fromPincode = fromPincode || candidateSeller.dispatchPincode || candidateSeller.pincode;
+      fromStateCode = fromStateCode || candidateSeller.dispatchStateCode || candidateSeller.stateCode;
+    } else {
+      const defSaved = await EwayCredential.findOne({ isDefault: true }) || await EwayCredential.findOne();
+      if (defSaved) {
+        sellerName = sellerName || defSaved.label;
+        gstin = gstin || defSaved.gstin;
+        gstin_username = gstin_username || defSaved.gstin_username;
+        password = password || defSaved.password;
+        fromPlace = fromPlace || defSaved.fromPlace;
+        fromPincode = fromPincode || defSaved.fromPincode;
+        fromStateCode = fromStateCode || defSaved.fromStateCode;
+      }
+    }
+  }
+
+  return {
+    gstin,
+    gstin_username,
+    password,
+    fromPlace,
+    fromPincode,
+    fromStateCode,
+    sellerName,
+  };
+}
+
 export async function GET(req: NextRequest) {
   if (!isAnyAuthenticated(req)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -26,8 +113,47 @@ export async function GET(req: NextRequest) {
   try {
     await connectToDatabase();
 
-    // 1. Fetch saved credentials profiles
+    // 1. Fetch Sellers with their E-Way credentials (Primary source)
+    const sellers = await Seller.find().sort({ isDefault: -1, createdAt: -1 }).lean();
+
+    const sellerCredentials = sellers.map((s: any) => ({
+      id: s._id.toString(),
+      sellerId: s._id.toString(),
+      label: s.name,
+      name: s.name,
+      gstin: s.gstin || '',
+      gstin_username: s.ewayApiUsername || '',
+      hasPassword: Boolean(s.ewayApiPassword),
+      hasEwayCredentials: Boolean(s.ewayApiUsername && s.ewayApiPassword),
+      fromPlace: s.dispatchCity || s.city || 'Delhi',
+      fromPincode: s.dispatchPincode || s.pincode || '',
+      fromStateCode: s.dispatchStateCode || s.stateCode || '07',
+      fromAddr1: s.dispatchAddress || s.address || '',
+      isDefault: Boolean(s.isDefault),
+    }));
+
+    // Legacy EwayCredential fallback
     const credentials = await EwayCredential.find().sort({ isDefault: -1, createdAt: -1 }).lean();
+    const mappedLegacy = credentials.map((c: any) => ({
+      id: c._id.toString(),
+      label: c.label,
+      name: c.label,
+      gstin: c.gstin,
+      gstin_username: c.gstin_username,
+      hasPassword: Boolean(c.password),
+      hasEwayCredentials: Boolean(c.gstin_username && c.password),
+      fromPlace: c.fromPlace,
+      fromPincode: c.fromPincode,
+      fromStateCode: c.fromStateCode,
+      fromAddr1: c.fromAddr1,
+      isDefault: c.isDefault,
+    }));
+
+    // Merge: Sellers first, then any legacy credentials not matching an existing GSTIN
+    const mergedProfiles = [
+      ...sellerCredentials,
+      ...mappedLegacy.filter((l) => !sellerCredentials.some((s) => s.gstin && s.gstin === l.gstin)),
+    ];
 
     // 2. Fetch live credit balance
     const stats = await getGstinCreditStats();
@@ -35,17 +161,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       stats,
-      credentials: credentials.map((c: any) => ({
-        id: c._id.toString(),
-        label: c.label,
-        gstin: c.gstin,
-        gstin_username: c.gstin_username,
-        hasPassword: Boolean(c.password),
-        fromPlace: c.fromPlace,
-        fromPincode: c.fromPincode,
-        fromStateCode: c.fromStateCode,
-        isDefault: c.isDefault,
-      })),
+      credentials: mergedProfiles,
+      sellers: sellerCredentials,
     });
   } catch (error: any) {
     console.error('Error fetching E-Way bill settings/stats:', error);
@@ -137,21 +254,20 @@ export async function POST(req: NextRequest) {
     // Action 1b: Free Credentials Verification (Zero credits)
     // ----------------------------------------------------
     if (action === 'test_credentials') {
-      const { credentialId, gstin: rawGstin, gstin_username: rawUsername, password: rawPassword } = body;
-      let gstin = (rawGstin || '').trim().toUpperCase();
-      let gstin_username = (rawUsername || '').trim();
-      let password = (rawPassword || '').trim();
+      const { sellerId, credentialId, gstin: rawGstin, gstin_username: rawUsername, password: rawPassword } = body;
+      const creds = await resolveEwayCredentials({
+        sellerId,
+        credentialId,
+        gstin: rawGstin,
+        gstin_username: rawUsername,
+        password: rawPassword,
+      });
 
-      if (credentialId) {
-        const saved = await EwayCredential.findById(credentialId);
-        if (saved) {
-          gstin = saved.gstin;
-          gstin_username = saved.gstin_username;
-          password = saved.password || password;
-        }
-      }
-
-      const testRes = await testEwayCredentials({ gstin, gstin_username, password });
+      const testRes = await testEwayCredentials({
+        gstin: creds.gstin,
+        gstin_username: creds.gstin_username,
+        password: creds.password,
+      });
       return NextResponse.json(testRes, { status: testRes.success ? 200 : 400 });
     }
 
@@ -174,6 +290,7 @@ export async function POST(req: NextRequest) {
     if (action === 'generate') {
       const {
         billId,
+        sellerId,
         credentialId,
         gstin: rawGstin,
         gstin_username: rawUsername,
@@ -204,36 +321,21 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // 2. Resolve Credentials
-      let gstin = (rawGstin || billDoc?.sellerGstin || '').trim().toUpperCase();
-      let gstin_username = (rawUsername || '').trim();
-      let password = (rawPassword || '').trim();
-      let fromPlace = 'Delhi';
-      let fromPincode = '110006';
-      let fromStateCode = 7;
+      // 2. Resolve Credentials from Seller (or Profile)
+      const creds = await resolveEwayCredentials({
+        sellerId,
+        credentialId,
+        gstin: rawGstin || billDoc?.sellerGstin,
+        gstin_username: rawUsername,
+        password: rawPassword,
+      });
 
-      if (credentialId) {
-        const saved = await EwayCredential.findById(credentialId);
-        if (saved) {
-          gstin = saved.gstin;
-          gstin_username = saved.gstin_username;
-          password = saved.password || password;
-          fromPlace = saved.fromPlace || fromPlace;
-          fromPincode = saved.fromPincode || fromPincode;
-          fromStateCode = saved.fromStateCode || fromStateCode;
-        }
-      } else if (!gstin_username) {
-        // Fallback to default saved credential
-        const defSaved = await EwayCredential.findOne({ isDefault: true }) || await EwayCredential.findOne();
-        if (defSaved) {
-          gstin = gstin || defSaved.gstin;
-          gstin_username = defSaved.gstin_username;
-          password = defSaved.password || password;
-          fromPlace = defSaved.fromPlace || fromPlace;
-          fromPincode = defSaved.fromPincode || fromPincode;
-          fromStateCode = defSaved.fromStateCode || fromStateCode;
-        }
-      }
+      let gstin = creds.gstin;
+      let gstin_username = creds.gstin_username;
+      let password = creds.password;
+      let fromPlace = creds.fromPlace || 'Delhi';
+      let fromPincode = creds.fromPincode || '110006';
+      let fromStateCode = Number(creds.fromStateCode) || 7;
 
       if (!gstin || !gstin_username) {
         return NextResponse.json(
@@ -405,6 +507,7 @@ export async function POST(req: NextRequest) {
     // ----------------------------------------------------
     if (action === 'update_vehicle') {
       const {
+        sellerId,
         credentialId,
         gstin: rawGstin,
         gstin_username: rawUsername,
@@ -421,40 +524,24 @@ export async function POST(req: NextRequest) {
         test_mode,
       } = body;
 
-      let gstin = (rawGstin || '').trim().toUpperCase();
-      let gstin_username = (rawUsername || '').trim();
-      let password = (rawPassword || '').trim();
-      let fromPlace = from_place || 'Delhi';
-      let fromState = from_state || 7;
-
-      if (credentialId) {
-        const saved = await EwayCredential.findById(credentialId);
-        if (saved) {
-          gstin = saved.gstin;
-          gstin_username = saved.gstin_username;
-          password = saved.password || password;
-          fromPlace = saved.fromPlace || fromPlace;
-          fromState = saved.fromStateCode || fromState;
-        }
-      } else if (!gstin_username) {
-        const defSaved = await EwayCredential.findOne({ isDefault: true }) || await EwayCredential.findOne();
-        if (defSaved) {
-          gstin = gstin || defSaved.gstin;
-          gstin_username = defSaved.gstin_username;
-          password = defSaved.password || password;
-          fromPlace = fromPlace || defSaved.fromPlace;
-          fromState = fromState || defSaved.fromStateCode;
-        }
-      }
+      const creds = await resolveEwayCredentials({
+        sellerId,
+        credentialId,
+        gstin: rawGstin,
+        gstin_username: rawUsername,
+        password: rawPassword,
+        fromPlace: from_place,
+        fromStateCode: from_state,
+      });
 
       const updateResult = await updateEwayBillVehicle({
-        gstin,
-        gstin_username,
-        password,
+        gstin: creds.gstin,
+        gstin_username: creds.gstin_username,
+        password: creds.password,
         ewaybill_no,
         vehicle_no,
-        from_place: fromPlace,
-        from_state: fromState,
+        from_place: from_place || creds.fromPlace || 'Delhi',
+        from_state: from_state || Number(creds.fromStateCode) || 7,
         reason_code: reason_code || '2',
         trans_mode,
         trans_doc_no,
@@ -481,6 +568,7 @@ export async function POST(req: NextRequest) {
     // ----------------------------------------------------
     if (action === 'cancel') {
       const {
+        sellerId,
         credentialId,
         gstin: rawGstin,
         gstin_username: rawUsername,
@@ -491,30 +579,18 @@ export async function POST(req: NextRequest) {
         test_mode,
       } = body;
 
-      let gstin = (rawGstin || '').trim().toUpperCase();
-      let gstin_username = (rawUsername || '').trim();
-      let password = (rawPassword || '').trim();
-
-      if (credentialId) {
-        const saved = await EwayCredential.findById(credentialId);
-        if (saved) {
-          gstin = saved.gstin;
-          gstin_username = saved.gstin_username;
-          password = saved.password || password;
-        }
-      } else if (!gstin_username) {
-        const defSaved = await EwayCredential.findOne({ isDefault: true }) || await EwayCredential.findOne();
-        if (defSaved) {
-          gstin = gstin || defSaved.gstin;
-          gstin_username = defSaved.gstin_username;
-          password = defSaved.password || password;
-        }
-      }
+      const creds = await resolveEwayCredentials({
+        sellerId,
+        credentialId,
+        gstin: rawGstin,
+        gstin_username: rawUsername,
+        password: rawPassword,
+      });
 
       const cancelResult = await cancelEwayBill({
-        gstin,
-        gstin_username,
-        password,
+        gstin: creds.gstin,
+        gstin_username: creds.gstin_username,
+        password: creds.password,
         ewaybill_no,
         cancel_reason_code: cancel_reason_code || 2,
         cancel_remarks: cancel_remarks || 'Order cancelled by customer',
@@ -541,6 +617,7 @@ export async function POST(req: NextRequest) {
     // ----------------------------------------------------
     if (action === 'update_transporter') {
       const {
+        sellerId,
         credentialId,
         gstin: rawGstin,
         gstin_username: rawUsername,
@@ -550,30 +627,18 @@ export async function POST(req: NextRequest) {
         test_mode,
       } = body;
 
-      let gstin = (rawGstin || '').trim().toUpperCase();
-      let gstin_username = (rawUsername || '').trim();
-      let password = (rawPassword || '').trim();
-
-      if (credentialId) {
-        const saved = await EwayCredential.findById(credentialId);
-        if (saved) {
-          gstin = saved.gstin;
-          gstin_username = saved.gstin_username;
-          password = saved.password || password;
-        }
-      } else if (!gstin_username) {
-        const defSaved = await EwayCredential.findOne({ isDefault: true }) || await EwayCredential.findOne();
-        if (defSaved) {
-          gstin = gstin || defSaved.gstin;
-          gstin_username = defSaved.gstin_username;
-          password = defSaved.password || password;
-        }
-      }
+      const creds = await resolveEwayCredentials({
+        sellerId,
+        credentialId,
+        gstin: rawGstin,
+        gstin_username: rawUsername,
+        password: rawPassword,
+      });
 
       const transResult = await updateEwayBillTransporter({
-        gstin,
-        gstin_username,
-        password,
+        gstin: creds.gstin,
+        gstin_username: creds.gstin_username,
+        password: creds.password,
         ewaybill_no,
         transporter_id,
         test_mode: Boolean(test_mode),
