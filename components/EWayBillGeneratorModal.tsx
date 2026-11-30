@@ -21,6 +21,9 @@ import {
   AlertCircle,
   Ban,
   Edit3,
+  HelpCircle,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { sanitizeVehicleNumber } from '@/lib/ewayBillService';
 
@@ -56,6 +59,12 @@ export default function EWayBillGeneratorModal({
   const [isDefaultProfile, setIsDefaultProfile] = useState<boolean>(true);
   const [isSavingProfile, setIsSavingProfile] = useState<boolean>(false);
   const [profileSaveSuccess, setProfileSaveSuccess] = useState<string | null>(null);
+  const [showHelpGuide, setShowHelpGuide] = useState<boolean>(false);
+  const [copiedGspName, setCopiedGspName] = useState<boolean>(false);
+  const [profileTestingId, setProfileTestingId] = useState<string | null>(null);
+  const [profileTestResults, setProfileTestResults] = useState<Record<string, { success: boolean; message: string }>>({});
+  const [fromStateCode, setFromStateCode] = useState<number>(7);
+  const [fromAddress, setFromAddress] = useState<string>('');
 
   // ---------------------------------------------------------------------------
   // Form Generation State (Tab 1)
@@ -237,6 +246,49 @@ export default function EWayBillGeneratorModal({
       }
     } catch (err: any) {
       alert(err?.message || 'Failed to delete profile');
+    }
+  };
+
+  const handleCopyGspName = () => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText('Chartered Information Systems Private Limited');
+      setCopiedGspName(true);
+      setTimeout(() => setCopiedGspName(false), 2500);
+    }
+  };
+
+  const handleTestSingleProfile = async (p: any) => {
+    setProfileTestingId(p.id);
+    try {
+      const res = await fetch('/api/billing/ewaybill', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'test_credentials',
+          credentialId: p.id,
+          gstin: p.gstin,
+          gstin_username: p.gstin_username,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setProfileTestResults((prev) => ({
+          ...prev,
+          [p.id]: { success: false, message: data.error || 'Verification failed on portal' },
+        }));
+      } else {
+        setProfileTestResults((prev) => ({
+          ...prev,
+          [p.id]: { success: true, message: '✓ 100% Verified! Valid & Ready' },
+        }));
+      }
+    } catch (err: any) {
+      setProfileTestResults((prev) => ({
+        ...prev,
+        [p.id]: { success: false, message: err?.message || 'Network error testing API' },
+      }));
+    } finally {
+      setProfileTestingId(null);
     }
   };
 
@@ -1214,184 +1266,459 @@ export default function EWayBillGeneratorModal({
           )}
 
           {/* ========================================================================= */}
-          {/* TAB 4: COMPANY PROFILES MANAGER                                           */}
+          {/* TAB 4: COMPANY PROFILES MANAGER (USER-FRIENDLY & MOBILE RESPONSIVE)        */}
           {/* ========================================================================= */}
           {activeTab === 'profiles' && (
             <div className="space-y-4 animate-fadeIn">
-              {/* Existing Profiles List */}
-              <div className="space-y-2">
-                <h4 className="text-xs font-black text-amber-300">Saved Company Profiles:</h4>
-                {savedProfiles.length === 0 ? (
-                  <p className="text-slate-400 text-xs">No profiles created yet.</p>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {savedProfiles.map((p) => (
-                      <div
-                        key={p.id}
-                        className={`p-3 rounded-2xl border text-xs flex items-center justify-between transition ${
-                          selectedProfileId === p.id
-                            ? 'bg-amber-950/60 border-amber-400/80'
-                            : 'bg-slate-950 border-slate-800'
-                        }`}
+              {/* Header with Help & Quick Action Buttons */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2 border-b border-slate-800">
+                <div>
+                  <h4 className="text-sm font-black text-white flex items-center space-x-2">
+                    <Building className="w-4 h-4 text-amber-400" />
+                    <span>Company Profiles & E-Way Bill API Credentials</span>
+                  </h4>
+                  <p className="text-[11px] text-slate-400">
+                    Save multiple company GSTINs and portal credentials for 1-click automatic E-Way Bill generation.
+                  </p>
+                </div>
+
+                <div className="flex items-center space-x-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowHelpGuide(!showHelpGuide)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 border shadow-sm ${
+                      showHelpGuide
+                        ? 'bg-cyan-950 text-cyan-300 border-cyan-400'
+                        : 'bg-slate-900 hover:bg-slate-800 text-cyan-400 border-cyan-500/40'
+                    }`}
+                  >
+                    <HelpCircle className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    <span>{showHelpGuide ? 'Hide Help Guide' : '📖 Help: How to Create API ID?'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedProfileId('');
+                      setProfileLabel('');
+                      setGstin('');
+                      setUsername('');
+                      setPassword('');
+                      setFromPlace('Delhi');
+                      setFromPincode('110006');
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs font-bold transition"
+                  >
+                    + New Profile
+                  </button>
+                </div>
+              </div>
+
+              {/* Dedicated Step-by-Step Help & Setup Guide Card */}
+              {showHelpGuide && (
+                <div className="p-4 bg-gradient-to-r from-blue-950/80 via-indigo-950/70 to-slate-900 border-2 border-cyan-400/50 rounded-2xl text-xs space-y-3 animate-fadeIn">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center space-x-2">
+                      <ShieldCheck className="w-5 h-5 text-cyan-400 shrink-0" />
+                      <div>
+                        <strong className="text-white font-bold text-sm block">
+                          E-Way Bill Portal API Registration Guide (OTP Bypass)
+                        </strong>
+                        <span className="text-[10px] text-cyan-300">
+                          सरकारी पोर्टल पर केवल एक बार यह 1-टाइम सेटअप करें, जिसके बाद कभी मोबाइल OTP की आवश्यकता नहीं होगी।
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowHelpGuide(false)}
+                      className="p-1 text-slate-400 hover:text-white"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <ol className="list-decimal pl-5 space-y-2 text-slate-200 text-[11px] leading-relaxed">
+                    <li>
+                      Go to the official government portal{' '}
+                      <a
+                        href="https://ewaybillgst.gov.in"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-cyan-400 font-bold underline inline-flex items-center space-x-0.5"
                       >
-                        <div>
-                          <div className="flex items-center space-x-2">
-                            <strong className="text-white font-bold">{p.label}</strong>
-                            {p.isDefault && (
-                              <span className="px-1.5 py-0.2 rounded bg-amber-500 text-slate-950 font-black text-[9px] uppercase">
-                                Default
-                              </span>
+                        <span>ewaybillgst.gov.in</span>
+                      </a>{' '}
+                      and log in with your primary admin username and password.
+                    </li>
+                    <li>
+                      In the left navigation sidebar, click <strong>Registration</strong> ➔ <strong>For GSP</strong>.
+                    </li>
+                    <li>
+                      Click <strong>Send OTP</strong> on the registered mobile number and verify it (needed strictly once!).
+                    </li>
+                    <li>
+                      Click on the <strong>Add / New</strong> button to register an API User.
+                    </li>
+                    <li className="bg-slate-950/70 p-2.5 rounded-xl border border-cyan-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-amber-300 block">Under GSP Name dropdown, select exactly:</span>
+                        <code className="text-white font-bold text-xs bg-slate-900 px-2 py-0.5 rounded border border-slate-700 font-mono mt-0.5 inline-block">
+                          Chartered Information Systems Private Limited
+                        </code>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleCopyGspName}
+                        className="px-3 py-1.5 bg-cyan-500 hover:bg-cyan-400 text-slate-950 rounded-lg text-[10px] font-black shrink-0 flex items-center space-x-1 shadow"
+                      >
+                        {copiedGspName ? <Check className="w-3 h-3 text-emerald-900" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedGspName ? 'Copied!' : 'Copy GSP Name'}</span>
+                      </button>
+                    </li>
+                    <li>
+                      Enter your desired <strong>API Username</strong> (with a suffix like <code>api01</code>) and set an alphanumeric <strong>API Password</strong> (letters and digits only, without special symbols).
+                    </li>
+                    <li>
+                      Click <strong>Add</strong>. Now enter these exact credentials in the form below and click <strong>Save Profile</strong>!
+                    </li>
+                  </ol>
+                </div>
+              )}
+
+              {/* Saved Profiles List */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-black text-amber-300 flex items-center space-x-1.5">
+                    <span>Active Company Profiles ({savedProfiles.length})</span>
+                  </h4>
+                  <span className="text-[10px] text-slate-400">Click &quot;Use Profile&quot; to auto-fill e-way bill forms</span>
+                </div>
+
+                {savedProfiles.length === 0 ? (
+                  <div className="p-4 bg-slate-950/60 border border-slate-800 rounded-2xl text-center space-y-1">
+                    <p className="text-slate-300 text-xs font-bold">No company profiles saved yet.</p>
+                    <p className="text-slate-500 text-[11px]">
+                      Fill out the form below with your company GSTIN and GSP API credentials to get started.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {savedProfiles.map((p) => {
+                      const isSelected = selectedProfileId === p.id;
+                      const testRes = profileTestResults[p.id];
+                      const isTesting = profileTestingId === p.id;
+
+                      return (
+                        <div
+                          key={p.id}
+                          className={`p-3.5 rounded-2xl border text-xs flex flex-col justify-between transition space-y-3 ${
+                            isSelected
+                              ? 'bg-amber-950/50 border-amber-400 shadow-md ring-1 ring-amber-400/30'
+                              : 'bg-slate-950 border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="space-y-1.5">
+                            <div className="flex items-start justify-between">
+                              <div className="flex items-center space-x-2">
+                                <Building className="w-4 h-4 text-amber-400 shrink-0" />
+                                <strong className="text-white font-bold text-xs">{p.label}</strong>
+                              </div>
+                              {p.isDefault && (
+                                <span className="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 font-black text-[9px] uppercase tracking-wider">
+                                  Default
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2 pt-1 text-[11px]">
+                              <div>
+                                <span className="text-slate-500 block text-[10px] uppercase font-bold">GSTIN:</span>
+                                <span className="text-white font-mono font-bold">{p.gstin}</span>
+                              </div>
+                              <div>
+                                <span className="text-slate-500 block text-[10px] uppercase font-bold">API User:</span>
+                                <span className="text-slate-200 font-mono">{p.gstin_username}</span>
+                              </div>
+                              <div>
+                                <span className="text-slate-500 block text-[10px] uppercase font-bold">Dispatch:</span>
+                                <span className="text-slate-300">{p.fromPlace || 'Delhi'} ({p.fromPincode || '110006'})</span>
+                              </div>
+                              <div>
+                                <span className="text-slate-500 block text-[10px] uppercase font-bold">Security:</span>
+                                <span className="text-emerald-400 font-semibold">GSP Chartered Encr.</span>
+                              </div>
+                            </div>
+
+                            {/* Inline Test Credentials Result */}
+                            {testRes && (
+                              <div
+                                className={`p-2 rounded-xl border text-[11px] font-bold flex items-center space-x-1.5 ${
+                                  testRes.success
+                                    ? 'bg-emerald-950/80 border-emerald-500/60 text-emerald-200'
+                                    : 'bg-red-950/80 border-red-500/60 text-red-200'
+                                }`}
+                              >
+                                {testRes.success ? (
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                ) : (
+                                  <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                                )}
+                                <span className="truncate">{testRes.message}</span>
+                              </div>
                             )}
                           </div>
-                          <span className="text-slate-400 font-mono text-[11px] block">{p.gstin}</span>
-                          <span className="text-slate-400 text-[10px]">Username: {p.gstin_username}</span>
-                        </div>
 
-                        <div className="flex items-center space-x-1.5">
-                          <button
-                            type="button"
-                            onClick={() => applyProfile(p)}
-                            className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-amber-300 rounded-lg text-[10px] font-bold"
-                          >
-                            Use
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteProfile(p.id)}
-                            className="p-1 text-slate-500 hover:text-red-400 transition"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="flex items-center justify-between pt-2 border-t border-slate-900">
+                            <div className="flex items-center space-x-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleTestSingleProfile(p)}
+                                disabled={isTesting}
+                                className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-cyan-300 border border-cyan-500/30 rounded-xl text-[10px] font-bold transition flex items-center space-x-1"
+                              >
+                                <RefreshCw className={`w-3 h-3 ${isTesting ? 'animate-spin' : ''}`} />
+                                <span>{isTesting ? 'Testing...' : 'Test (0 Credits)'}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteProfile(p.id)}
+                                className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-950/30 rounded-lg transition"
+                                title="Delete Profile"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => applyProfile(p)}
+                              className={`px-3 py-1.5 rounded-xl text-[11px] font-black transition flex items-center space-x-1 ${
+                                isSelected
+                                  ? 'bg-amber-400 text-slate-950 shadow-sm'
+                                  : 'bg-slate-800 hover:bg-slate-700 text-amber-300'
+                              }`}
+                            >
+                              <span>{isSelected ? '✓ Selected' : 'Use Profile'}</span>
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
 
-              {/* Official GSP Setup Guide Card */}
-              <div className="p-4 bg-gradient-to-r from-blue-950/70 via-indigo-950/60 to-slate-900 border-2 border-cyan-500/40 rounded-2xl text-xs space-y-2">
-                <div className="flex items-center space-x-2">
-                  <ShieldCheck className="w-5 h-5 text-cyan-400 shrink-0" />
-                  <strong className="text-white font-bold text-sm">GSP Setup Guide to Bypass OTP for E-Way Bills</strong>
-                </div>
-                <div className="text-[11px] text-slate-300 space-y-1.5 leading-relaxed">
-                  <p>
-                    To generate E-Way Bills automatically without needing mobile OTP every time, register a 1-time API User on <a href="https://ewaybillgst.gov.in" target="_blank" rel="noopener noreferrer" className="text-cyan-400 underline font-black">ewaybillgst.gov.in</a>:
-                  </p>
-                  <ol className="list-decimal pl-5 space-y-1 text-slate-300">
-                    <li>Log in at <strong>ewaybillgst.gov.in</strong> with your main admin credentials.</li>
-                    <li>In the left sidebar, click <strong>Registration</strong> ➔ <strong>For GSP</strong>.</li>
-                    <li>Click <strong>Send OTP</strong> and verify the OTP on mobile (needed only this once!).</li>
-                    <li>Click <strong>Add / New</strong>.</li>
-                    <li>Under GSP Name dropdown, select: <strong className="text-amber-300 bg-amber-950 px-2 py-0.5 rounded border border-amber-500/40 font-mono">Chartered Information Systems Private Limited</strong>.</li>
-                    <li>Create your <strong>API Username</strong> (add suffix like <code>api01</code>) and an alphanumeric <strong>API Password</strong> (letters and digits only, no special characters).</li>
-                    <li>Click <strong>Add</strong>. Then enter those exact credentials in the form below!</li>
-                  </ol>
-                </div>
-              </div>
-
-              {/* Add New Profile Form */}
-              <form onSubmit={handleSaveProfile} className="p-4 bg-slate-950/70 border border-slate-800 rounded-2xl space-y-3">
-                <h4 className="text-xs font-black text-white flex items-center space-x-1.5">
-                  <Building className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Add / Update Company Profile</span>
-                </h4>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-[11px] font-bold text-slate-300 block mb-1">Company Profile Label *</label>
-                    <input
-                      type="text"
-                      value={profileLabel}
-                      onChange={(e) => setProfileLabel(e.target.value)}
-                      placeholder="e.g. US International Logistics"
-                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white"
-                      required
-                    />
+              {/* Dedicated Add / Edit Profile Form with Clear Mandatory vs Optional Indicators */}
+              <form
+                onSubmit={handleSaveProfile}
+                className="p-4 bg-slate-950/80 border border-slate-800 rounded-2xl space-y-4 shadow-xl"
+              >
+                <div className="flex items-center justify-between pb-2 border-b border-slate-800/80">
+                  <div className="flex items-center space-x-2">
+                    <Building className="w-4 h-4 text-amber-400" />
+                    <h4 className="text-xs font-black text-white uppercase tracking-wider">
+                      {selectedProfileId ? 'Update Company Profile' : 'Add New Company Profile'}
+                    </h4>
                   </div>
-
-                  <div>
-                    <label className="text-[11px] font-bold text-slate-300 block mb-1">Company GSTIN *</label>
-                    <input
-                      type="text"
-                      value={gstin}
-                      onChange={(e) => setGstin(e.target.value.toUpperCase())}
-                      placeholder="e.g. 07AAIHH1727F1ZH"
-                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs font-mono font-bold uppercase text-white"
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-[11px] font-bold text-slate-300 block mb-1">Portal API Username *</label>
-                    <input
-                      type="text"
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="e.g. your_api_username"
-                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white"
-                      required
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-[11px] font-bold text-slate-300 block mb-1">Portal API Password</label>
-                    <input
-                      type="password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="••••••••"
-                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-[11px] font-bold text-slate-300 block mb-1">From City / Place</label>
-                    <input
-                      type="text"
-                      value={fromPlace}
-                      onChange={(e) => setFromPlace(e.target.value)}
-                      placeholder="e.g. Delhi"
-                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-[11px] font-bold text-slate-300 block mb-1">From Pincode</label>
-                    <input
-                      type="text"
-                      value={fromPincode}
-                      onChange={(e) => setFromPincode(e.target.value)}
-                      placeholder="e.g. 110006"
-                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white"
-                    />
+                  <div className="flex items-center space-x-2 text-[10px]">
+                    <span className="px-1.5 py-0.5 rounded bg-red-950 border border-red-700/60 text-red-400 font-bold">
+                      * Mandatory Fields
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 font-medium">
+                      Optional Fields
+                    </span>
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between pt-1">
-                  <label className="flex items-center space-x-2 text-xs text-slate-300 cursor-pointer">
+                {/* SECTION 1: MANDATORY PROFILE CREDENTIALS */}
+                <div className="space-y-2">
+                  <div className="text-[11px] font-black text-amber-400 flex items-center space-x-1">
+                    <span>1. MANDATORY CREDENTIALS (आवश्यक क्रेडेंशियल्स)</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[11px] font-bold text-slate-200">
+                          Company Profile Label
+                        </label>
+                        <span className="text-[10px] font-black text-red-400 bg-red-950/70 px-1.5 py-0.2 rounded border border-red-800/50">
+                          * Mandatory
+                        </span>
+                      </div>
+                      <input
+                        type="text"
+                        value={profileLabel}
+                        onChange={(e) => setProfileLabel(e.target.value)}
+                        placeholder="e.g. US International Logistics"
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl text-xs text-white"
+                        required
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[11px] font-bold text-slate-200">
+                          Company GSTIN (15 Digits)
+                        </label>
+                        <span className="text-[10px] font-black text-red-400 bg-red-950/70 px-1.5 py-0.2 rounded border border-red-800/50">
+                          * Mandatory
+                        </span>
+                      </div>
+                      <input
+                        type="text"
+                        value={gstin}
+                        onChange={(e) => setGstin(e.target.value.toUpperCase())}
+                        placeholder="e.g. 07AAIHH1727F1ZH"
+                        maxLength={15}
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl text-xs font-mono font-bold uppercase text-white tracking-wider"
+                        required
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[11px] font-bold text-slate-200">
+                          Portal API Username
+                        </label>
+                        <span className="text-[10px] font-black text-red-400 bg-red-950/70 px-1.5 py-0.2 rounded border border-red-800/50">
+                          * Mandatory
+                        </span>
+                      </div>
+                      <input
+                        type="text"
+                        value={username}
+                        onChange={(e) => setUsername(e.target.value)}
+                        placeholder="e.g. user_api01"
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl text-xs text-white"
+                        required
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[11px] font-bold text-slate-200">
+                          Portal API Password
+                        </label>
+                        <span className="text-[10px] font-black text-red-400 bg-red-950/70 px-1.5 py-0.2 rounded border border-red-800/50">
+                          * Mandatory
+                        </span>
+                      </div>
+                      <input
+                        type="password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl text-xs text-white"
+                        required={!selectedProfileId}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* SECTION 2: OPTIONAL DISPATCH LOCATION FIELDS */}
+                <div className="space-y-2 pt-2 border-t border-slate-900">
+                  <div className="text-[11px] font-black text-slate-400 flex items-center space-x-1">
+                    <span>2. DISPATCH LOCATION DETAILS (वैकल्पिक / ऑप्शनल जानकारी)</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[11px] font-medium text-slate-300">
+                          Dispatch City / Place
+                        </label>
+                        <span className="text-[9px] text-slate-400 bg-slate-900 px-1.5 py-0.2 rounded border border-slate-800">
+                          Optional (Default: Delhi)
+                        </span>
+                      </div>
+                      <input
+                        type="text"
+                        value={fromPlace}
+                        onChange={(e) => setFromPlace(e.target.value)}
+                        placeholder="e.g. Delhi"
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[11px] font-medium text-slate-300">
+                          Dispatch Pincode
+                        </label>
+                        <span className="text-[9px] text-slate-400 bg-slate-900 px-1.5 py-0.2 rounded border border-slate-800">
+                          Optional (Default: 110006)
+                        </span>
+                      </div>
+                      <input
+                        type="text"
+                        value={fromPincode}
+                        onChange={(e) => setFromPincode(e.target.value)}
+                        placeholder="e.g. 110006"
+                        maxLength={6}
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white font-mono"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Action Bar */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-900">
+                  <label className="flex items-center space-x-2 text-xs text-slate-300 cursor-pointer select-none">
                     <input
                       type="checkbox"
                       checked={isDefaultProfile}
                       onChange={(e) => setIsDefaultProfile(e.target.checked)}
-                      className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500"
+                      className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500 bg-slate-900 border-slate-700"
                     />
                     <span>Set as Default Company Profile</span>
                   </label>
 
-                  <button
-                    type="submit"
-                    disabled={isSavingProfile}
-                    className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition flex items-center space-x-1.5"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>{isSavingProfile ? 'Saving...' : 'Save Profile'}</span>
-                  </button>
+                  <div className="flex items-center space-x-2">
+                    <button
+                      type="button"
+                      onClick={handleTestCredentials}
+                      disabled={isTestingCreds}
+                      className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-cyan-300 border border-cyan-500/40 text-xs font-bold transition flex items-center space-x-1.5"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isTestingCreds ? 'animate-spin' : ''}`} />
+                      <span>{isTestingCreds ? 'Testing Portal...' : 'Test Credentials (0 Credits)'}</span>
+                    </button>
+
+                    <button
+                      type="submit"
+                      disabled={isSavingProfile}
+                      className="px-5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 text-slate-950 text-xs font-black transition flex items-center space-x-1.5 shadow-lg shadow-amber-500/20"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{isSavingProfile ? 'Saving...' : 'Save Profile'}</span>
+                    </button>
+                  </div>
                 </div>
 
+                {/* Testing Result Message */}
+                {testCredsMsg && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs font-bold flex items-center space-x-2 ${
+                      testCredsMsg.success
+                        ? 'bg-emerald-950/80 border-emerald-500/60 text-emerald-200'
+                        : 'bg-red-950/80 border-red-500/60 text-red-200'
+                    }`}
+                  >
+                    {testCredsMsg.success ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                    )}
+                    <span>{testCredsMsg.message}</span>
+                  </div>
+                )}
+
+                {/* Profile Save Success Message */}
                 {profileSaveSuccess && (
-                  <div className="p-2.5 bg-emerald-950/80 border border-emerald-500/50 rounded-xl text-emerald-200 text-xs font-bold flex items-center space-x-2">
+                  <div className="p-3 bg-emerald-950/80 border border-emerald-500/50 rounded-xl text-emerald-200 text-xs font-bold flex items-center space-x-2 animate-fadeIn">
                     <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                     <span>{profileSaveSuccess}</span>
                   </div>
