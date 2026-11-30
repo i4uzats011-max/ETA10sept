@@ -15,6 +15,7 @@ import {
   testEwayCredentials,
   sanitizeVehicleNumber,
   resolveEwayCredentials,
+  fetchEwayBillPdf,
 } from '@/lib/ewayBillService';
 import { ensureAutomationTimerRunning } from '@/lib/ewayBillAutomationAgent';
 import { recordEditLog } from '@/lib/auditLog';
@@ -377,11 +378,31 @@ export async function POST(req: NextRequest) {
       // 5. Update Bill Document in Database
       if (billDoc && genResult.ewaybill_no) {
         billDoc.eWayBillNo = genResult.ewaybill_no;
+        if (genResult.ewaybill_date) billDoc.eWayBillDate = genResult.ewaybill_date;
+        if (genResult.valid_upto) billDoc.eWayBillValidUpto = genResult.valid_upto;
+        if (payload.transDistance) billDoc.distance = Number(payload.transDistance);
         if (payload.vehicleNo && !billDoc.vehicleNumber) {
           billDoc.vehicleNumber = payload.vehicleNo;
         }
         billDoc.lastModifiedBy = authUser.username;
         billDoc.lastModifiedByRole = authUser.role;
+
+        // Auto-fetch official PDF and cache inside Bill
+        try {
+          const pdfFetch = await fetchEwayBillPdf({
+            gstin,
+            gstin_username,
+            password,
+            ewaybill_no: genResult.ewaybill_no,
+            test_mode: Boolean(test_mode),
+          });
+          if (pdfFetch.success && pdfFetch.pdf_base64) {
+            billDoc.eWayBillPdfBase64 = pdfFetch.pdf_base64;
+          }
+        } catch {
+          // quiet fallback
+        }
+
         await billDoc.save();
 
         await recordEditLog(req, {

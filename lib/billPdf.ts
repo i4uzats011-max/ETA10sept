@@ -92,6 +92,11 @@ export interface BillPdfData {
 
   // Extra Invoice Metadata
   eWayBillNo?: string;
+  eWayBillDate?: string;
+  eWayBillValidUpto?: string;
+  eWayBillStatus?: string;
+  distance?: number;
+  transDistance?: number;
   deliveryNote?: string;
   modeOfPayment?: string;
   referenceNo?: string;

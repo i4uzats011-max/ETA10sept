@@ -102,6 +102,8 @@ export interface IBill extends Document {
   eWayBillValidUpto?: string;
   eWayBillStatus?: 'ACTIVE' | 'CANCELLED' | 'EXPIRED';
   eWayBillCancelDate?: string;
+  eWayBillPdfBase64?: string; // Official Government NIC E-Way Bill PDF Base64
+  distance?: number; // Transit distance in KM
   autoCancelScheduledAt?: Date | null;
   autoCancelReasonCode?: string;
   autoCancelRemarks?: string;
@@ -251,6 +253,8 @@ const BillSchema = new Schema<IBill>(
     eWayBillValidUpto: { type: String, default: '', trim: true },
     eWayBillStatus: { type: String, default: 'ACTIVE', trim: true },
     eWayBillCancelDate: { type: String, default: '', trim: true },
+    eWayBillPdfBase64: { type: String, default: '' },
+    distance: { type: Number, default: 0 },
     autoCancelScheduledAt: { type: Date, default: null },
     autoCancelReasonCode: { type: String, default: '2' },
     autoCancelRemarks: { type: String, default: '' },

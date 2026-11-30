@@ -2,8 +2,9 @@
 
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { clearMobileSession } from '@/lib/mobileBridge';
+import { clearMobileSession, getSavedMobileSession } from '@/lib/mobileBridge';
 import Link from 'next/link';
+import EWayCancelTimerModal from '@/components/EWayCancelTimerModal';
 import * as XLSX from 'xlsx';
 import {
   FileSpreadsheet,
@@ -173,7 +174,10 @@ interface BillItem {
   eWayBillDate?: string;
   eWayBillValidUpto?: string;
   eWayBillStatus?: string;
-  autoCancelScheduledAt?: string;
+  eWayBillPdfBase64?: string;
+  distance?: number;
+  status?: string;
+  autoCancelScheduledAt?: string | null;
   autoCancelReasonCode?: string;
   autoCancelRemarks?: string;
   autoCancelExecuted?: boolean;
@@ -213,6 +217,9 @@ export default function BillerPortalPage() {
   // Bills list state
   const [bills, setBills] = useState<BillItem[]>([]);
   const [isLoadingBills, setIsLoadingBills] = useState(true);
+  const [authChecking, setAuthChecking] = useState<boolean>(true);
+  const [cancelTimerTargetBill, setCancelTimerTargetBill] = useState<BillItem | null>(null);
+  const [showCancelTimerModal, setShowCancelTimerModal] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'dispatched'>('all');
 
@@ -727,6 +734,44 @@ export default function BillerPortalPage() {
       `✓ Dispatch request loaded: Receipt #${rNo} (Bill No: #${rNo}) | Container: ${contName || '—'} | Marka: ${mName || '—'} | Item: ${commodityName} | Vehicle: ${vehNo || '—'} | ${ctnCount} CTN | Destination: ${dest || '—'}`
     );
   };
+
+  // Verify Authentication & Restore Mobile Session
+  useEffect(() => {
+    let isMounted = true;
+    async function verifyAuth() {
+      try {
+        const res = await fetch('/api/auth/me');
+        if (res.ok) {
+          const data = await res.json();
+          if (!data.authenticated) {
+            const saved = await getSavedMobileSession();
+            if (saved?.token && (saved.role === 'biller' || saved.role === 'developer' || saved.role === 'admin')) {
+              if (isMounted) setAuthChecking(false);
+              return;
+            }
+            router.replace('/biller/login');
+            return;
+          }
+        } else {
+          const saved = await getSavedMobileSession();
+          if (saved?.token && (saved.role === 'biller' || saved.role === 'developer' || saved.role === 'admin')) {
+            if (isMounted) setAuthChecking(false);
+            return;
+          }
+          router.replace('/biller/login');
+          return;
+        }
+      } catch (err) {
+        console.error('Biller auth verification error:', err);
+      } finally {
+        if (isMounted) setAuthChecking(false);
+      }
+    }
+    verifyAuth();
+    return () => {
+      isMounted = false;
+    };
+  }, [router]);
 
   useEffect(() => {
     fetchDispatchRequests();
@@ -3960,8 +4005,26 @@ export default function BillerPortalPage() {
     try {
       await clearMobileSession();
     } catch {}
-    window.location.href = '/admin/login?logged_out=true';
+    window.location.href = '/biller/login?logged_out=true';
   };
+
+  const handleOpenCancelTimerModal = (b: BillItem) => {
+    setCancelTimerTargetBill(b);
+    setShowCancelTimerModal(true);
+  };
+
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-4 text-slate-200">
+        <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-3xl text-amber-400 mb-4 animate-pulse">
+          <FileSpreadsheet className="w-10 h-10" />
+        </div>
+        <div className="w-6 h-6 border-2 border-amber-500 border-t-transparent rounded-full animate-spin mb-3" />
+        <h3 className="text-sm font-bold text-white">Loading Biller Portal...</h3>
+        <p className="text-xs text-slate-400 mt-1">Connecting to US International billing services</p>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -6723,8 +6786,8 @@ export default function BillerPortalPage() {
             </div>
           )}
 
-          {/* Bills Table */}
-          <div className="overflow-x-auto rounded-2xl border border-slate-800">
+          {/* Desktop Bills Table (Hidden on Mobile) */}
+          <div className="hidden md:block overflow-x-auto rounded-2xl border border-slate-800">
             <table className="w-full text-left text-xs border-collapse">
               <thead className="bg-slate-950 text-slate-400">
                 <tr>
@@ -6989,6 +7052,25 @@ export default function BillerPortalPage() {
                             </button>
                           )}
 
+                          {/* Cancellation Time Limit Button */}
+                          {b.eWayBillNo && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenCancelTimerModal(b)}
+                              title={b.autoCancelScheduledAt ? `Auto-cancel scheduled for ${new Date(b.autoCancelScheduledAt).toLocaleString('en-IN')}` : 'Set E-Way Bill Cancellation Time Limit'}
+                              className={`p-1.5 rounded-lg transition flex items-center space-x-1 border ${
+                                b.autoCancelScheduledAt && !b.autoCancelExecuted && b.eWayBillStatus !== 'CANCELLED'
+                                  ? 'bg-amber-950/80 border-amber-500 text-amber-300'
+                                  : 'bg-slate-800 hover:bg-amber-500/20 text-slate-300 hover:text-amber-400 border-slate-700'
+                              }`}
+                            >
+                              <Clock className={`w-3.5 h-3.5 ${b.autoCancelScheduledAt && !b.autoCancelExecuted && b.eWayBillStatus !== 'CANCELLED' ? 'text-amber-400 animate-pulse' : 'text-slate-400'}`} />
+                              <span className="text-[9px] font-bold">
+                                {b.autoCancelScheduledAt && !b.autoCancelExecuted && b.eWayBillStatus !== 'CANCELLED' ? 'TIMER' : 'LIMIT'}
+                              </span>
+                            </button>
+                          )}
+
                           {/* Download E-Way JSON */}
                           <button
                             type="button"
@@ -7019,6 +7101,211 @@ export default function BillerPortalPage() {
                 )}
               </tbody>
             </table>
+          </div>
+
+          {/* Mobile Bills Card View (Visible on Mobile, Hidden on Desktop) */}
+          <div className="block md:hidden space-y-3.5">
+            {isLoadingBills ? (
+              <div className="p-8 text-center text-slate-500 bg-slate-900/60 rounded-2xl border border-slate-800">
+                <div className="inline-block w-6 h-6 border-2 border-amber-500 border-t-transparent rounded-full animate-spin mb-2" />
+                <p className="text-xs">Loading generated bills...</p>
+              </div>
+            ) : filteredBills.length === 0 ? (
+              <div className="p-8 text-center text-slate-500 bg-slate-900/60 rounded-2xl border border-slate-800 text-xs">
+                No bills found. Select a container above or create manual bills.
+              </div>
+            ) : (
+              filteredBills.map((b) => (
+                <div
+                  key={b._id}
+                  className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 hover:border-slate-700 shadow-lg space-y-3 transition"
+                >
+                  {/* Top Header Row */}
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 pb-2.5">
+                    <div className="flex items-center space-x-2.5">
+                      <input
+                        type="checkbox"
+                        checked={selectedBillIds.has(b._id)}
+                        onChange={() => handleToggleBillSelect(b._id)}
+                        className="rounded bg-slate-950 border-slate-700 text-amber-500 focus:ring-amber-500 cursor-pointer w-4 h-4"
+                      />
+                      <div>
+                        <div className="flex items-center space-x-2">
+                          <span className="text-sm font-black text-white font-mono">{b.receipt}</span>
+                          <span className="text-[10px] text-slate-400 font-mono">({b.billNumber})</span>
+                        </div>
+                        <span className="text-[10px] text-amber-400 font-bold block">
+                          Marka: {b.mainMarka || b.subMarka || '—'} {b.container ? `• Cont: ${b.container}` : ''}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-right flex flex-col items-end gap-1">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          b.status === 'Dispatched'
+                            ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                            : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                        }`}
+                      >
+                        {b.status || 'Active'}
+                      </span>
+                      {b.isDownloaded && (
+                        <span className="text-[9px] text-slate-400">✓ Downloaded</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* E-Way Bill Badge Row */}
+                  {b.eWayBillNo && (
+                    <div className="flex items-center justify-between flex-wrap gap-2 p-2 bg-slate-950/80 border border-slate-800 rounded-xl">
+                      <div className="flex items-center space-x-1.5">
+                        <Truck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        <span className="text-[11px] font-bold text-amber-300 font-mono tracking-wide">
+                          EWB: {b.eWayBillNo}
+                        </span>
+                      </div>
+
+                      {b.autoCancelScheduledAt && !b.autoCancelExecuted && b.eWayBillStatus !== 'CANCELLED' && (
+                        <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full bg-red-950/80 border border-red-500/50 text-red-300 text-[10px] font-bold animate-pulse">
+                          <Clock className="w-3 h-3 text-red-400" />
+                          <span>Cancel: {new Date(b.autoCancelScheduledAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</span>
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Info Grid */}
+                  <div className="grid grid-cols-2 gap-2 text-[11px] bg-slate-950/40 p-2.5 rounded-xl border border-slate-800/60">
+                    <div>
+                      <span className="text-slate-400 block text-[10px]">Seller (Billed By):</span>
+                      <span className="text-slate-200 font-semibold truncate block">
+                        {b.sellerName || '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block text-[10px]">Purchaser (Billed To):</span>
+                      <span className="text-slate-200 font-semibold truncate block">
+                        {b.purchaserName || b.party || '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block text-[10px]">Cartons / Pcs / Unit:</span>
+                      <span className="text-slate-200 font-mono font-bold">
+                        {b.totalCartons || 1} CTN • {b.quantityPcs || 0} PCS ({b.billingUnit || 'PCS'})
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block text-[10px]">Vehicle &amp; Distance:</span>
+                      <span className="text-slate-200 font-mono font-bold">
+                        {b.vehicleNumber || '—'} {b.distance ? `• ${b.distance} KM` : ''}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Financials Row */}
+                  <div className="flex items-center justify-between px-1">
+                    <div>
+                      <span className="text-[10px] text-slate-400 block">Taxable Value</span>
+                      <span className="text-xs text-slate-300 font-mono font-bold">
+                        ₹{Number(b.taxableValue || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-[10px] text-slate-400 block">Total Amount (GST Incl.)</span>
+                      <span className="text-sm text-emerald-400 font-mono font-black">
+                        ₹{Number(b.totalAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Mobile Action Buttons Bar */}
+                  <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-slate-800">
+                    {/* Download Bill + E-Way PDF */}
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadBillAndEWay(b)}
+                      className="flex-1 min-w-[100px] py-2 px-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition flex items-center justify-center space-x-1 shadow-md shadow-amber-500/20 active:scale-95"
+                    >
+                      <Download className="w-3.5 h-3.5 stroke-[2.5]" />
+                      <span>Bill PDF</span>
+                    </button>
+
+                    {/* Dedicated Official Government E-Way Bill PDF */}
+                    {b.eWayBillNo && (
+                      <button
+                        type="button"
+                        disabled={downloadingEwayPdfId === b._id}
+                        onClick={() => handleDownloadOfficialEWayPdf(b)}
+                        className="py-2 px-2.5 rounded-xl bg-emerald-950 border border-emerald-500/80 hover:bg-emerald-900 text-emerald-300 text-xs font-black transition flex items-center justify-center space-x-1 active:scale-95 disabled:opacity-50"
+                      >
+                        <FileText className={`w-3.5 h-3.5 text-emerald-400 ${downloadingEwayPdfId === b._id ? 'animate-spin' : ''}`} />
+                        <span>E-WAY PDF</span>
+                      </button>
+                    )}
+
+                    {/* Cancellation Limit Timer */}
+                    {b.eWayBillNo && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenCancelTimerModal(b)}
+                        className={`py-2 px-2.5 rounded-xl border text-xs font-bold transition flex items-center justify-center space-x-1 active:scale-95 ${
+                          b.autoCancelScheduledAt && !b.autoCancelExecuted && b.eWayBillStatus !== 'CANCELLED'
+                            ? 'bg-amber-950/80 border-amber-500 text-amber-300'
+                            : 'bg-slate-800 hover:bg-amber-500/20 text-slate-300 hover:text-amber-400 border-slate-700'
+                        }`}
+                      >
+                        <Clock className={`w-3.5 h-3.5 ${b.autoCancelScheduledAt && !b.autoCancelExecuted && b.eWayBillStatus !== 'CANCELLED' ? 'text-amber-400 animate-pulse' : 'text-slate-400'}`} />
+                        <span>{b.autoCancelScheduledAt && !b.autoCancelExecuted && b.eWayBillStatus !== 'CANCELLED' ? 'TIMER' : 'LIMIT'}</span>
+                      </button>
+                    )}
+
+                    {/* Generate / Manage E-Way Bill */}
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEWayPrintModal(b, 'eway')}
+                      className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-indigo-300 transition"
+                      title="E-Way Bill Details"
+                    >
+                      <Truck className="w-3.5 h-3.5" />
+                    </button>
+
+                    {/* Download JSON */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        downloadEWayBillJson(b);
+                        handleMarkBillDownloaded(b._id);
+                      }}
+                      className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 transition"
+                      title="Download JSON"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                    </button>
+
+                    {/* Edit Bill */}
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEditBillModal(b)}
+                      className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300 transition"
+                      title="Edit Bill"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+
+                    {/* Delete Bill */}
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteBill(b._id, b.receipt)}
+                      className="p-2 rounded-xl bg-slate-800 hover:bg-red-500/20 border border-slate-700 text-red-400 transition"
+                      title="Delete Bill"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
       </main>
@@ -9364,6 +9651,29 @@ export default function BillerPortalPage() {
           } else {
             setFormEWayBillNo(newEwbNo);
           }
+        }}
+      />
+
+      {/* Official Government E-Way Bill Cancellation Time Limit Modal */}
+      <EWayCancelTimerModal
+        isOpen={showCancelTimerModal}
+        onClose={() => {
+          setShowCancelTimerModal(false);
+          setCancelTimerTargetBill(null);
+        }}
+        bill={cancelTimerTargetBill}
+        onSuccess={(billId, scheduledAt) => {
+          setBills((prev) =>
+            prev.map((item) =>
+              item._id === billId
+                ? {
+                    ...item,
+                    autoCancelScheduledAt: scheduledAt || null,
+                    autoCancelExecuted: false,
+                  }
+                : item
+            )
+          );
         }}
       />
 

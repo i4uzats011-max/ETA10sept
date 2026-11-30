@@ -133,7 +133,7 @@ export async function testEwayCredentials(params: {
  * Handles E-Way Bill pre-validation (free), generation, PDF download, and credit tracking.
  */
 
-const GSTIN_API_BASE = 'https://www.gstinapi.in';
+export const GSTIN_API_BASE = 'https://www.gstinapi.in';
 
 export function getGstinApiKey(): string {
   return (process.env.GSTIN_API_KEY || 'gak_43f6384b15ee4671bfe06f7fe8b92638').trim();

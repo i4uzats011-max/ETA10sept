@@ -28,8 +28,10 @@ import {
   Calendar,
   Hourglass,
   Timer,
+  Navigation,
 } from 'lucide-react';
 import { sanitizeVehicleNumber } from '@/lib/ewayBillService';
+import { convertBillToEWayEntry, extractPincode } from '@/lib/ewayBillJson';
 
 interface EWayBillGeneratorModalProps {
   isOpen: boolean;
@@ -71,6 +73,9 @@ export default function EWayBillGeneratorModal({
   // ---------------------------------------------------------------------------
   const [vehicleNumber, setVehicleNumber] = useState<string>('');
   const [transDistance, setTransDistance] = useState<number>(50);
+  const [toPincode, setToPincode] = useState<string>('110006');
+  const [isCalculatingDistance, setIsCalculatingDistance] = useState<boolean>(false);
+  const [distanceMethodNote, setDistanceMethodNote] = useState<string | null>(null);
   const [testMode, setTestMode] = useState<boolean>(false);
   const [saveForFuture, setSaveForFuture] = useState<boolean>(true);
 
@@ -172,12 +177,57 @@ export default function EWayBillGeneratorModal({
       } else {
         setScheduledExtendAt(null);
       }
+
+      // Auto-extract destination PIN and calculate distance
+      const destPin = String(
+        billData.purchaserPincode ||
+        billData.consigneePincode ||
+        extractPincode(billData.purchaserAddress || billData.deliveryAddress || billData.destination, 110006)
+      );
+      setToPincode(destPin);
+
+      // Auto-populate JSON payload from billData
+      try {
+        const autoEntry = convertBillToEWayEntry(billData);
+        if (autoEntry) {
+          setParsedJsonPayload(autoEntry);
+          setUploadedJsonString(JSON.stringify(autoEntry, null, 2));
+        }
+      } catch (e) {
+        console.warn('Failed to convert bill to eway entry:', e);
+      }
+
+      // Calculate distance using Agent (0 paid API credits used)
+      const originPin = billData.sellerPincode || fromPincode || '110006';
+      handleCalculateDistance(originPin, destPin, false);
     }
 
     setValidationResult(null);
     setGeneralError(null);
     setManageSuccessMsg(null);
   }, [isOpen, billData]);
+
+  const handleCalculateDistance = async (fromPin: string, toPin: string, forceApi: boolean = false) => {
+    if (!fromPin || !toPin) return;
+    setIsCalculatingDistance(true);
+    try {
+      const res = await fetch(
+        `/api/billing/ewaybill/distance?from=${encodeURIComponent(fromPin)}&to=${encodeURIComponent(toPin)}&force_api=${forceApi}`
+      );
+      if (res.ok) {
+        const data = await res.json();
+        if (data.distanceKm) {
+          setTransDistance(data.distanceKm);
+          setDistanceMethodNote(data.note || `Calculated ${data.distanceKm} KM`);
+          setParsedJsonPayload((prev: any) => (prev ? { ...prev, transDistance: data.distanceKm } : prev));
+        }
+      }
+    } catch (err) {
+      console.warn('Distance calculation error:', err);
+    } finally {
+      setIsCalculatingDistance(false);
+    }
+  };
 
   const fetchInitialData = async () => {
     try {
@@ -331,7 +381,7 @@ export default function EWayBillGeneratorModal({
           gstin: gstin.trim().toUpperCase(),
           gstin_username: username.trim(),
           password: password.trim(),
-          payload: payloadToUse,
+          payload: { ...payloadToUse, transDistance: Number(transDistance) || Number(payloadToUse.transDistance) || 50 },
           test_mode: testMode,
           vehicleNumber: payloadToUse.vehicleNo,
         }),
@@ -911,6 +961,103 @@ export default function EWayBillGeneratorModal({
                   </div>
                 </div>
               )}
+
+              {/* Pin-to-Pin Transit Distance Calculation by Agent (User can also modify) */}
+              <div className="p-3.5 bg-slate-950 border border-amber-500/40 rounded-2xl space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                  <div className="flex items-center space-x-2">
+                    <div className="p-1.5 rounded-lg bg-amber-500/20 text-amber-400">
+                      <Navigation className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h5 className="font-black text-white text-xs">Transit Distance (Pin to Pin)</h5>
+                      <span className="text-[10px] text-slate-400">
+                        From PIN <strong className="text-white font-mono">{fromPincode || '110006'}</strong> ➔ To PIN <strong className="text-white font-mono">{toPincode || '110006'}</strong>
+                      </span>
+                    </div>
+                  </div>
+
+                  {distanceMethodNote && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold self-start sm:self-auto">
+                      ⚡ {distanceMethodNote}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center space-x-2">
+                    <label className="text-[11px] font-bold text-slate-300 whitespace-nowrap">Distance (KM) *</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={4000}
+                      value={transDistance}
+                      onChange={(e) => {
+                        const val = Number(e.target.value) || 0;
+                        setTransDistance(val);
+                        if (parsedJsonPayload) {
+                          setParsedJsonPayload({ ...parsedJsonPayload, transDistance: val });
+                        }
+                      }}
+                      className="w-24 px-3 py-1.5 bg-slate-900 border border-amber-500/60 rounded-xl text-xs font-mono font-black text-amber-300 text-center focus:ring-2 focus:ring-amber-500 outline-none"
+                    />
+                    <span className="text-xs font-bold text-slate-400">KM</span>
+                  </div>
+
+                  {/* Quick Presets */}
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[10px] text-slate-400 font-bold mr-1">Quick Select:</span>
+                    {[
+                      { label: '30 KM (Local)', val: 30 },
+                      { label: '50 KM (NCR)', val: 50 },
+                      { label: '100 KM', val: 100 },
+                      { label: '250 KM', val: 250 },
+                      { label: '500 KM', val: 500 },
+                    ].map((p) => (
+                      <button
+                        key={p.val}
+                        type="button"
+                        onClick={() => {
+                          setTransDistance(p.val);
+                          if (parsedJsonPayload) {
+                            setParsedJsonPayload({ ...parsedJsonPayload, transDistance: p.val });
+                          }
+                        }}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition ${
+                          transDistance === p.val
+                            ? 'bg-amber-500 text-slate-950 border-amber-400'
+                            : 'bg-slate-800 text-slate-300 hover:text-white border-slate-700'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+
+                    {/* Recalculate Agent Button */}
+                    <button
+                      type="button"
+                      disabled={isCalculatingDistance}
+                      onClick={() => handleCalculateDistance(fromPincode || '110006', toPincode || '110006', false)}
+                      className="px-2.5 py-1 rounded-lg bg-sky-950/80 border border-sky-500/50 hover:bg-sky-900 text-sky-300 text-[10px] font-bold transition flex items-center space-x-1"
+                      title="Recalculate Pin-to-Pin distance via AI Agent without consuming API credits"
+                    >
+                      <RotateCw className={`w-3 h-3 ${isCalculatingDistance ? 'animate-spin' : ''}`} />
+                      <span>{isCalculatingDistance ? 'Calculating...' : '🤖 Recalculate'}</span>
+                    </button>
+
+                    {/* Fallback to Government API Button */}
+                    <button
+                      type="button"
+                      disabled={isCalculatingDistance}
+                      onClick={() => handleCalculateDistance(fromPincode || '110006', toPincode || '110006', true)}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-400 hover:text-amber-300 text-[10px] font-bold transition"
+                      title="Force verification via Official Government NIC Distance API (uses 1 credit)"
+                    >
+                      <span>NIC API Verify</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
 
               {/* Action Buttons for JSON Upload */}
               <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
