@@ -3,7 +3,7 @@ import { connectToDatabase } from '@/lib/mongodb';
 import Container from '@/models/Container';
 import Shipment from '@/models/Shipment';
 import { isAdminAuthenticated } from '@/lib/auth';
-import { isRailOutDestination, calculateContainerEtaDates, addFilingBufferDays } from '@/lib/dateUtils';
+import { isRailOutDestination, calculateContainerEtaDates, addFilingBufferDays, calculateRailTransitInfo } from '@/lib/dateUtils';
 import { computeContainerStatus } from '@/lib/containerStatus';
 
 export const dynamic = 'force-dynamic';
@@ -54,7 +54,7 @@ export async function GET(req: NextRequest) {
       effectiveEta = isRail ? addFilingBufferDays(doc.destinationDate, 10) : doc.destinationDate;
     } else if (doc.rawEta || doc.portDate) {
       const basePort = doc.rawEta || doc.portDate;
-      const calculated = calculateContainerEtaDates(basePort, isRail);
+      const calculated = calculateContainerEtaDates(basePort, isRail, undefined, doc.shippedTo, remarksList);
       effectiveEta = calculated.eta;
     } else {
       effectiveEta = 'Pending';
@@ -64,7 +64,8 @@ export async function GET(req: NextRequest) {
     if (doc.destinationDate && doc.destinationDate !== 'Pending' && doc.destinationDate !== 'N/A' && doc.destinationDate !== '—') {
       effectiveDestDate = doc.destinationDate;
     } else if (isRail && (doc.rawEta || doc.portDate)) {
-      effectiveDestDate = addFilingBufferDays(doc.rawEta || doc.portDate, 10);
+      const { railTransitDays } = calculateRailTransitInfo(doc.shippedTo, remarksList);
+      effectiveDestDate = addFilingBufferDays(doc.rawEta || doc.portDate, railTransitDays);
     } else if (doc.rawEta || doc.portDate) {
       effectiveDestDate = doc.rawEta || doc.portDate;
     }

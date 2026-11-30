@@ -1,4 +1,4 @@
-import { parseReceiptDate, parseFlexibleDate, isRailOutDestination, addFilingBufferDays } from './dateUtils';
+import { parseReceiptDate, parseFlexibleDate, isRailOutDestination, addFilingBufferDays, calculateRailTransitInfo } from './dateUtils';
 
 export type ContainerStatusLabel =
   | 'Pending'
@@ -88,7 +88,9 @@ export function resolveFinalDestinationDate(c: ContainerStatusInput): string | n
   const portYmd = toYmd(c.rawEta) || toYmd(c.portDate);
   if (portYmd) {
     const isRailOut = isRailOutDestination(c.shippedTo || '', c.remarks);
-    return isRailOut ? addFilingBufferDays(portYmd, 10) : portYmd;
+    if (!isRailOut) return portYmd;
+    const { railTransitDays } = calculateRailTransitInfo(c.shippedTo || '', c.remarks);
+    return addFilingBufferDays(portYmd, railTransitDays);
   }
 
   return toYmd(c.eta);

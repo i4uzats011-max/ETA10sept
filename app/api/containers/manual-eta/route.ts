@@ -3,7 +3,7 @@ import { connectToDatabase } from '@/lib/mongodb';
 import Shipment from '@/models/Shipment';
 import Container from '@/models/Container';
 import { isSuperAdminAuthenticated, getAuthenticatedUser } from '@/lib/auth';
-import { addFilingBufferDays, isRailOutDestination, calculateContainerEtaDates } from '@/lib/dateUtils';
+import { addFilingBufferDays, isRailOutDestination, calculateRailTransitInfo } from '@/lib/dateUtils';
 import { computeContainerStatus } from '@/lib/containerStatus';
 import { calculateDaysBetween, formatReceiptDate } from '@/lib/dateUtils';
 import { invalidateContainerCache } from '@/lib/redis';
@@ -88,17 +88,23 @@ export async function POST(req: NextRequest) {
     const effectiveShippedTo = shippedTo || existingDocs[0]?.shippedTo || '';
     const existingRemarks = existingDocs[0]?.remarks || existingDocs[0]?.containerRemarks || [];
     const isRail = isRailOutDestination(effectiveShippedTo, existingRemarks);
+    const railInfo = calculateRailTransitInfo(effectiveShippedTo, existingRemarks);
 
     // Calculate dates according to logistics rule:
     // 1. Sea Port Final Destination (rail out not required) => Sea Port Date + 15 days
-    // 2. Rail Out Destination (Dry Port / ICD) => Dry Port Date = Port Date + 10d, ETA = Dry Port Date + 10d (= Port Date + 20d)
+    // 2. Rail Out Destination (Dry Port / ICD) =>
+    //    Dry Port Date = Port Date + ceil(distanceKm / 250 km/day), ETA = Dry Port Date + 10d
     let targetDestDate = inputDestDate;
     let targetEta = inputManualEta;
 
     if (isRail) {
-      if (inputActualEta) {
+      if (inputDestDate && !inputManualEta) {
+        // Explicit actual/confirmed Dry Port arrival date provided => continuously recalibrate ETA = Dry Port + 10d
+        targetDestDate = inputDestDate;
+        targetEta = addFilingBufferDays(inputDestDate, 10);
+      } else if (inputActualEta) {
         if (!targetDestDate || targetDestDate === targetEta) {
-          targetDestDate = addFilingBufferDays(inputActualEta, 10);
+          targetDestDate = addFilingBufferDays(inputActualEta, railInfo.railTransitDays);
         }
         if (!targetEta) {
           targetEta = addFilingBufferDays(targetDestDate, 10);

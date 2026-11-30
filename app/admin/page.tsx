@@ -15,6 +15,7 @@ import {
   getDeliveryTurnaroundStatus,
   isRailOutDestination,
   calculateContainerEtaDates,
+  calculateRailTransitInfo,
 } from '@/lib/dateUtils';
 import { addFilingBufferDays } from '@/lib/jsoncargo';
 import { translateToEnglish } from '@/lib/translate';
@@ -579,7 +580,7 @@ export default function AdminDashboardPage() {
         } else if (data.destinationDate && data.destinationDate !== 'Pending' && data.destinationDate !== 'N/A' && data.destinationDate !== '—') {
           resolvedGraceDate = data.isRailOut ? addFilingBufferDays(data.destinationDate, 10) : data.destinationDate;
         } else if (data.rawEta || data.portDate) {
-          const auto = calculateContainerEtaDates(data.rawEta || data.portDate, Boolean(data.isRailOut));
+          const auto = calculateContainerEtaDates(data.rawEta || data.portDate, Boolean(data.isRailOut), undefined, data.shippedTo, data.remarks);
           resolvedGraceDate = auto.eta;
         }
 
@@ -821,8 +822,9 @@ export default function AdminDashboardPage() {
 
     try {
       const isRail = isRailOutDestination(manualShippedTo, containerRemarks);
+      const railInfo = calculateRailTransitInfo(manualShippedTo, containerRemarks);
       const calculatedDestDate = isRail && manualActualEtaDate
-        ? addFilingBufferDays(manualActualEtaDate, 10)
+        ? addFilingBufferDays(manualActualEtaDate, railInfo.railTransitDays)
         : (isRail && manualGraceEtaDate ? addFilingBufferDays(manualGraceEtaDate, -10) : (manualActualEtaDate || manualGraceEtaDate));
       const res = await fetch('/api/containers/manual-eta', {
         method: 'POST',
@@ -2542,97 +2544,106 @@ export default function AdminDashboardPage() {
                   />
 
                   {/* Quick Buffer Helper Buttons */}
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    <span className="text-[10px] font-bold text-slate-500">Quick Buffer:</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (manualActualEtaDate) {
-                          setManualBufferDays(20);
-                          const dateWith20 = addFilingBufferDays(manualActualEtaDate, 20);
-                          setManualGraceEtaDate(dateWith20);
-                          setManualEtaDateInput(dateWith20);
-                        }
-                      }}
-                      className="px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-300 text-[10px] font-bold transition shadow-2xs"
-                      title="Rail Out Route: +10d to ICD + 10d Customs Clearance = +20 Days"
-                    >
-                      +20d (Rail Out: 10d ICD + 10d Clearance)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (manualActualEtaDate) {
-                          setManualBufferDays(15);
-                          const dateWith15 = addFilingBufferDays(manualActualEtaDate, 15);
-                          setManualGraceEtaDate(dateWith15);
-                          setManualEtaDateInput(dateWith15);
-                        }
-                      }}
-                      className="px-2 py-0.5 rounded bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-300 text-[10px] font-bold transition shadow-2xs"
-                      title="Direct Sea Port Route: Sea Port Date + 15 Days"
-                    >
-                      +15d (Sea Port: +15d ETA)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (manualActualEtaDate) {
-                          setManualBufferDays(10);
-                          const dateWith10 = addFilingBufferDays(manualActualEtaDate, 10);
-                          setManualGraceEtaDate(dateWith10);
-                          setManualEtaDateInput(dateWith10);
-                        }
-                      }}
-                      className="px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold transition shadow-2xs"
-                      title="ICD Clearance: +10 Days"
-                    >
-                      +10d (ICD Buffer)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (manualActualEtaDate) {
-                          setManualBufferDays(7);
-                          const dateWith7 = addFilingBufferDays(manualActualEtaDate, 7);
-                          setManualGraceEtaDate(dateWith7);
-                          setManualEtaDateInput(dateWith7);
-                        }
-                      }}
-                      className="px-2 py-0.5 rounded bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-[10px] font-bold transition shadow-2xs"
-                    >
-                      +7d Buffer
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (manualActualEtaDate) {
-                          setManualBufferDays(0);
-                          setManualGraceEtaDate(manualActualEtaDate);
-                          setManualEtaDateInput(manualActualEtaDate);
-                        }
-                      }}
-                      className="px-2 py-0.5 rounded bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-[10px] font-bold transition shadow-2xs"
-                    >
-                      Same (0d)
-                    </button>
-                  </div>
+                  {(() => {
+                    const isRail = isRailOutDestination(manualShippedTo, containerRemarks);
+                    const railInfo = calculateRailTransitInfo(manualShippedTo, containerRemarks);
+                    const railTotalBuffer = railInfo.railTransitDays + 10;
+                    return (
+                      <>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <span className="text-[10px] font-bold text-slate-500">Quick Buffer:</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (manualActualEtaDate) {
+                                setManualBufferDays(railTotalBuffer);
+                                const dateWithRail = addFilingBufferDays(manualActualEtaDate, railTotalBuffer);
+                                setManualGraceEtaDate(dateWithRail);
+                                setManualEtaDateInput(dateWithRail);
+                              }
+                            }}
+                            className="px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-300 text-[10px] font-bold transition shadow-2xs"
+                            title={`Rail Out Route (${railInfo.distanceKm} km @ ${railInfo.avgKmPerDay} km/d): +${railInfo.railTransitDays}d rail + 10d ICD Clearance = +${railTotalBuffer} Days`}
+                          >
+                            +{railTotalBuffer}d (Rail Out: {railInfo.railTransitDays}d ICD + 10d Clearance)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (manualActualEtaDate) {
+                                setManualBufferDays(15);
+                                const dateWith15 = addFilingBufferDays(manualActualEtaDate, 15);
+                                setManualGraceEtaDate(dateWith15);
+                                setManualEtaDateInput(dateWith15);
+                              }
+                            }}
+                            className="px-2 py-0.5 rounded bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-300 text-[10px] font-bold transition shadow-2xs"
+                            title="Direct Sea Port Route: Sea Port Date + 15 Days"
+                          >
+                            +15d (Sea Port: +15d ETA)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (manualActualEtaDate) {
+                                setManualBufferDays(10);
+                                const dateWith10 = addFilingBufferDays(manualActualEtaDate, 10);
+                                setManualGraceEtaDate(dateWith10);
+                                setManualEtaDateInput(dateWith10);
+                              }
+                            }}
+                            className="px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold transition shadow-2xs"
+                            title="ICD Clearance: +10 Days"
+                          >
+                            +10d (ICD Buffer)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (manualActualEtaDate) {
+                                setManualBufferDays(7);
+                                const dateWith7 = addFilingBufferDays(manualActualEtaDate, 7);
+                                setManualGraceEtaDate(dateWith7);
+                                setManualEtaDateInput(dateWith7);
+                              }
+                            }}
+                            className="px-2 py-0.5 rounded bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-[10px] font-bold transition shadow-2xs"
+                          >
+                            +7d Buffer
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (manualActualEtaDate) {
+                                setManualBufferDays(0);
+                                setManualGraceEtaDate(manualActualEtaDate);
+                                setManualEtaDateInput(manualActualEtaDate);
+                              }
+                            }}
+                            className="px-2 py-0.5 rounded bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-[10px] font-bold transition shadow-2xs"
+                          >
+                            Same (0d)
+                          </button>
+                        </div>
 
-                  {isRailOutDestination(manualShippedTo, containerRemarks) ? (
-                    <div className="p-2.5 bg-indigo-50 border border-indigo-200 rounded-xl text-[11px] text-indigo-950 flex items-start sm:items-center gap-2 mt-2 shadow-2xs">
-                      <Train className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5 sm:mt-0" />
-                      <div>
-                        <span className="font-bold text-indigo-900">Rail-Out Route (Inland Dry Port):</span> Carrier Port ({manualActualEtaDate ? formatGlobalDate(manualActualEtaDate) : 'Port Date'}) ➔ <strong>Reaching Final ICD in +10d</strong> ({manualActualEtaDate ? formatGlobalDate(addFilingBufferDays(manualActualEtaDate, 10)) : 'ICD Arrival'}) ➔ <strong>Clearance ETA in +10d</strong> ({manualActualEtaDate ? formatGlobalDate(addFilingBufferDays(manualActualEtaDate, 20)) : '+20d ETA'}).
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="p-2.5 bg-sky-50 border border-sky-200 rounded-xl text-[11px] text-sky-950 flex items-start sm:items-center gap-2 mt-2 shadow-2xs">
-                      <Anchor className="w-4 h-4 text-sky-600 shrink-0 mt-0.5 sm:mt-0" />
-                      <div>
-                        <span className="font-bold text-sky-900">Direct Sea Port Route:</span> Carrier Port ({manualActualEtaDate ? formatGlobalDate(manualActualEtaDate) : 'Port Date'}) + <strong>15 Days</strong> ({manualActualEtaDate ? formatGlobalDate(addFilingBufferDays(manualActualEtaDate, 15)) : '+15d ETA'}).
-                      </div>
-                    </div>
-                  )}
+                        {isRail ? (
+                          <div className="p-2.5 bg-indigo-50 border border-indigo-200 rounded-xl text-[11px] text-indigo-950 flex items-start sm:items-center gap-2 mt-2 shadow-2xs">
+                            <Train className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5 sm:mt-0" />
+                            <div>
+                              <span className="font-bold text-indigo-900">Rail-Out Route ({railInfo.distanceKm} km @ {railInfo.avgKmPerDay} km/d):</span> Carrier Port ({manualActualEtaDate ? formatGlobalDate(manualActualEtaDate) : 'Port Date'}) ➔ <strong>Dry Port in +{railInfo.railTransitDays}d</strong> ({manualActualEtaDate ? formatGlobalDate(addFilingBufferDays(manualActualEtaDate, railInfo.railTransitDays)) : 'ICD Arrival'}) ➔ <strong>Clearance ETA in +10d</strong> ({manualActualEtaDate ? formatGlobalDate(addFilingBufferDays(manualActualEtaDate, railTotalBuffer)) : `+${railTotalBuffer}d ETA`}).
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="p-2.5 bg-sky-50 border border-sky-200 rounded-xl text-[11px] text-sky-950 flex items-start sm:items-center gap-2 mt-2 shadow-2xs">
+                            <Anchor className="w-4 h-4 text-sky-600 shrink-0 mt-0.5 sm:mt-0" />
+                            <div>
+                              <span className="font-bold text-sky-900">Direct Sea Port Route:</span> Carrier Port ({manualActualEtaDate ? formatGlobalDate(manualActualEtaDate) : 'Port Date'}) + <strong>15 Days</strong> ({manualActualEtaDate ? formatGlobalDate(addFilingBufferDays(manualActualEtaDate, 15)) : '+15d ETA'}).
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
 

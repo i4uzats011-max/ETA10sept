@@ -432,20 +432,220 @@ export function isRailOutDestination(destinationStr?: string, remarks?: any[], l
   return /RAIL|CONCOR|ICD|DRY PORT|KATHUWAS|KHATUWAS|NEEMRANA|LONI|DADRI|TUGHLAKABAD|TKD|GARHI|HARSARU|ACTL|PALWAL|PATPARGANJ|PPG|SANAND|LUDHIANA|DHANDE/i.test(combined);
 }
 
+export const INDIA_FREIGHT_AVG_KM_PER_DAY = 250; // Indian Railways conventional freight average (~24 km/h running speed adjusted for port rake dwell/halts)
+
+type SeaPortKey = 'MUNDRA' | 'PIPAVAV' | 'NHAVA_SHEVA' | 'HAZIRA' | 'KOLKATA' | 'CHENNAI' | 'VIZAG' | 'COCHIN';
+type DryPortKey =
+  | 'KATHUWAS'
+  | 'TUGHLAKABAD'
+  | 'DADRI'
+  | 'LONI'
+  | 'PATPARGANJ'
+  | 'GARHI_HARSARU'
+  | 'ACTL_FARIDABAD'
+  | 'SANAND'
+  | 'LUDHIANA'
+  | 'KANPUR'
+  | 'DEFAULT_NCR';
+
+const RAIL_DISTANCE_KM: Record<SeaPortKey, Record<DryPortKey, number>> = {
+  MUNDRA: {
+    KATHUWAS: 1060,
+    TUGHLAKABAD: 1055,
+    DADRI: 1165,
+    LONI: 1140,
+    PATPARGANJ: 1105,
+    GARHI_HARSARU: 1090,
+    ACTL_FARIDABAD: 1075,
+    SANAND: 340,
+    LUDHIANA: 1280,
+    KANPUR: 1380,
+    DEFAULT_NCR: 1060,
+  },
+  PIPAVAV: {
+    KATHUWAS: 1125,
+    TUGHLAKABAD: 1218,
+    DADRI: 1234,
+    LONI: 1230,
+    PATPARGANJ: 1225,
+    GARHI_HARSARU: 1170,
+    ACTL_FARIDABAD: 1210,
+    SANAND: 295,
+    LUDHIANA: 1360,
+    KANPUR: 1410,
+    DEFAULT_NCR: 1150,
+  },
+  NHAVA_SHEVA: {
+    KATHUWAS: 1325,
+    TUGHLAKABAD: 1460,
+    DADRI: 1505,
+    LONI: 1495,
+    PATPARGANJ: 1475,
+    GARHI_HARSARU: 1395,
+    ACTL_FARIDABAD: 1445,
+    SANAND: 545,
+    LUDHIANA: 1690,
+    KANPUR: 1390,
+    DEFAULT_NCR: 1450,
+  },
+  HAZIRA: {
+    KATHUWAS: 1060,
+    TUGHLAKABAD: 1165,
+    DADRI: 1210,
+    LONI: 1200,
+    PATPARGANJ: 1185,
+    GARHI_HARSARU: 1120,
+    ACTL_FARIDABAD: 1155,
+    SANAND: 300,
+    LUDHIANA: 1390,
+    KANPUR: 1260,
+    DEFAULT_NCR: 1150,
+  },
+  KOLKATA: {
+    KATHUWAS: 1530,
+    TUGHLAKABAD: 1450,
+    DADRI: 1415,
+    LONI: 1440,
+    PATPARGANJ: 1435,
+    GARHI_HARSARU: 1495,
+    ACTL_FARIDABAD: 1460,
+    SANAND: 1960,
+    LUDHIANA: 1730,
+    KANPUR: 1015,
+    DEFAULT_NCR: 1415,
+  },
+  CHENNAI: {
+    KATHUWAS: 2150,
+    TUGHLAKABAD: 2180,
+    DADRI: 2210,
+    LONI: 2200,
+    PATPARGANJ: 2190,
+    GARHI_HARSARU: 2170,
+    ACTL_FARIDABAD: 2165,
+    SANAND: 1850,
+    LUDHIANA: 2490,
+    KANPUR: 1990,
+    DEFAULT_NCR: 2180,
+  },
+  VIZAG: {
+    KATHUWAS: 1830,
+    TUGHLAKABAD: 1790,
+    DADRI: 1810,
+    LONI: 1805,
+    PATPARGANJ: 1800,
+    GARHI_HARSARU: 1825,
+    ACTL_FARIDABAD: 1785,
+    SANAND: 1570,
+    LUDHIANA: 2110,
+    KANPUR: 1540,
+    DEFAULT_NCR: 1790,
+  },
+  COCHIN: {
+    KATHUWAS: 2490,
+    TUGHLAKABAD: 2560,
+    DADRI: 2600,
+    LONI: 2590,
+    PATPARGANJ: 2575,
+    GARHI_HARSARU: 2540,
+    ACTL_FARIDABAD: 2545,
+    SANAND: 1950,
+    LUDHIANA: 2880,
+    KANPUR: 2380,
+    DEFAULT_NCR: 2560,
+  },
+};
+
+function detectSeaPortKey(text: string): SeaPortKey | null {
+  if (/\bMUNDRA\b|\bINMUN\b|\bACMTPL\b/i.test(text)) return 'MUNDRA';
+  if (/\bPIPAVAV\b|\bINPAV\b/i.test(text)) return 'PIPAVAV';
+  if (/NHAVA\s*SHEVA|\bJNPT\b|\bINNSA\b|\bNSFT\b|\bMUMBAI\b/i.test(text)) return 'NHAVA_SHEVA';
+  if (/\bHAZIRA\b|\bINHZA\b/i.test(text)) return 'HAZIRA';
+  if (/\bKOLKATA\b|\bHALDIA\b|\bINCCU\b|\bINHLD\b/i.test(text)) return 'KOLKATA';
+  if (/\bCHENNAI\b|\bENNORE\b|\bKATTUPALLI\b|\bINMAA\b/i.test(text)) return 'CHENNAI';
+  if (/\bVIZAG\b|\bVISAKHAPATNAM\b|\bINVTZ\b/i.test(text)) return 'VIZAG';
+  if (/\bCOCHIN\b|\bKOCHI\b|\bVALLARPADAM\b|\bINCOK\b/i.test(text)) return 'COCHIN';
+  return null;
+}
+
+function detectDryPortKey(text: string): DryPortKey | null {
+  if (/KATHUWAS|KHATUWAS|NEEMRANA|\bCMLK\b/i.test(text)) return 'KATHUWAS';
+  if (/TUGHLAKABAD|\bTKD\b/i.test(text)) return 'TUGHLAKABAD';
+  if (/\bDADRI\b|\bDER\b/i.test(text)) return 'DADRI';
+  if (/\bLONI\b|GHAZIABAD/i.test(text)) return 'LONI';
+  if (/PATPARGANJ|\bPPG\b/i.test(text)) return 'PATPARGANJ';
+  if (/GARHI|HARSARU|\bGHH\b/i.test(text)) return 'GARHI_HARSARU';
+  if (/\bACTL\b|\bPALWAL\b|FARIDABAD|BALLABGARH|\bPWL\b/i.test(text)) return 'ACTL_FARIDABAD';
+  if (/\bSANAND\b|AHMEDABAD|CHITROD|\bKHD\b/i.test(text)) return 'SANAND';
+  if (/LUDHIANA|DHANDE|\bDDL\b|\bSNL\b/i.test(text)) return 'LUDHIANA';
+  if (/\bKANPUR\b|\bJHI\b|\bCPC\b/i.test(text)) return 'KANPUR';
+  return null;
+}
+
+/**
+ * Estimates rail transit days from Sea Port to Dry Port / ICD using:
+ *   railTransitDays = Math.ceil(railDistanceKm / INDIA_FREIGHT_AVG_KM_PER_DAY)
+ * where INDIA_FREIGHT_AVG_KM_PER_DAY = 250 km/day (~24 km/h conventional freight avg adjusted for halts/rake handling).
+ */
+export function calculateRailTransitInfo(
+  destinationStr?: string,
+  remarks?: any[],
+  ldbData?: { orgName?: string; statusType?: string }
+): {
+  seaPort: SeaPortKey;
+  dryPort: DryPortKey;
+  distanceKm: number;
+  avgKmPerDay: number;
+  railTransitDays: number;
+} {
+  const destPart = String(destinationStr || '').replace(/Gateway Sea Port \(Nhava Sheva \/ Mundra\)/gi, '');
+  const remarksText = Array.isArray(remarks)
+    ? remarks.map((r: any) => (typeof r === 'string' ? r : r?.remarks || '')).join(' ').replace(/Gateway Sea Port \(Nhava Sheva \/ Mundra\)/gi, '')
+    : '';
+  const ldbPart = String(ldbData?.orgName || '');
+
+  // Prioritize explicit destinationStr first, then remarks, then live LDB location
+  const seaPort =
+    detectSeaPortKey(destPart) ||
+    detectSeaPortKey(remarksText) ||
+    detectSeaPortKey(ldbPart) ||
+    'MUNDRA';
+
+  const dryPort =
+    detectDryPortKey(destPart) ||
+    detectDryPortKey(ldbPart) ||
+    detectDryPortKey(remarksText) ||
+    'DEFAULT_NCR';
+  const distanceKm = RAIL_DISTANCE_KM[seaPort][dryPort] || 1060;
+  const railTransitDays = Math.max(1, Math.ceil(distanceKm / INDIA_FREIGHT_AVG_KM_PER_DAY));
+
+  return {
+    seaPort,
+    dryPort,
+    distanceKm,
+    avgKmPerDay: INDIA_FREIGHT_AVG_KM_PER_DAY,
+    railTransitDays,
+  };
+}
+
 /**
  * Calculates Destination Arrival Date (reaching Dry Port / ICD) and Customer Delivery ETA
  * based on user logistics rules:
  * 1. Sea Port Final Destination (rail out NOT required) =>
  *    destinationDate = portDate, eta = portDate + 15 days.
  * 2. Rail Out Destination (Sea Port to Dry Port / ICD for final destination) =>
- *    Reaching Final Dry Port / ICD (destinationDate) = portDate + 10 days (or explicitDryPortDate if provided).
- *    Customer Delivery ETA (eta) = Dry Port Date + 10 days (= portDate + 20 days).
+ *    railTransitDays = ceil(distanceKm / 250 km/day) (Indian Railways freight average).
+ *    Reaching Final Dry Port / ICD (destinationDate) = portDate + railTransitDays (or explicitDryPortDate if provided).
+ *    Customer Delivery ETA (eta) = Dry Port Date + 10 days.
  */
 export function calculateContainerEtaDates(
   portDate: string,
   isRailOut: boolean,
-  explicitDryPortDate?: string
-): { destinationDate: string; eta: string } {
+  explicitDryPortDate?: string,
+  destinationStr?: string,
+  remarks?: any[],
+  ldbData?: { orgName?: string; statusType?: string }
+): { destinationDate: string; eta: string; railTransitDays: number; distanceKm: number } {
+  const railInfo = calculateRailTransitInfo(destinationStr, remarks, ldbData);
   const cleanExplicitDry =
     explicitDryPortDate &&
     explicitDryPortDate !== 'Pending' &&
@@ -457,18 +657,28 @@ export function calculateContainerEtaDates(
   if (!portDate || portDate === 'Pending' || portDate === 'N/A' || portDate === '—') {
     if (isRailOut && cleanExplicitDry) {
       const eta = addFilingBufferDays(cleanExplicitDry, 10);
-      return { destinationDate: cleanExplicitDry, eta };
+      return {
+        destinationDate: cleanExplicitDry,
+        eta,
+        railTransitDays: railInfo.railTransitDays,
+        distanceKm: railInfo.distanceKm,
+      };
     }
-    return { destinationDate: 'Pending', eta: 'Pending' };
+    return { destinationDate: 'Pending', eta: 'Pending', railTransitDays: 0, distanceKm: 0 };
   }
   const cleanPort = portDate.slice(0, 10);
   if (isRailOut) {
-    const destDate = cleanExplicitDry || addFilingBufferDays(cleanPort, 10);
+    const destDate = cleanExplicitDry || addFilingBufferDays(cleanPort, railInfo.railTransitDays);
     const eta = addFilingBufferDays(destDate, 10);
-    return { destinationDate: destDate, eta };
+    return {
+      destinationDate: destDate,
+      eta,
+      railTransitDays: railInfo.railTransitDays,
+      distanceKm: railInfo.distanceKm,
+    };
   } else {
     const eta = addFilingBufferDays(cleanPort, 15);
-    return { destinationDate: cleanPort, eta };
+    return { destinationDate: cleanPort, eta, railTransitDays: 0, distanceKm: 0 };
   }
 }
 

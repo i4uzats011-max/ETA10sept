@@ -5,6 +5,14 @@ import Shipment from '@/models/Shipment';
 import { invalidateContainerCache } from '@/lib/redis';
 import { notifyWebPushOfContainerUpdate } from '@/lib/webPushNotifier';
 import { notifySubscribersOfContainerUpdate } from '@/lib/telegramNotifier';
+import {
+  addFilingBufferDays,
+  isRailOutDestination as isRailOutDestinationUtil,
+  calculateRailTransitInfo,
+  calculateContainerEtaDates,
+} from '@/lib/dateUtils';
+
+export { isRailOutDestinationUtil as isRailOutDestination };
 
 export interface ILdbTrackResult {
   found: boolean;
@@ -46,14 +54,19 @@ export interface IAgentTrackResult {
   ldbMessage?: string;
 
   // ETA Calculation:
-  // - Sea Port Final (no rail out): Sea Port Date + 15d
-  // - Rail Out Required: Sea Port Date + 10d (reach Dry Port/ICD) + 10d = Dry Port Date + 10d (+20d total from Sea Port)
+  // - Sea Port Final (no rail out): Sea Port Date + 15d clearance
+  // - Rail Out Required: Sea Port Date + ceil(distanceKm / 250 km/day) rail transit + 10d Dry Port clearance
+  // - Continuous Actual-vs-Estimated Reconciliation: once actual Sea Port or Dry Port date is known, downstream milestones recalculate immediately
   dbEta: string;
   suggestedEta: string;
   suggestedDestinationDate?: string;
   railTransitBufferDays?: number;
   clearanceBufferDays?: number;
   totalBufferDays?: number;
+  distanceKm?: number;
+  railAvgKmPerDay?: number;
+  actualDryPortDate?: string;
+  reconciliationNote?: string;
   isLessorBox?: boolean;
   lessorWarning?: string;
 
@@ -181,17 +194,149 @@ export async function fetchLdbTracking(containerNumber: string): Promise<ILdbTra
 }
 
 /**
- * Determines whether a container requires rail-out to an inland ICD / Dry Port,
- * or whether the Sea Port itself is the final destination.
+ * Detects an explicitly recorded actual Dry Port / ICD arrival date from container remarks or live LDB ICD stationing.
+ * Returns YYYY-MM-DD when confirmed, or '' when only an estimate exists.
  */
-export function isRailOutDestination(destinationStr?: string, remarks?: any[], ldbData?: ILdbTrackResult): boolean {
-  if (ldbData?.statusType === 'RAIL_OUT') return true;
-  const destUpper = String(destinationStr || '').toUpperCase();
-  const remarksText = Array.isArray(remarks) ? remarks.map((r: any) => r?.remarks || '').join(' ').toUpperCase() : '';
-  const ldbOrg = String(ldbData?.orgName || '').toUpperCase();
-  const combined = `${destUpper} ${remarksText} ${ldbOrg}`;
+function detectActualDryPortDate(remarks?: any[], ldbData?: ILdbTrackResult, seaPortName?: string): string {
+  if (Array.isArray(remarks)) {
+    // Search newest first for explicit dry port / ICD arrival milestones
+    const sorted = [...remarks].sort((a: any, b: any) => String(b?.date || '').localeCompare(String(a?.date || '')));
+    for (const r of sorted) {
+      const text = String(r?.remarks || '').toUpperCase();
+      const dt = String(r?.date || '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dt)) continue;
+      if (
+        (text.includes('REACHED') || text.includes('ARRIVED AT ICD') || text.includes('ARRIVED AT DRY PORT') || text.includes('DERAIL') || text.includes('ICD GATE IN')) &&
+        !text.includes('EN ROUTE') &&
+        !text.includes('PENDING')
+      ) {
+        return dt;
+      }
+    }
+  }
 
-  return /RAIL|CONCOR|ICD|DRY PORT|KATHUWAS|KHATUWAS|NEEMRANA|LONI|DADRI|TUGHLAKABAD|TKD|GARHI|HARSARU|ACTL|PALWAL|PATPARGANJ|PPG|SANAND|LUDHIANA|DHANDE/i.test(combined);
+  // If live LDB shows container physically stationed inside an inland ICD terminal (not an en-route rail/sea junction)
+  if (ldbData?.found && ldbData.statusType === 'RAIL_OUT' && ldbData.orgName) {
+    const orgUpper = ldbData.orgName.toUpperCase();
+    const isInlandTerminal =
+      orgUpper.includes('ICD') ||
+      orgUpper.includes('KHATUWAS') ||
+      orgUpper.includes('KATHUWAS') ||
+      orgUpper.includes('DADRI') ||
+      orgUpper.includes('TUGHLAKABAD') ||
+      orgUpper.includes('TKD') ||
+      orgUpper.includes('LONI') ||
+      orgUpper.includes('PATPARGANJ') ||
+      orgUpper.includes('GARHI') ||
+      orgUpper.includes('ACTL') ||
+      orgUpper.includes('SANAND') ||
+      orgUpper.includes('LUDHIANA') ||
+      orgUpper.includes('PFT');
+    if (isInlandTerminal && seaPortName && !orgUpper.includes(seaPortName.split(' ')[0].toUpperCase())) {
+      return new Date().toISOString().slice(0, 10);
+    }
+  }
+
+  return '';
+}
+
+/**
+ * Shared distance-based & milestone-reconciled ETA calculation helper.
+ * Continuously aligns downstream milestones (Dry Port Arrival & Final ETA) against upstream actuals & schedule shifts.
+ */
+function computeReconciledMilestoneDates(params: {
+  resolvedPortDate: string;
+  destinationStr: string;
+  remarks?: any[];
+  ldbData?: ILdbTrackResult;
+  seaPortName?: string;
+  loadTime: number;
+  now: Date;
+}): {
+  isRailOutRequired: boolean;
+  railTransitBufferDays: number;
+  clearanceBufferDays: number;
+  totalBufferDays: number;
+  distanceKm: number;
+  railAvgKmPerDay: number;
+  actualDryPortDate: string;
+  suggestedDestDate: string;
+  suggestedEta: string;
+  reconciliationNote: string;
+} {
+  const { resolvedPortDate, destinationStr, remarks, ldbData, seaPortName, loadTime, now } = params;
+  const isRailOutRequired = isRailOutDestinationUtil(destinationStr, remarks, ldbData);
+  const railInfo = calculateRailTransitInfo(destinationStr, remarks, ldbData);
+
+  const clearanceBufferDays = isRailOutRequired ? 10 : 15;
+  let railTransitBufferDays = isRailOutRequired ? railInfo.railTransitDays : 0;
+  let totalBufferDays = railTransitBufferDays + clearanceBufferDays;
+
+  const actualDryPortDate = isRailOutRequired ? detectActualDryPortDate(remarks, ldbData, seaPortName) : '';
+  const estimated = calculateContainerEtaDates(
+    resolvedPortDate,
+    isRailOutRequired,
+    actualDryPortDate || undefined,
+    destinationStr,
+    remarks,
+    ldbData
+  );
+
+  let suggestedDestDate = estimated.destinationDate;
+  let suggestedEta = estimated.eta;
+  let reconciliationNote = '';
+
+  const parsedPortDate = new Date(resolvedPortDate);
+  if (isRailOutRequired && !isNaN(parsedPortDate.getTime())) {
+    if (actualDryPortDate) {
+      const estDryOnly = addFilingBufferDays(resolvedPortDate.slice(0, 10), railInfo.railTransitDays);
+      const estMs = new Date(estDryOnly).getTime();
+      const actMs = new Date(actualDryPortDate).getTime();
+      const shiftDays = Math.round((actMs - estMs) / 86400000);
+      railTransitBufferDays = Math.max(1, Math.round((actMs - parsedPortDate.getTime()) / 86400000));
+      totalBufferDays = railTransitBufferDays + clearanceBufferDays;
+      const shiftLabel = shiftDays === 0 ? 'on schedule' : shiftDays > 0 ? `${shiftDays}d later than est.` : `${Math.abs(shiftDays)}d earlier than est.`;
+      reconciliationNote = `Anchored to actual Dry Port arrival ${actualDryPortDate} (${shiftLabel}); ETA recalibrated +10d -> ${suggestedEta}.`;
+    } else {
+      // Mid-route estimation convergence: if estimated Dry Port arrival or ETA is already past while container is still in transit
+      const todayStr = now.toISOString().slice(0, 10);
+      if (suggestedDestDate !== 'Pending' && suggestedDestDate < todayStr) {
+        const minLiveDryDate = addFilingBufferDays(todayStr, 2);
+        suggestedDestDate = minLiveDryDate;
+        suggestedEta = addFilingBufferDays(minLiveDryDate, clearanceBufferDays);
+        railTransitBufferDays = Math.max(railInfo.railTransitDays, Math.round((new Date(minLiveDryDate).getTime() - parsedPortDate.getTime()) / 86400000));
+        totalBufferDays = railTransitBufferDays + clearanceBufferDays;
+        reconciliationNote = `In-transit schedule drift adjusted: Dry Port moved to ${suggestedDestDate}, ETA recalibrated +10d -> ${suggestedEta}.`;
+      } else {
+        reconciliationNote = `Distance-based (${railInfo.distanceKm} km @ ${railInfo.avgKmPerDay} km/d = ${railInfo.railTransitDays}d rail + 10d ICD clearance).`;
+      }
+    }
+  } else if (!isRailOutRequired && resolvedPortDate && resolvedPortDate !== 'Pending') {
+    reconciliationNote = `Sea Port Final Destination: Port Date ${resolvedPortDate.slice(0, 10)} + 15d clearance -> ${suggestedEta}.`;
+  }
+
+  // Final safety check for deep ocean/transit delays (>35 days since load and ETA elapsed)
+  if (loadTime && suggestedEta !== 'Pending') {
+    const etaTime = new Date(suggestedEta).getTime();
+    const daysSinceLoading = Math.round((now.getTime() - loadTime) / 86400000);
+    if (!isNaN(etaTime) && daysSinceLoading > 35 && etaTime < now.getTime()) {
+      suggestedEta = new Date(now.getTime() + 7 * 86400000).toISOString().slice(0, 10);
+      reconciliationNote = `Delayed in transit (${daysSinceLoading}d since load): ETA rolling forward to ${suggestedEta}.`;
+    }
+  }
+
+  return {
+    isRailOutRequired,
+    railTransitBufferDays,
+    clearanceBufferDays,
+    totalBufferDays,
+    distanceKm: isRailOutRequired ? railInfo.distanceKm : 0,
+    railAvgKmPerDay: isRailOutRequired ? railInfo.avgKmPerDay : 0,
+    actualDryPortDate,
+    suggestedDestDate,
+    suggestedEta,
+    reconciliationNote,
+  };
 }
 
 /**
@@ -368,39 +513,29 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         });
       }
 
-      // ETA Calculation Rules (User Directive):
-      // Rule 1: When Sea Port is Final Destination (not required rail out) => Sea Port Date + 15 Days.
-      // Rule 2: When Rail Out is required from Sea Port to Dry Port for Final Destination =>
-      //         Container reaches Dry Port (destinationDate = Sea Port Date + 10 Days).
-      //         ETA = Dry Port Date + 10 Days (= Sea Port Date + 20 Days).
-      const isRailOutRequired = isRailOutDestination(c.shippedTo || fullRoute, c.remarks, ldbData);
-      const railTransitBufferDays = isRailOutRequired ? 10 : 0;
-      const clearanceBufferDays = isRailOutRequired ? 10 : 15;
-      const totalBufferDays = railTransitBufferDays + clearanceBufferDays; // 20 days if railed out, 15 days if Sea Port final
-
-      let suggestedDestDate = 'Pending';
-      let suggestedEta = 'Pending';
-      const parsedPortDate = new Date(resolvedPortDate);
-      if (!isNaN(parsedPortDate.getTime())) {
-        const destTime = parsedPortDate.getTime() + railTransitBufferDays * 86400000;
-        suggestedDestDate = new Date(destTime).toISOString().slice(0, 10);
-
-        let etaTime = destTime + clearanceBufferDays * 86400000;
-        
-        // Handling unexpected delays:
-        // If container has been in transit > 35 days from loading date and still not at destination,
-        // calculate delayed ETA dynamically with minimum buffer from today.
-        if (loadTime) {
-          const totalDaysFromLoad = Math.round((etaTime - loadTime) / 86400000);
-          const daysSinceLoading = Math.round((now.getTime() - loadTime) / 86400000);
-          
-          if (daysSinceLoading > 35 && etaTime < now.getTime()) {
-            // Unexpected delay detected! Extend ETA by +7 days from now for customs/rail clearance:
-            etaTime = now.getTime() + 7 * 86400000;
-          }
-        }
-        suggestedEta = new Date(etaTime).toISOString().slice(0, 10);
-      }
+      // ETA Calculation Rules (Distance-based Rail Transit + Continuous Actual-vs-Estimated Reconciliation):
+      // 1. Sea Port Final Destination => Sea Port Date + 15 Days clearance.
+      // 2. Rail Out Required => ceil(distanceKm / 250 km/day) rail transit + 10 Days Dry Port clearance (or actualDryPortDate + 10d once reached).
+      const milestoneCalc = computeReconciledMilestoneDates({
+        resolvedPortDate,
+        destinationStr: c.shippedTo || fullRoute,
+        remarks: c.remarks,
+        ldbData,
+        seaPortName: seaPort,
+        loadTime,
+        now,
+      });
+      const {
+        railTransitBufferDays,
+        clearanceBufferDays,
+        totalBufferDays,
+        distanceKm,
+        railAvgKmPerDay,
+        actualDryPortDate,
+        suggestedDestDate,
+        suggestedEta,
+        reconciliationNote,
+      } = milestoneCalc;
 
       // Date-wise Milestone Remarks
       const timelineRemarks: Array<{ date: string; remark: string }> = [];
@@ -510,6 +645,10 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         railTransitBufferDays,
         clearanceBufferDays,
         totalBufferDays,
+        distanceKm,
+        railAvgKmPerDay,
+        actualDryPortDate: actualDryPortDate || undefined,
+        reconciliationNote,
         isLessorBox: isLessor,
         lessorWarning,
         varianceDays,
@@ -671,32 +810,27 @@ export async function trackSingleContainer(targetContainerNo: string): Promise<I
   const isLessor = ['BEACON', 'FLORENS', 'SEACO', 'TRITON', 'TEXTAINER', 'TOUAX', 'CAI'].some((l) => rawCarrierUpper.includes(l));
   const lessorWarning = isLessor ? `Equipment Lessor Box (${c.shippingLine}): Ocean carrier operating on China-to-India lane requires B/L verification.` : undefined;
 
-  // ETA Calculation Rules (User Directive):
-  // Rule 1: When Sea Port is Final Destination (not required rail out) => Sea Port Date + 15 Days.
-  // Rule 2: When Rail Out is required from Sea Port to Dry Port for Final Destination =>
-  //         Container reaches Dry Port (destinationDate = Sea Port Date + 10 Days).
-  //         ETA = Dry Port Date + 10 Days (= Sea Port Date + 20 Days).
-  const isRailOutRequired = isRailOutDestination(c.shippedTo || fullRoute, c.remarks, ldbData);
-  const railTransitBufferDays = isRailOutRequired ? 10 : 0;
-  const clearanceBufferDays = isRailOutRequired ? 10 : 15;
-  const totalBufferDays = railTransitBufferDays + clearanceBufferDays; // 20 days if railed out, 15 days if Sea Port final
-
-  let suggestedDestDate = 'Pending';
-  let suggestedEta = 'Pending';
-  const parsedPortDate = new Date(resolvedPortDate);
-  if (!isNaN(parsedPortDate.getTime())) {
-    const destTime = parsedPortDate.getTime() + railTransitBufferDays * 86400000;
-    suggestedDestDate = new Date(destTime).toISOString().slice(0, 10);
-
-    let etaTime = destTime + clearanceBufferDays * 86400000;
-    if (loadTime) {
-      const daysSinceLoading = Math.round((now.getTime() - loadTime) / 86400000);
-      if (daysSinceLoading > 35 && etaTime < now.getTime()) {
-        etaTime = now.getTime() + 7 * 86400000;
-      }
-    }
-    suggestedEta = new Date(etaTime).toISOString().slice(0, 10);
-  }
+  // ETA Calculation Rules (Distance-based Rail Transit + Continuous Actual-vs-Estimated Reconciliation):
+  const milestoneCalc = computeReconciledMilestoneDates({
+    resolvedPortDate,
+    destinationStr: c.shippedTo || fullRoute,
+    remarks: c.remarks,
+    ldbData,
+    seaPortName: seaPort,
+    loadTime,
+    now,
+  });
+  const {
+    railTransitBufferDays,
+    clearanceBufferDays,
+    totalBufferDays,
+    distanceKm,
+    railAvgKmPerDay,
+    actualDryPortDate,
+    suggestedDestDate,
+    suggestedEta,
+    reconciliationNote,
+  } = milestoneCalc;
 
   const timelineRemarks: Array<{ date: string; remark: string }> = [];
   if (agentLoadDate) {
@@ -759,6 +893,10 @@ export async function trackSingleContainer(targetContainerNo: string): Promise<I
     railTransitBufferDays,
     clearanceBufferDays,
     totalBufferDays,
+    distanceKm,
+    railAvgKmPerDay,
+    actualDryPortDate: actualDryPortDate || undefined,
+    reconciliationNote,
     isLessorBox: isLessor,
     lessorWarning,
     varianceDays,
@@ -813,35 +951,38 @@ export async function confirmAgentPortDate(
   c.portDate = confirmedPortDate;
   c.rawEta = confirmedPortDate;
 
-  // 2. Set ETA according to User Rules:
-  // - Sea Port Final Destination (rail out not required): Sea Port Date + 15 days => ETA = Port Date + 15 days.
+  // 2. Set ETA according to Distance-Based & Actual-Reconciled Rules:
+  // - Sea Port Final Destination (rail out not required): Sea Port Date + 15 days.
   // - Rail Out to Final Destination (Dry Port / ICD):
-  //     Container reaches Dry Port (destinationDate): Sea Port Date + 10 days.
-  //     Customer Delivery ETA: ETA = Dry Port Date + 10 days (= Sea Port Date + 20 days).
-  const isRailOutRequired = isRailOutDestination(c.shippedTo || updates?.destinationPort, c.remarks);
+  //     railTransitDays = ceil(distanceKm / 250 km/day)
+  //     Dry Port arrival (destinationDate) = Sea Port Date + railTransitDays (or actualDryPortDate if recorded)
+  //     Customer Delivery ETA = Dry Port Date + 10 days.
+  const effectiveDestStr = updates?.destinationPort || c.shippedTo;
+  const mergedRemarks = [...(Array.isArray(c.remarks) ? c.remarks : []), ...remarksToAppend];
+  const isRailOutRequired = isRailOutDestinationUtil(effectiveDestStr, mergedRemarks);
+  const actualDryPortDate = isRailOutRequired ? detectActualDryPortDate(mergedRemarks) : '';
 
   let calculatedDestDate = c.destinationDate || 'Pending';
   let calculatedEta = c.eta || 'Pending';
 
   const pd = new Date(confirmedPortDate);
   if (!isNaN(pd.getTime())) {
+    const calc = calculateContainerEtaDates(
+      confirmedPortDate,
+      isRailOutRequired,
+      actualDryPortDate || undefined,
+      effectiveDestStr,
+      mergedRemarks
+    );
+    calculatedDestDate = calc.destinationDate;
+    calculatedEta = calc.eta;
+
     if (!isRailOutRequired) {
-      // Rule 1: Sea Port is Final Destination => Port Date + 15 Days
-      const etaDate = new Date(pd.getTime() + 15 * 86400000);
-      calculatedDestDate = confirmedPortDate;
-      calculatedEta = etaDate.toISOString().slice(0, 10);
       c.etaChangeMessage = `ETA updated to ${calculatedEta} (Sea Port Final Destination: Port Date ${confirmedPortDate} + 15d)`;
+    } else if (actualDryPortDate) {
+      c.etaChangeMessage = `ETA updated to ${calculatedEta} (Actual Dry Port ${actualDryPortDate} + 10d clearance)`;
     } else {
-      // Rule 2: Rail Out Required to Final Destination (Dry Port / ICD)
-      // Reaches Dry Port (destinationDate) in 10 days from Sea Port discharge
-      const reachDestDate = new Date(pd.getTime() + 10 * 86400000);
-      calculatedDestDate = reachDestDate.toISOString().slice(0, 10);
-
-      // Dry Port Date + 10 days = Customer Delivery ETA
-      const etaDate = new Date(reachDestDate.getTime() + 10 * 86400000);
-      calculatedEta = etaDate.toISOString().slice(0, 10);
-
-      c.etaChangeMessage = `ETA updated to ${calculatedEta} (Dry Port ${calculatedDestDate} + 10d: total 20d from Sea Port Date ${confirmedPortDate})`;
+      c.etaChangeMessage = `ETA updated to ${calculatedEta} (Dry Port ${calculatedDestDate} [+${calc.railTransitDays}d for ${calc.distanceKm}km @ 250km/d] + 10d clearance from Sea Port ${confirmedPortDate})`;
     }
 
     if (c.eta && c.eta !== 'Pending' && c.eta !== calculatedEta) {
