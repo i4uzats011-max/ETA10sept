@@ -204,6 +204,29 @@ const COMMON_COMMODITIES = [
   { name: 'COMMERCIAL GOODS', hsn: '9997' },
 ];
 
+/** Safe formatting helpers that never crash on null, undefined, or invalid dates */
+const formatScheduledTime = (dateStr?: string | null): string => {
+  if (!dateStr) return '';
+  try {
+    const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+};
+
+const formatScheduledDateTime = (dateStr?: string | null): string => {
+  if (!dateStr) return '';
+  try {
+    const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleString('en-IN');
+  } catch {
+    return '';
+  }
+};
+
 export default function BillerPortalPage() {
   const router = useRouter();
   const [showPasswordModal, setShowPasswordModal] = useState(false);
@@ -217,7 +240,6 @@ export default function BillerPortalPage() {
   // Bills list state
   const [bills, setBills] = useState<BillItem[]>([]);
   const [isLoadingBills, setIsLoadingBills] = useState(true);
-  const [authChecking, setAuthChecking] = useState<boolean>(true);
   const [cancelTimerTargetBill, setCancelTimerTargetBill] = useState<BillItem | null>(null);
   const [showCancelTimerModal, setShowCancelTimerModal] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -735,7 +757,7 @@ export default function BillerPortalPage() {
     );
   };
 
-  // Verify Authentication & Restore Mobile Session
+  // Verify Authentication & Restore Mobile Session quietly in background
   useEffect(() => {
     let isMounted = true;
     async function verifyAuth() {
@@ -745,33 +767,25 @@ export default function BillerPortalPage() {
           const data = await res.json();
           if (!data.authenticated) {
             const saved = await getSavedMobileSession();
-            if (saved?.token && (saved.role === 'biller' || saved.role === 'developer' || saved.role === 'admin')) {
-              if (isMounted) setAuthChecking(false);
-              return;
+            if (!saved?.token && isMounted) {
+              window.location.href = '/biller/login';
             }
-            router.replace('/biller/login');
-            return;
           }
-        } else {
+        } else if (res.status === 401) {
           const saved = await getSavedMobileSession();
-          if (saved?.token && (saved.role === 'biller' || saved.role === 'developer' || saved.role === 'admin')) {
-            if (isMounted) setAuthChecking(false);
-            return;
+          if (!saved?.token && isMounted) {
+            window.location.href = '/biller/login';
           }
-          router.replace('/biller/login');
-          return;
         }
       } catch (err) {
-        console.error('Biller auth verification error:', err);
-      } finally {
-        if (isMounted) setAuthChecking(false);
+        console.warn('Biller auth verification note:', err);
       }
     }
     verifyAuth();
     return () => {
       isMounted = false;
     };
-  }, [router]);
+  }, []);
 
   useEffect(() => {
     fetchDispatchRequests();
@@ -3926,18 +3940,18 @@ export default function BillerPortalPage() {
       if (statusFilter === 'dispatched' && !b.isDispatched) return false;
 
       if (!searchQuery.trim()) return true;
-      const q = searchQuery.toLowerCase();
-      return (
-        b.receipt.toLowerCase().includes(q) ||
-        b.billNumber.toLowerCase().includes(q) ||
-        (b.party && b.party.toLowerCase().includes(q)) ||
-        (b.purchaserName && b.purchaserName.toLowerCase().includes(q)) ||
-        (b.sellerName && b.sellerName.toLowerCase().includes(q)) ||
-        (b.mainMarka && b.mainMarka.toLowerCase().includes(q)) ||
-        (b.subMarka && b.subMarka.toLowerCase().includes(q)) ||
-        (b.container && b.container.toLowerCase().includes(q)) ||
-        (b.hsnCode && b.hsnCode.toLowerCase().includes(q)) ||
-        (b.vehicleNumber && b.vehicleNumber.toLowerCase().includes(q))
+      const q = searchQuery.toLowerCase().trim();
+      return Boolean(
+        (b.receipt && String(b.receipt).toLowerCase().includes(q)) ||
+        (b.billNumber && String(b.billNumber).toLowerCase().includes(q)) ||
+        (b.party && String(b.party).toLowerCase().includes(q)) ||
+        (b.purchaserName && String(b.purchaserName).toLowerCase().includes(q)) ||
+        (b.sellerName && String(b.sellerName).toLowerCase().includes(q)) ||
+        (b.mainMarka && String(b.mainMarka).toLowerCase().includes(q)) ||
+        (b.subMarka && String(b.subMarka).toLowerCase().includes(q)) ||
+        (b.container && String(b.container).toLowerCase().includes(q)) ||
+        (b.hsnCode && String(b.hsnCode).toLowerCase().includes(q)) ||
+        (b.vehicleNumber && String(b.vehicleNumber).toLowerCase().includes(q))
       );
     });
   }, [bills, searchQuery, statusFilter, downloadFilter]);
@@ -4012,19 +4026,6 @@ export default function BillerPortalPage() {
     setCancelTimerTargetBill(b);
     setShowCancelTimerModal(true);
   };
-
-  if (authChecking) {
-    return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-4 text-slate-200">
-        <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-3xl text-amber-400 mb-4 animate-pulse">
-          <FileSpreadsheet className="w-10 h-10" />
-        </div>
-        <div className="w-6 h-6 border-2 border-amber-500 border-t-transparent rounded-full animate-spin mb-3" />
-        <h3 className="text-sm font-bold text-white">Loading Biller Portal...</h3>
-        <p className="text-xs text-slate-400 mt-1">Connecting to US International billing services</p>
-      </div>
-    );
-  }
 
   return (
     <div
@@ -4240,19 +4241,24 @@ export default function BillerPortalPage() {
           {/* Quick Container Pills */}
           <div className="flex items-center space-x-2 overflow-x-auto pb-1 scrollbar-thin">
             <span className="text-[11px] text-slate-500 font-semibold flex-shrink-0">Recent Containers:</span>
-            {containersList.slice(0, 7).map((c) => (
-              <button
-                key={c.container}
-                onClick={() => setSelectedDownloadContainer(c.container)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition flex-shrink-0 ${
-                  selectedDownloadContainer.toLowerCase() === c.container.toLowerCase()
-                    ? 'bg-amber-500 text-slate-950 font-black'
-                    : 'bg-slate-800 text-slate-300 hover:text-white border border-slate-700'
-                }`}
-              >
-                {c.container}
-              </button>
-            ))}
+            {containersList.slice(0, 7).map((c) => {
+              const cName = c?.container || c?.containerNumber || '';
+              if (!cName) return null;
+              const isSelected = (selectedDownloadContainer || '').toLowerCase() === cName.toLowerCase();
+              return (
+                <button
+                  key={cName}
+                  onClick={() => setSelectedDownloadContainer(cName)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition flex-shrink-0 ${
+                    isSelected
+                      ? 'bg-amber-500 text-slate-950 font-black'
+                      : 'bg-slate-800 text-slate-300 hover:text-white border border-slate-700'
+                  }`}
+                >
+                  {cName}
+                </button>
+              );
+            })}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] text-slate-400 pt-1 border-t border-slate-800">
@@ -4970,20 +4976,25 @@ export default function BillerPortalPage() {
 
                     {/* Quick chips for top containers */}
                     <div className="flex items-center space-x-1.5 overflow-x-auto pt-1 pb-0.5 scrollbar-thin">
-                      {containersList.slice(0, 5).map((c) => (
-                        <button
-                          key={c.container}
-                          type="button"
-                          onClick={() => handleSingleContainerChange(c.container)}
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold transition flex-shrink-0 ${
-                            singleContainer.toLowerCase() === c.container.toLowerCase()
-                              ? 'bg-amber-500 text-slate-950'
-                              : 'bg-slate-800 text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          {c.container}
-                        </button>
-                      ))}
+                      {containersList.slice(0, 5).map((c) => {
+                        const cName = c?.container || c?.containerNumber || '';
+                        if (!cName) return null;
+                        const isSelected = (singleContainer || '').toLowerCase() === cName.toLowerCase();
+                        return (
+                          <button
+                            key={cName}
+                            type="button"
+                            onClick={() => handleSingleContainerChange(cName)}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold transition flex-shrink-0 ${
+                              isSelected
+                                ? 'bg-amber-500 text-slate-950'
+                                : 'bg-slate-800 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {cName}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -5472,8 +5483,8 @@ export default function BillerPortalPage() {
                       >
                         <option value="">-- Choose Item from List --</option>
                         {selectedCargoDropdown &&
-                          !markaCargoItems.some((it) => it.description.toLowerCase() === selectedCargoDropdown.toLowerCase()) &&
-                          !COMMON_COMMODITIES.some((c) => c.name.toLowerCase() === selectedCargoDropdown.toLowerCase()) && (
+                          !markaCargoItems.some((it) => (it.description || '').toLowerCase() === (selectedCargoDropdown || '').toLowerCase()) &&
+                          !COMMON_COMMODITIES.some((c) => (c.name || '').toLowerCase() === (selectedCargoDropdown || '').toLowerCase()) && (
                             <option value={selectedCargoDropdown}>
                               ★ {selectedCargoDropdown} (From Dispatch Request / Active Item)
                             </option>
@@ -5526,7 +5537,7 @@ export default function BillerPortalPage() {
                             type="button"
                             onClick={() => handleChooseCargoItem(it.description, it.hsnCode)}
                             className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition shrink-0 ${
-                              lineDescription.toLowerCase() === it.description.toLowerCase()
+                              (lineDescription || '').toLowerCase() === (it?.description || '').toLowerCase()
                                 ? 'bg-cyan-500 text-slate-950 font-black'
                                 : 'bg-slate-800 text-cyan-300 hover:bg-slate-700'
                             }`}
@@ -6855,11 +6866,11 @@ export default function BillerPortalPage() {
                             </div>
                             {b.autoCancelScheduledAt && !b.autoCancelExecuted && b.eWayBillStatus !== 'CANCELLED' && (
                               <span
-                                title={`🤖 Auto-cancel scheduled by AI Agent for ${new Date(b.autoCancelScheduledAt).toLocaleString('en-IN')}`}
+                                title={`🤖 Auto-cancel scheduled by AI Agent for ${formatScheduledDateTime(b.autoCancelScheduledAt)}`}
                                 className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded bg-red-950/80 border border-red-500/50 text-red-300 text-[9px] font-bold animate-pulse"
                               >
                                 <Clock className="w-2.5 h-2.5 text-red-400" />
-                                <span>Cancel: {new Date(b.autoCancelScheduledAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</span>
+                                <span>Cancel: {formatScheduledTime(b.autoCancelScheduledAt)}</span>
                               </span>
                             )}
                             <button
@@ -7057,7 +7068,7 @@ export default function BillerPortalPage() {
                             <button
                               type="button"
                               onClick={() => handleOpenCancelTimerModal(b)}
-                              title={b.autoCancelScheduledAt ? `Auto-cancel scheduled for ${new Date(b.autoCancelScheduledAt).toLocaleString('en-IN')}` : 'Set E-Way Bill Cancellation Time Limit'}
+                              title={b.autoCancelScheduledAt ? `Auto-cancel scheduled for ${formatScheduledDateTime(b.autoCancelScheduledAt)}` : 'Set E-Way Bill Cancellation Time Limit'}
                               className={`p-1.5 rounded-lg transition flex items-center space-x-1 border ${
                                 b.autoCancelScheduledAt && !b.autoCancelExecuted && b.eWayBillStatus !== 'CANCELLED'
                                   ? 'bg-amber-950/80 border-amber-500 text-amber-300'
@@ -7169,7 +7180,7 @@ export default function BillerPortalPage() {
                       {b.autoCancelScheduledAt && !b.autoCancelExecuted && b.eWayBillStatus !== 'CANCELLED' && (
                         <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full bg-red-950/80 border border-red-500/50 text-red-300 text-[10px] font-bold animate-pulse">
                           <Clock className="w-3 h-3 text-red-400" />
-                          <span>Cancel: {new Date(b.autoCancelScheduledAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</span>
+                          <span>Cancel: {formatScheduledTime(b.autoCancelScheduledAt)}</span>
                         </span>
                       )}
                     </div>

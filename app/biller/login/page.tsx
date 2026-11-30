@@ -33,7 +33,7 @@ export default function BillerLoginPage() {
     getSavedMobileSession().then((sess) => {
       if (isMounted && sess.token && sess.role) {
         if (sess.role === 'biller' || sess.role === 'developer' || sess.role === 'admin') {
-          router.replace('/biller');
+          window.location.href = '/biller';
         }
       }
     });
@@ -83,8 +83,8 @@ export default function BillerLoginPage() {
         console.warn('Failed to save mobile session bridge:', err);
       }
 
-      // Redirect directly to Biller Portal
-      router.replace('/biller');
+      // Redirect directly to Biller Portal with full page session activation
+      window.location.href = '/biller';
     } catch (err: any) {
       setError(err?.message || 'Login network error. Please try again.');
       setIsLoading(false);
@@ -137,47 +137,55 @@ export default function BillerLoginPage() {
           <form onSubmit={handleLogin} className="space-y-4">
             {/* Username Input */}
             <div>
-              <label className="text-xs font-bold text-slate-300 block mb-1.5">
-                Biller Username *
+              <label htmlFor="biller-username" className="text-xs font-bold text-slate-300 block mb-1.5">
+                Biller Username <span className="text-amber-400">*</span>
               </label>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-500">
-                  <User className="w-4 h-4" />
+                  <User className="w-4 h-4 text-slate-400" />
                 </div>
                 <input
+                  id="biller-username"
+                  name="username"
                   type="text"
                   autoCapitalize="none"
                   autoCorrect="off"
+                  autoComplete="username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="e.g. biller or your username"
-                  className="w-full pl-10 pr-4 py-3 bg-slate-950 border border-slate-700 focus:border-amber-400 focus:ring-2 focus:ring-amber-500/30 rounded-2xl text-sm text-white placeholder-slate-500 outline-none transition"
+                  placeholder="Enter Biller username (e.g. biller)"
+                  className="w-full pl-10 pr-4 py-3.5 sm:py-3 bg-slate-950 border border-slate-700 focus:border-amber-400 focus:ring-2 focus:ring-amber-500/30 rounded-2xl text-base sm:text-sm text-white placeholder-slate-500 outline-none transition touch-manipulation font-medium"
                   required
+                  autoFocus
                 />
               </div>
             </div>
 
             {/* Password Input */}
             <div>
-              <label className="text-xs font-bold text-slate-300 block mb-1.5">
-                Password *
+              <label htmlFor="biller-password" className="text-xs font-bold text-slate-300 block mb-1.5">
+                Password <span className="text-amber-400">*</span>
               </label>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-500">
-                  <Lock className="w-4 h-4" />
+                  <Lock className="w-4 h-4 text-slate-400" />
                 </div>
                 <input
+                  id="biller-password"
+                  name="password"
                   type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full pl-10 pr-11 py-3 bg-slate-950 border border-slate-700 focus:border-amber-400 focus:ring-2 focus:ring-amber-500/30 rounded-2xl text-sm text-white placeholder-slate-500 outline-none transition"
+                  placeholder="Enter your password"
+                  className="w-full pl-10 pr-12 py-3.5 sm:py-3 bg-slate-950 border border-slate-700 focus:border-amber-400 focus:ring-2 focus:ring-amber-500/30 rounded-2xl text-base sm:text-sm text-white placeholder-slate-500 outline-none transition touch-manipulation font-medium"
                   required
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-white"
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute inset-y-0 right-0 pr-3.5 pl-2 flex items-center text-slate-400 hover:text-white touch-manipulation"
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -188,7 +196,7 @@ export default function BillerLoginPage() {
             <button
               type="submit"
               disabled={isLoading}
-              className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 disabled:opacity-50 text-slate-950 font-black text-sm transition shadow-xl shadow-amber-500/25 flex items-center justify-center space-x-2 cursor-pointer active:scale-[0.99]"
+              className="w-full py-4 sm:py-3.5 px-4 rounded-2xl bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 disabled:opacity-50 text-slate-950 font-black text-sm sm:text-base transition shadow-xl shadow-amber-500/25 flex items-center justify-center space-x-2 cursor-pointer active:scale-[0.98] touch-manipulation"
             >
               <span>{isLoading ? 'Signing in...' : 'Sign In to Biller Portal'}</span>
               <ArrowRight className="w-4 h-4 stroke-[3]" />
