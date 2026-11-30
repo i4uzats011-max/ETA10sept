@@ -53,6 +53,11 @@ interface IComparisonRow {
   failureReason?: string;
   remarksAutoSynced?: boolean;
   isConfirmed?: boolean;
+  mlPredictedPortDate?: string;
+  mlPredictedEta?: string;
+  mlConfidence?: number;
+  mlNewsRiskScore?: number;
+  mlMethod?: string;
 }
 
 interface IFailureItem {
@@ -476,6 +481,12 @@ export default function ContainerTrackingAgentComparison() {
                               </span>
                             ) : null}
                           </div>
+                          {row.mlPredictedPortDate && row.mlPredictedPortDate !== 'Pending' && (
+                            <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-50 border border-red-300 text-[10px] font-black font-mono text-red-600">
+                              <span>ML Port:</span>
+                              <span>{row.mlPredictedPortDate}</span>
+                            </div>
+                          )}
                         </td>
 
                         {/* 4. Destination Port Name: Sea Port + Final Dry Port */}
@@ -496,7 +507,7 @@ export default function ContainerTrackingAgentComparison() {
                           )}
                         </td>
 
-                        {/* ETA: Port Date + Buffer */}
+                        {/* ETA: Port Date + Buffer + ML Estimate */}
                         <td className="py-3 px-3 bg-blue-50/30">
                           <div className="text-[10px] text-slate-500 font-mono">Current: {row.dbEta}</div>
                           <div className="text-xs font-bold text-blue-700 font-mono flex items-center gap-1 mt-0.5">
@@ -505,6 +516,12 @@ export default function ContainerTrackingAgentComparison() {
                               {row.suggestedEta}
                             </span>
                           </div>
+                          {row.mlPredictedEta && row.mlPredictedEta !== 'Pending' && (
+                            <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-50 border border-red-300 text-[10px] font-black font-mono text-red-600">
+                              <span>ML ETA:</span>
+                              <span>{row.mlPredictedEta}</span>
+                            </div>
+                          )}
                         </td>
 
                         {/* Milestone Timeline Remarks */}

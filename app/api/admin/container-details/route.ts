@@ -5,6 +5,7 @@ import Shipment from '@/models/Shipment';
 import { isAdminAuthenticated } from '@/lib/auth';
 import { isRailOutDestination, calculateContainerEtaDates, addFilingBufferDays, calculateRailTransitInfo } from '@/lib/dateUtils';
 import { computeContainerStatus } from '@/lib/containerStatus';
+import { buildHistoricalCarrierStats, buildNewsFeatureContext, predictProperEta } from '@/lib/etaPredictionModel';
 
 export const dynamic = 'force-dynamic';
 
@@ -87,6 +88,17 @@ export async function GET(req: NextRequest) {
       remarks: remarksList,
     }).status;
 
+    const [newsCtx, histStats] = await Promise.all([
+      buildNewsFeatureContext(14).catch(() => ({
+        newsCount: 0, hasCustomsNews: false, hasCongestionNews: false, hasRedSeaOrLineNews: false,
+        hasWeatherOrRailNews: false, newsRiskScore: 0, newsDelayAdjustmentDays: 0, newsSnapshot: [],
+      })),
+      buildHistoricalCarrierStats().catch(() => ({
+        byKey: new Map(), globalAvgOceanDays: 22, globalDeliveredCount: 0,
+      })),
+    ]);
+    const mlPrediction = predictProperEta(doc, histStats, newsCtx);
+
     return NextResponse.json({
       container: doc.container,
       containerNumber: doc.containerNumber || '',
@@ -108,6 +120,14 @@ export async function GET(req: NextRequest) {
       isDelivered: Boolean(doc.isDelivered),
       shipmentCount: doc.shipmentCount || 0,
       remarks: remarksList,
+      mlPredictedPortDate: mlPrediction.mlPredictedPortDate,
+      mlPredictedEta: mlPrediction.modelPredictedEta,
+      mlConfidence: mlPrediction.modelConfidence,
+      mlNewsRiskScore: mlPrediction.newsRiskScore,
+      mlMethod: mlPrediction.modelMethod,
+      mlFactors: mlPrediction.modelFactors,
+      transportMode: mlPrediction.transportMode,
+      currentTransportMode: mlPrediction.currentTransportMode,
     });
   } catch (error: any) {
     return NextResponse.json({ error: error?.message || 'Failed to fetch details' }, { status: 500 });

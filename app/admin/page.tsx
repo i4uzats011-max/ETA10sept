@@ -306,6 +306,10 @@ export default function AdminDashboardPage() {
   const [manualActualEtaDate, setManualActualEtaDate] = useState('');
   const [manualGraceEtaDate, setManualGraceEtaDate] = useState('');
   const [manualEtaDateInput, setManualEtaDateInput] = useState('');
+  const [mlPredictedPortDate, setMlPredictedPortDate] = useState('');
+  const [mlPredictedEta, setMlPredictedEta] = useState('');
+  const [mlConfidence, setMlConfidence] = useState<number | null>(null);
+  const [mlNewsRiskScore, setMlNewsRiskScore] = useState<number | null>(null);
   const [manualBufferDays, setManualBufferDays] = useState(7);
   const [manualStatusInput, setManualStatusInput] = useState('In Transit');
   const [manualDeliveryDate, setManualDeliveryDate] = useState('');
@@ -553,6 +557,10 @@ export default function AdminDashboardPage() {
     setContainerRemarks([]);
     setRemarkTextInput('');
     setRemarkFeedback(null);
+    setMlPredictedPortDate('');
+    setMlPredictedEta('');
+    setMlConfidence(null);
+    setMlNewsRiskScore(null);
     if (!alias) return;
 
     try {
@@ -597,6 +605,10 @@ export default function AdminDashboardPage() {
         if (data.etaBufferDays !== undefined) setManualBufferDays(data.etaBufferDays);
         setManualEtaLastUpdated(data.etaUpdatedAt || data.lastApiSync || null);
         setContainerRemarks(data.remarks || []);
+        setMlPredictedPortDate(data.mlPredictedPortDate || '');
+        setMlPredictedEta(data.mlPredictedEta || '');
+        setMlConfidence(typeof data.mlConfidence === 'number' ? data.mlConfidence : null);
+        setMlNewsRiskScore(typeof data.mlNewsRiskScore === 'number' ? data.mlNewsRiskScore : null);
       }
     } catch {
       // Fallback
@@ -2520,6 +2532,18 @@ export default function AdminDashboardPage() {
                   <p className="text-[11px] text-blue-800">
                     Physical arrival date of the carrier vessel at destination port in India.
                   </p>
+                  {mlPredictedPortDate && mlPredictedPortDate !== 'Pending' && (
+                    <div className="mt-2 px-3 py-1.5 rounded-xl bg-red-50 border border-red-300 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-black text-red-600">
+                        🤖 ML Estimated Port Date: <span className="font-mono">{formatGlobalDate(mlPredictedPortDate)}</span> ({mlPredictedPortDate})
+                      </span>
+                      {mlConfidence !== null && (
+                        <span className="text-[10px] font-bold text-red-600 bg-white px-1.5 py-0.5 rounded border border-red-200">
+                          {Math.round(mlConfidence * 100)}% conf
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* 2. MANUAL GRACE DATE / FINAL CUSTOMER ETA */}
@@ -2641,6 +2665,18 @@ export default function AdminDashboardPage() {
                             </div>
                           </div>
                         )}
+                        {mlPredictedEta && mlPredictedEta !== 'Pending' && (
+                          <div className="mt-2 px-3 py-1.5 rounded-xl bg-red-50 border border-red-300 flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-black text-red-600">
+                              🤖 ML Estimated ETA: <span className="font-mono">{formatGlobalDate(mlPredictedEta)}</span> ({mlPredictedEta})
+                            </span>
+                            {mlNewsRiskScore !== null && (
+                              <span className="text-[10px] font-bold text-red-600 bg-white px-1.5 py-0.5 rounded border border-red-200">
+                                News Risk: {mlNewsRiskScore}/100
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </>
                     );
                   })()}
@@ -2648,21 +2684,39 @@ export default function AdminDashboardPage() {
               </div>
 
               {/* Live Date Calculation Summary Banner */}
-              {(manualActualEtaDate || manualGraceEtaDate) && (
-                <div className="p-3.5 bg-slate-900 text-white rounded-xl text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-xs">
-                  <div className="flex items-center space-x-2">
-                    <span className="text-amber-400 font-bold">🚢 Vessel Port Arrival:</span>
-                    <span className="font-mono font-bold">
-                      {manualActualEtaDate ? formatGlobalDate(manualActualEtaDate) : 'Not Set'}
-                    </span>
+              {(manualActualEtaDate || manualGraceEtaDate || (mlPredictedPortDate && mlPredictedPortDate !== 'Pending') || (mlPredictedEta && mlPredictedEta !== 'Pending')) && (
+                <div className="p-3.5 bg-slate-900 text-white rounded-xl text-xs flex flex-col gap-2 shadow-xs">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-center space-x-2">
+                      <span className="text-amber-400 font-bold">🚢 Vessel Port Arrival:</span>
+                      <span className="font-mono font-bold">
+                        {manualActualEtaDate ? formatGlobalDate(manualActualEtaDate) : 'Not Set'}
+                      </span>
+                    </div>
+                    <div className="text-slate-400 hidden sm:inline">➔</div>
+                    <div className="flex items-center space-x-2">
+                      <span className="text-emerald-400 font-bold">📦 Customer Grace Delivery:</span>
+                      <span className="font-mono font-bold">
+                        {manualGraceEtaDate ? formatGlobalDate(manualGraceEtaDate) : 'Not Set'}
+                      </span>
+                    </div>
                   </div>
-                  <div className="text-slate-400 hidden sm:inline">➔</div>
-                  <div className="flex items-center space-x-2">
-                    <span className="text-emerald-400 font-bold">📦 Customer Grace Delivery:</span>
-                    <span className="font-mono font-bold">
-                      {manualGraceEtaDate ? formatGlobalDate(manualGraceEtaDate) : 'Not Set'}
-                    </span>
-                  </div>
+                  {(mlPredictedPortDate && mlPredictedPortDate !== 'Pending') || (mlPredictedEta && mlPredictedEta !== 'Pending') ? (
+                    <div className="pt-2 border-t border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-red-400">
+                      <div className="flex items-center space-x-2">
+                        <span className="font-black text-red-400">🤖 ML Port Date (Model):</span>
+                        <span className="font-mono font-black text-red-400">
+                          {mlPredictedPortDate && mlPredictedPortDate !== 'Pending' ? formatGlobalDate(mlPredictedPortDate) : 'Pending'}
+                        </span>
+                      </div>
+                      <div className="flex items-center space-x-2">
+                        <span className="font-black text-red-400">🤖 ML ETA (Model):</span>
+                        <span className="font-mono font-black text-red-400">
+                          {mlPredictedEta && mlPredictedEta !== 'Pending' ? formatGlobalDate(mlPredictedEta) : 'Pending'}
+                        </span>
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
               )}
 

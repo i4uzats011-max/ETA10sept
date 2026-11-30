@@ -11,6 +11,7 @@ import {
   calculateRailTransitInfo,
   calculateContainerEtaDates,
 } from '@/lib/dateUtils';
+import { recordDailyEtaTrainingSnapshots, buildHistoricalCarrierStats, buildNewsFeatureContext, predictProperEta } from '@/lib/etaPredictionModel';
 
 export { isRailOutDestinationUtil as isRailOutDestination };
 
@@ -77,6 +78,11 @@ export interface IAgentTrackResult {
   remarksAutoSynced?: boolean;
   lastScrapedAt: Date;
   isConfirmed?: boolean;
+  mlPredictedPortDate?: string;
+  mlPredictedEta?: string;
+  mlConfidence?: number;
+  mlNewsRiskScore?: number;
+  mlMethod?: string;
 }
 
 export interface ITrackingAgentRunSummary {
@@ -424,6 +430,16 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
     .sort({ loadingDate: -1, createdAt: -1 })
     .lean();
 
+  const [newsCtx, histStats] = await Promise.all([
+    buildNewsFeatureContext(14).catch(() => ({
+      newsCount: 0, hasCustomsNews: false, hasCongestionNews: false, hasRedSeaOrLineNews: false,
+      hasWeatherOrRailNews: false, newsRiskScore: 0, newsDelayAdjustmentDays: 0, newsSnapshot: [],
+    })),
+    buildHistoricalCarrierStats().catch(() => ({
+      byKey: new Map(), globalAvgOceanDays: 22, globalDeliveredCount: 0,
+    })),
+  ]);
+
   const results: IAgentTrackResult[] = [];
   const failures: Array<{ containerNumber: string; internalContainer: string; reason: string; timestamp: Date }> = [];
 
@@ -620,6 +636,12 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         (c.portDate === resolvedPortDate || varianceDays === 0)
       );
 
+      const mlPred = predictProperEta(
+        { ...c, loadingDate: agentLoadDate || dbLoadDate, shippingLine: agentCarrier },
+        histStats,
+        newsCtx
+      );
+
       results.push({
         containerId: String(c._id),
         internalContainer: c.container || 'CONT',
@@ -657,6 +679,11 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         remarksAutoSynced: true,
         lastScrapedAt: now,
         isConfirmed: isDateAutoMatched,
+        mlPredictedPortDate: mlPred.mlPredictedPortDate,
+        mlPredictedEta: mlPred.modelPredictedEta,
+        mlConfidence: mlPred.modelConfidence,
+        mlNewsRiskScore: mlPred.newsRiskScore,
+        mlMethod: mlPred.modelMethod,
       });
     } catch (err: any) {
       failures.push({
@@ -698,6 +725,11 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
   stagedComparisonResults = results;
   stagedFailureList = failures;
   lastRunTimestamp = now.toISOString();
+
+  // Record daily ML feature snapshots (Shipping Line, Loading Date, Warehouse, ETA, News) non-blockingly
+  recordDailyEtaTrainingSnapshots({ recordedSource: 'tracking_agent_run' }).catch((err) => {
+    console.warn('[TrackingAgent] ML Snapshot record skipped:', err?.message);
+  });
 
   return {
     runAt: lastRunTimestamp,
@@ -868,6 +900,21 @@ export async function trackSingleContainer(targetContainerNo: string): Promise<I
     (c.portDate === resolvedPortDate || varianceDays === 0)
   );
 
+  const [singleNewsCtx, singleHistStats] = await Promise.all([
+    buildNewsFeatureContext(14).catch(() => ({
+      newsCount: 0, hasCustomsNews: false, hasCongestionNews: false, hasRedSeaOrLineNews: false,
+      hasWeatherOrRailNews: false, newsRiskScore: 0, newsDelayAdjustmentDays: 0, newsSnapshot: [],
+    })),
+    buildHistoricalCarrierStats().catch(() => ({
+      byKey: new Map(), globalAvgOceanDays: 22, globalDeliveredCount: 0,
+    })),
+  ]);
+  const singleMlPred = predictProperEta(
+    { ...c, loadingDate: agentLoadDate || dbLoadDate, shippingLine: agentCarrier },
+    singleHistStats,
+    singleNewsCtx
+  );
+
   const trackResult: IAgentTrackResult = {
     containerId: String(c._id),
     internalContainer: c.container || 'CONT',
@@ -905,6 +952,11 @@ export async function trackSingleContainer(targetContainerNo: string): Promise<I
     remarksAutoSynced: true,
     lastScrapedAt: now,
     isConfirmed: isDateAutoMatched,
+    mlPredictedPortDate: singleMlPred.mlPredictedPortDate,
+    mlPredictedEta: singleMlPred.modelPredictedEta,
+    mlConfidence: singleMlPred.modelConfidence,
+    mlNewsRiskScore: singleMlPred.newsRiskScore,
+    mlMethod: singleMlPred.modelMethod,
   };
 
   // Update in-memory staged results: replace or append
