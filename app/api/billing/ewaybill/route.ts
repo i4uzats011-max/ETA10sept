@@ -10,6 +10,7 @@ import {
   updateEwayBillVehicle,
   cancelEwayBill,
   updateEwayBillTransporter,
+  testEwayCredentials,
   sanitizeVehicleNumber,
 } from '@/lib/ewayBillService';
 import { recordEditLog } from '@/lib/auditLog';
@@ -130,6 +131,28 @@ export async function POST(req: NextRequest) {
           isDefault: profile.isDefault,
         },
       });
+    }
+
+    // ----------------------------------------------------
+    // Action 1b: Free Credentials Verification (Zero credits)
+    // ----------------------------------------------------
+    if (action === 'test_credentials') {
+      const { credentialId, gstin: rawGstin, gstin_username: rawUsername, password: rawPassword } = body;
+      let gstin = (rawGstin || '').trim().toUpperCase();
+      let gstin_username = (rawUsername || '').trim();
+      let password = (rawPassword || '').trim();
+
+      if (credentialId) {
+        const saved = await EwayCredential.findById(credentialId);
+        if (saved) {
+          gstin = saved.gstin;
+          gstin_username = saved.gstin_username;
+          password = saved.password || password;
+        }
+      }
+
+      const testRes = await testEwayCredentials({ gstin, gstin_username, password });
+      return NextResponse.json(testRes, { status: testRes.success ? 200 : 400 });
     }
 
     // ----------------------------------------------------

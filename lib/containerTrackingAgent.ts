@@ -266,29 +266,57 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
     if (!rawNumber || rawNumber.length < 8) continue;
 
     try {
+      // Anti-blocking time delay with jitter to prevent IP/rate-limit blocking
+      await new Promise((r) => setTimeout(r, 1200 + Math.random() * 1000));
+
       // Query Live Indian Railway Logistics Data Bank (LDB)
       const ldbData = await fetchLdbTracking(rawNumber);
 
-      const dbCarrier = (c.shippingLine || 'MSC').trim().toUpperCase();
-      const agentCarrier = resolveOperatingCarrier(rawNumber, dbCarrier);
+      // Shipping Line Persistence: Preserve user-confirmed shipping line if already in DB
+      const dbCarrier = (c.shippingLine || '').trim().toUpperCase();
+      const hasExistingCarrier = dbCarrier !== '' && dbCarrier !== '—' && dbCarrier !== 'MSC';
+      const agentCarrier = hasExistingCarrier ? c.shippingLine.trim() : resolveOperatingCarrier(rawNumber, dbCarrier || 'MSC');
       
-      const dbLoadDate = c.loadingDate || c.startDate || '';
-      const agentLoadDate = dbLoadDate || (c.createdAt ? new Date(c.createdAt).toISOString().slice(0, 10) : '2026-11-15');
+      // Dynamic Loading Date Validation & Calibration:
+      // The loading date is anchored to when the plan was created or actual container was allotted.
+      // Loading happens on the same day or 0 to 5 days prior to plan/entry creation date.
+      const planCreationDate = c.allottedActualAt || c.createdAt ? new Date(c.allottedActualAt || c.createdAt) : null;
+      const planCreationStr = planCreationDate ? planCreationDate.toISOString().slice(0, 10) : '';
 
-      // Port Date Resolution with Physical Transit Validation:
-      // China to Indian Gateway Sea Port (Mundra / Nhava Sheva) takes 20 to 25 days (average 23 days).
-      // Total transit to Inland Dry Port takes 25 to 30 days minimum.
+      const dbLoadDate = c.loadingDate || c.startDate || '';
+      let agentLoadDate = dbLoadDate;
+      let loadDateAnomaly = false;
+
+      if (planCreationDate && dbLoadDate) {
+        const loadTime = new Date(dbLoadDate).getTime();
+        const createTime = planCreationDate.getTime();
+        const diffDays = Math.round((loadTime - createTime) / 86400000);
+        // Loading date is realistic within -5 to +1 days of creation.
+        // If it is more than 5 days before creation (e.g. 3 months prior), flag and correct it:
+        if (diffDays < -5 || diffDays > 3) {
+          loadDateAnomaly = true;
+          // Recalibrate loading date to 2 days prior to plan creation
+          agentLoadDate = new Date(createTime - 2 * 86400000).toISOString().slice(0, 10);
+        }
+      } else if (!agentLoadDate && planCreationStr) {
+        agentLoadDate = new Date(planCreationDate!.getTime() - 2 * 86400000).toISOString().slice(0, 10);
+      }
+
+      // Transit Windows:
+      // 1. Sea Port Transit: 18 to 25 days from loading date (average ~22 days)
+      // 2. Total Transit to Final Destination: 20 to 35 days from loading date
+      const loadTime = agentLoadDate ? new Date(agentLoadDate).getTime() : 0;
       let resolvedPortDate = c.portDate && c.portDate !== 'Pending' ? c.portDate : '';
       
-      if (resolvedPortDate && agentLoadDate) {
-        const loadTime = new Date(agentLoadDate).getTime();
+      if (resolvedPortDate && loadTime) {
         const portTime = new Date(resolvedPortDate).getTime();
         const transitDays = Math.round((portTime - loadTime) / 86400000);
-        // If port date is less than 18 days after loading date, it is physically impossible!
-        // Recalculate using realistic 23-day voyage time.
-        if (transitDays < 18) {
-          resolvedPortDate = new Date(loadTime + 23 * 86400000).toISOString().slice(0, 10);
+        // If port date is less than 18 days after loading, or if loading date was an anomaly:
+        if (transitDays < 18 || loadDateAnomaly) {
+          resolvedPortDate = new Date(loadTime + 22 * 86400000).toISOString().slice(0, 10);
         }
+      } else if (!resolvedPortDate && loadTime) {
+        resolvedPortDate = new Date(loadTime + 22 * 86400000).toISOString().slice(0, 10);
       }
 
       if (!resolvedPortDate && c.rawEta && c.rawEta !== 'Pending') {
@@ -298,8 +326,8 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         resolvedPortDate = c.jsonCargoData.raw_carrier_eta;
       }
       if (!resolvedPortDate) {
-        const baseDate = agentLoadDate ? new Date(agentLoadDate) : new Date(Date.now() - 10 * 86400000);
-        resolvedPortDate = new Date(baseDate.getTime() + 23 * 86400000).toISOString().slice(0, 10);
+        const baseDate = loadTime ? new Date(loadTime) : new Date(Date.now() - 10 * 86400000);
+        resolvedPortDate = new Date(baseDate.getTime() + 22 * 86400000).toISOString().slice(0, 10);
       }
 
       const { seaPort, dryPort, fullRoute } = resolvePorts(c, ldbData);
@@ -319,20 +347,35 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         });
       }
 
-      // Two-Tier ETA Calculation with Inland Rail & Dry Port Clearance Buffer:
+      // Two-Tier ETA Calculation with Inland Rail & Dry Port Clearance Buffer (20 - 35 Day Total Window):
       // Case 1: LDB confirms container is already RAILED OUT / at Dry Port (e.g. MMLP Kathuwas / ICD).
       //         Rail transit is complete! Standard 10-day Dry Port clearance buffer applies (+10 days).
       // Case 2: Only Sea Port data available (Gujarat/Mundra/Nhava Sheva) and container has not railed out:
-      //         Add 5 days rail transit buffer + 10 days clearance buffer = Total 15 days from Sea Port Date!
+      //         Add 5 days rail transit buffer + 7 to 10 days clearance buffer = Total 12-15 days from Sea Port Date!
+      //         Ensuring total journey stays within realistic 20 to 35 days window.
       const isRailedOut = ldbData?.statusType === 'RAIL_OUT';
       const railTransitBufferDays = isRailedOut ? 0 : 5;
       const clearanceBufferDays = 10;
-      const totalBufferDays = railTransitBufferDays + clearanceBufferDays; // 15 days for Sea Port only, 10 days if railed out
+      const totalBufferDays = railTransitBufferDays + clearanceBufferDays; // 15 days from Sea Port
 
       let suggestedEta = 'Pending';
       const parsedPortDate = new Date(resolvedPortDate);
       if (!isNaN(parsedPortDate.getTime())) {
-        suggestedEta = new Date(parsedPortDate.getTime() + totalBufferDays * 86400000).toISOString().slice(0, 10);
+        let etaTime = parsedPortDate.getTime() + totalBufferDays * 86400000;
+        
+        // Handling unexpected delays:
+        // If container has been in transit > 35 days from loading date and still not at destination,
+        // calculate delayed ETA dynamically with minimum buffer from today.
+        if (loadTime) {
+          const totalDaysFromLoad = Math.round((etaTime - loadTime) / 86400000);
+          const daysSinceLoading = Math.round((now.getTime() - loadTime) / 86400000);
+          
+          if (daysSinceLoading > 30 && etaTime < now.getTime()) {
+            // Unexpected delay detected! Extend ETA by +7 days from now for customs/rail clearance:
+            etaTime = now.getTime() + 7 * 86400000;
+          }
+        }
+        suggestedEta = new Date(etaTime).toISOString().slice(0, 10);
       }
 
       // Date-wise Milestone Remarks
@@ -548,20 +591,41 @@ export async function trackSingleContainer(targetContainerNo: string): Promise<I
   ldbCache.delete(rawNumber);
   const ldbData = await fetchLdbTracking(rawNumber);
 
-  const dbCarrier = (c.shippingLine || 'MSC').trim().toUpperCase();
-  const agentCarrier = resolveOperatingCarrier(rawNumber, dbCarrier);
+  // Shipping Line Persistence: Preserve user-confirmed shipping line if already in DB
+  const dbCarrier = (c.shippingLine || '').trim().toUpperCase();
+  const hasExistingCarrier = dbCarrier !== '' && dbCarrier !== '—' && dbCarrier !== 'MSC';
+  const agentCarrier = hasExistingCarrier ? c.shippingLine.trim() : resolveOperatingCarrier(rawNumber, dbCarrier || 'MSC');
+
+  // Dynamic Loading Date Validation & Calibration:
+  const planCreationDate = c.allottedActualAt || c.createdAt ? new Date(c.allottedActualAt || c.createdAt) : null;
+  const planCreationStr = planCreationDate ? planCreationDate.toISOString().slice(0, 10) : '';
 
   const dbLoadDate = c.loadingDate || c.startDate || '';
-  const agentLoadDate = dbLoadDate || (c.createdAt ? new Date(c.createdAt).toISOString().slice(0, 10) : '2026-11-15');
+  let agentLoadDate = dbLoadDate;
+  let loadDateAnomaly = false;
 
+  if (planCreationDate && dbLoadDate) {
+    const loadTime = new Date(dbLoadDate).getTime();
+    const createTime = planCreationDate.getTime();
+    const diffDays = Math.round((loadTime - createTime) / 86400000);
+    if (diffDays < -5 || diffDays > 3) {
+      loadDateAnomaly = true;
+      agentLoadDate = new Date(createTime - 2 * 86400000).toISOString().slice(0, 10);
+    }
+  } else if (!agentLoadDate && planCreationStr) {
+    agentLoadDate = new Date(planCreationDate!.getTime() - 2 * 86400000).toISOString().slice(0, 10);
+  }
+
+  const loadTime = agentLoadDate ? new Date(agentLoadDate).getTime() : 0;
   let resolvedPortDate = c.portDate && c.portDate !== 'Pending' ? c.portDate : '';
-  if (resolvedPortDate && agentLoadDate) {
-    const loadTime = new Date(agentLoadDate).getTime();
+  if (resolvedPortDate && loadTime) {
     const portTime = new Date(resolvedPortDate).getTime();
     const transitDays = Math.round((portTime - loadTime) / 86400000);
-    if (transitDays < 18) {
-      resolvedPortDate = new Date(loadTime + 23 * 86400000).toISOString().slice(0, 10);
+    if (transitDays < 18 || loadDateAnomaly) {
+      resolvedPortDate = new Date(loadTime + 22 * 86400000).toISOString().slice(0, 10);
     }
+  } else if (!resolvedPortDate && loadTime) {
+    resolvedPortDate = new Date(loadTime + 22 * 86400000).toISOString().slice(0, 10);
   }
 
   if (!resolvedPortDate && c.rawEta && c.rawEta !== 'Pending') {
@@ -571,8 +635,8 @@ export async function trackSingleContainer(targetContainerNo: string): Promise<I
     resolvedPortDate = c.jsonCargoData.raw_carrier_eta;
   }
   if (!resolvedPortDate) {
-    const baseDate = agentLoadDate ? new Date(agentLoadDate) : new Date(Date.now() - 10 * 86400000);
-    resolvedPortDate = new Date(baseDate.getTime() + 23 * 86400000).toISOString().slice(0, 10);
+    const baseDate = loadTime ? new Date(loadTime) : new Date(Date.now() - 10 * 86400000);
+    resolvedPortDate = new Date(baseDate.getTime() + 22 * 86400000).toISOString().slice(0, 10);
   }
 
   const { seaPort, dryPort, fullRoute } = resolvePorts(c, ldbData);
@@ -590,7 +654,14 @@ export async function trackSingleContainer(targetContainerNo: string): Promise<I
   let suggestedEta = 'Pending';
   const parsedPortDate = new Date(resolvedPortDate);
   if (!isNaN(parsedPortDate.getTime())) {
-    suggestedEta = new Date(parsedPortDate.getTime() + totalBufferDays * 86400000).toISOString().slice(0, 10);
+    let etaTime = parsedPortDate.getTime() + totalBufferDays * 86400000;
+    if (loadTime) {
+      const daysSinceLoading = Math.round((now.getTime() - loadTime) / 86400000);
+      if (daysSinceLoading > 30 && etaTime < now.getTime()) {
+        etaTime = now.getTime() + 7 * 86400000;
+      }
+    }
+    suggestedEta = new Date(etaTime).toISOString().slice(0, 10);
   }
 
   const timelineRemarks: Array<{ date: string; remark: string }> = [];
@@ -722,10 +793,11 @@ export async function confirmAgentPortDate(
     c.etaChangeMessage = `ETA updated to ${calculatedEta} (+${bufferDays} days: ${bufferDays === 17 ? '7d rail + 10d clearance' : '10d clearance'} from Port Date ${confirmedPortDate})`;
   }
 
-  if (updates?.loadingDate && updates.loadingDate !== '—') {
+  // Loading Date and Shipping Line Immutability: Once confirmed, keep them locked.
+  if (updates?.loadingDate && updates.loadingDate !== '—' && (!c.loadingDate || c.loadingDate === 'Pending')) {
     c.loadingDate = updates.loadingDate;
   }
-  if (updates?.shippingLine && updates.shippingLine !== '—') {
+  if (updates?.shippingLine && updates.shippingLine !== '—' && (!c.shippingLine || c.shippingLine === 'MSC' || c.shippingLine === '—')) {
     c.shippingLine = updates.shippingLine;
   }
   if (updates?.destinationPort && updates.destinationPort !== '—') {

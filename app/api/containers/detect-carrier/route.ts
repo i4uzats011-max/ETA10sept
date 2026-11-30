@@ -86,11 +86,12 @@ export async function POST(req: NextRequest) {
       // Auto-register shipping line in ShippingLine collection
       await ensureShippingLineExists(detected);
 
-      // Check if carrier needs correction
-      const currentNorm = (item.existingCarrier || '').toUpperCase().replace(/[-\s]/g, '_');
-      const detectedNorm = detected.canonicalCode.toUpperCase().replace(/[-\s]/g, '_');
+      // Shipping Line Persistence: Do not overwrite an already confirmed, valid shipping line.
+      // Only assign if shippingLine is missing, empty, or default fallback.
+      const currentNorm = (item.existingCarrier || '').trim().toUpperCase().replace(/[-\s]/g, '_');
+      const isMissingCarrier = !currentNorm || currentNorm === 'DEFAULT' || currentNorm === '—';
 
-      if (!currentNorm || currentNorm !== detectedNorm) {
+      if (isMissingCarrier) {
         // Update Container
         await Container.updateOne(
           { _id: item.containerId },

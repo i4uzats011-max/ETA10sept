@@ -240,6 +240,52 @@ export default function EWayBillGeneratorModal({
     }
   };
 
+  // Test Credentials with government portal for free (0 credits)
+  const [isTestingCreds, setIsTestingCreds] = useState<boolean>(false);
+  const [testCredsMsg, setTestCredsMsg] = useState<{ success: boolean; message: string } | null>(null);
+
+  const handleTestCredentials = async () => {
+    if (!gstin.trim() || !username.trim() || !password.trim()) {
+      alert('Please enter GSTIN, API Username, and API Password to test.');
+      return;
+    }
+
+    setIsTestingCreds(true);
+    setTestCredsMsg(null);
+    setGeneralError(null);
+
+    try {
+      const res = await fetch('/api/billing/ewaybill', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'test_credentials',
+          credentialId: selectedProfileId || undefined,
+          gstin: gstin.trim().toUpperCase(),
+          gstin_username: username.trim(),
+          password: password.trim(),
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to verify API credentials on government portal.');
+      }
+
+      setTestCredsMsg({
+        success: true,
+        message: data.message || '✓ 100% Verified! GSP API credentials are valid and ready to generate E-Way Bills without OTP.',
+      });
+    } catch (err: any) {
+      setTestCredsMsg({
+        success: false,
+        message: err?.message || 'Credentials test failed. Please verify that GSP is set to "Chartered Information Systems Private Limited".',
+      });
+    } finally {
+      setIsTestingCreds(false);
+    }
+  };
+
   // Build current NIC payload from billData (Tab 1)
   const buildCurrentPayload = () => {
     const cleanVeh = sanitizeVehicleNumber(vehicleNumber || billData?.vehicleNumber || 'DL01AB1234');
@@ -1221,6 +1267,28 @@ export default function EWayBillGeneratorModal({
                     ))}
                   </div>
                 )}
+              </div>
+
+              {/* Official GSP Setup Guide Card */}
+              <div className="p-4 bg-gradient-to-r from-blue-950/70 via-indigo-950/60 to-slate-900 border-2 border-cyan-500/40 rounded-2xl text-xs space-y-2">
+                <div className="flex items-center space-x-2">
+                  <ShieldCheck className="w-5 h-5 text-cyan-400 shrink-0" />
+                  <strong className="text-white font-bold text-sm">GSP Setup Guide to Bypass OTP for E-Way Bills</strong>
+                </div>
+                <div className="text-[11px] text-slate-300 space-y-1.5 leading-relaxed">
+                  <p>
+                    To generate E-Way Bills automatically without needing mobile OTP every time, register a 1-time API User on <a href="https://ewaybillgst.gov.in" target="_blank" rel="noopener noreferrer" className="text-cyan-400 underline font-black">ewaybillgst.gov.in</a>:
+                  </p>
+                  <ol className="list-decimal pl-5 space-y-1 text-slate-300">
+                    <li>Log in at <strong>ewaybillgst.gov.in</strong> with your main admin credentials.</li>
+                    <li>In the left sidebar, click <strong>Registration</strong> ➔ <strong>For GSP</strong>.</li>
+                    <li>Click <strong>Send OTP</strong> and verify the OTP on mobile (needed only this once!).</li>
+                    <li>Click <strong>Add / New</strong>.</li>
+                    <li>Under GSP Name dropdown, select: <strong className="text-amber-300 bg-amber-950 px-2 py-0.5 rounded border border-amber-500/40 font-mono">Chartered Information Systems Private Limited</strong>.</li>
+                    <li>Create your <strong>API Username</strong> (add suffix like <code>api01</code>) and an alphanumeric <strong>API Password</strong> (letters and digits only, no special characters).</li>
+                    <li>Click <strong>Add</strong>. Then enter those exact credentials in the form below!</li>
+                  </ol>
+                </div>
               </div>
 
               {/* Add New Profile Form */}

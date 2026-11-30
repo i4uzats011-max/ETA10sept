@@ -1,4 +1,56 @@
 /**
+ * Test E-Way Bill Portal API Credentials for free (0 credits)
+ * POST /v1/ewaybill/credentials/test
+ */
+export async function testEwayCredentials(params: {
+  gstin: string;
+  gstin_username: string;
+  password?: string;
+}): Promise<{
+  success: boolean;
+  message?: string;
+  error?: string;
+}> {
+  const { gstin, gstin_username, password } = params;
+
+  if (!gstin || !gstin_username || !password) {
+    return { success: false, error: 'GSTIN, API Username, and API Password are required.' };
+  }
+
+  try {
+    const apiKey = getGstinApiKey();
+    const res = await fetch(`${GSTIN_API_BASE}/v1/ewaybill/credentials/test`, {
+      method: 'POST',
+      headers: {
+        'x-api-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        gstin: gstin.trim().toUpperCase(),
+        gstin_username: gstin_username.trim(),
+        password: password.trim(),
+      }),
+      cache: 'no-store',
+    });
+
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        error: data.error || data.message || `Credentials test failed (${res.status}). Ensure GSP is set to 'Chartered Information Systems Private Limited'.`,
+      };
+    }
+
+    return {
+      success: true,
+      message: data.message || '✓ API Credentials verified successfully! Portal access is active without OTP.',
+    };
+  } catch (error: any) {
+    return { success: false, error: error?.message || 'Failed to verify portal credentials.' };
+  }
+}
+
+/**
  * Service for GSTIN API (https://www.gstinapi.in)
  * Handles E-Way Bill pre-validation (free), generation, PDF download, and credit tracking.
  */
