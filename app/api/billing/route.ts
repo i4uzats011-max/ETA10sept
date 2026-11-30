@@ -44,17 +44,6 @@ export async function GET(req: NextRequest) {
   try {
     await connectToDatabase();
 
-    // 1-hour Auto-Delete: Delete bills that were generated and downloaded > 1 hour ago
-    const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
-    try {
-      await Bill.deleteMany({
-        isDownloaded: true,
-        downloadedAt: { $exists: true, $ne: null, $lte: oneHourAgo },
-      });
-    } catch (purgeErr) {
-      console.warn('Bill 1-hour purge error in GET /api/billing:', purgeErr);
-    }
-
     const { searchParams } = new URL(req.url);
 
     const search = searchParams.get('search')?.trim() || '';
@@ -983,17 +972,6 @@ export async function DELETE(req: NextRequest) {
 
   try {
     await connectToDatabase();
-
-    // 1-hour Auto-Delete: Delete bills that were generated and downloaded > 1 hour ago
-    const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
-    try {
-      await Bill.deleteMany({
-        isDownloaded: true,
-        downloadedAt: { $exists: true, $ne: null, $lte: oneHourAgo },
-      });
-    } catch (purgeErr) {
-      console.warn('Bill 1-hour purge error in GET /api/billing:', purgeErr);
-    }
 
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');

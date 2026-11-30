@@ -945,6 +945,56 @@ export default function BillerPortalPage() {
     }
   };
 
+  const [downloadingEwayPdfId, setDownloadingEwayPdfId] = useState<string | null>(null);
+
+  const handleDownloadOfficialEWayPdf = async (b: BillItem) => {
+    if (!b.eWayBillNo) {
+      alert('No E-Way Bill number attached to this bill.');
+      return;
+    }
+    setDownloadingEwayPdfId(b._id);
+    try {
+      const res = await fetch('/api/billing/ewaybill/pdf', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          billId: b._id,
+          sellerId: b.sellerId,
+          ewaybill_no: b.eWayBillNo,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.pdf_base64) {
+        throw new Error(data.error || 'Failed to download official E-Way Bill PDF');
+      }
+
+      const link = document.createElement('a');
+      link.href = `data:application/pdf;base64,${data.pdf_base64}`;
+      link.download = `Official_EWayBill_${b.eWayBillNo}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch (err: any) {
+      console.error('Error downloading E-Way PDF:', err);
+      alert(err?.message || 'Failed to download official E-Way Bill PDF');
+    } finally {
+      setDownloadingEwayPdfId(null);
+    }
+  };
+
+  const handleDownloadBillAndEWay = async (b: BillItem) => {
+    // 1. Download Invoice Bill PDF
+    generateBillPDF({ ...b, theme: pdfTheme }, true);
+    handleMarkBillDownloaded(b._id);
+
+    // 2. When downloading a bill, also download its official E-Way Bill PDF!
+    if (b.eWayBillNo) {
+      setTimeout(() => {
+        handleDownloadOfficialEWayPdf(b);
+      }, 600);
+    }
+  };
+
   // Calculated manual and multi-item values
   const invoiceTaxableTotal = useMemo(() => {
     if (invoiceItems.length > 0) {
@@ -3809,27 +3859,23 @@ export default function BillerPortalPage() {
     }
   };
 
-  // Counts for 1-Hour Auto-Delete Download Management
+  // Counts for Bill Tab Management (Active vs Downloaded Archive)
   const undownloadedCount = useMemo(() => {
     return bills.filter((b) => !b.isDownloaded && !b.downloadedAt).length;
   }, [bills]);
 
   const downloadedCount = useMemo(() => {
-    return bills.filter(
-      (b) => b.downloadedAt && currentTime - new Date(b.downloadedAt).getTime() < ONE_HOUR_MS
-    ).length;
-  }, [bills, currentTime]);
+    return bills.filter((b) => b.isDownloaded || b.downloadedAt).length;
+  }, [bills]);
 
-  // Filtered Bills (Exclude bills expired 1 hour after download)
+  // Filtered Bills: Preserves all bills in database permanently!
+  // Active bills in "undownloaded" tab, completed/downloaded bills in "downloaded" archive tab
   const filteredBills = useMemo(() => {
     return bills.filter((b) => {
-      // 1-Hour Auto-Delete: If downloaded > 1 hour ago, do not display (auto-purged)
-      if (b.downloadedAt && currentTime - new Date(b.downloadedAt).getTime() >= ONE_HOUR_MS) {
-        return false;
-      }
+      const isBillDone = Boolean(b.isDownloaded || b.downloadedAt);
 
-      if (downloadFilter === 'undownloaded' && (b.isDownloaded || b.downloadedAt)) return false;
-      if (downloadFilter === 'downloaded' && (!b.isDownloaded && !b.downloadedAt)) return false;
+      if (downloadFilter === 'undownloaded' && isBillDone) return false;
+      if (downloadFilter === 'downloaded' && !isBillDone) return false;
 
       if (statusFilter === 'pending' && b.isDispatched) return false;
       if (statusFilter === 'dispatched' && !b.isDispatched) return false;
@@ -3849,7 +3895,7 @@ export default function BillerPortalPage() {
         (b.vehicleNumber && b.vehicleNumber.toLowerCase().includes(q))
       );
     });
-  }, [bills, searchQuery, statusFilter]);
+  }, [bills, searchQuery, statusFilter, downloadFilter]);
 
   // Summary Metrics
   const metrics = useMemo(() => {
@@ -6545,7 +6591,7 @@ export default function BillerPortalPage() {
                 </select>
               </div>
 
-              {/* 1-Hour Auto-Delete Download Management Filter Tabs */}
+              {/* Tab Management: Active Bills vs Generated & Downloaded Archive */}
               <div className="flex bg-slate-950 border border-slate-800 rounded-xl p-1 text-xs font-semibold">
                 <button
                   type="button"
@@ -6555,10 +6601,10 @@ export default function BillerPortalPage() {
                       ? 'bg-amber-500 text-slate-950 font-black shadow'
                       : 'text-slate-400 hover:text-white'
                   }`}
-                  title="Bills not downloaded yet"
+                  title="Active bills (pending download)"
                 >
                   <Clock className="w-3.5 h-3.5" />
-                  <span>📥 Undownloaded Bills ({undownloadedCount})</span>
+                  <span>📥 Active Bills ({undownloadedCount})</span>
                 </button>
                 <button
                   type="button"
@@ -6568,10 +6614,10 @@ export default function BillerPortalPage() {
                       ? 'bg-emerald-500 text-slate-950 font-black shadow'
                       : 'text-slate-400 hover:text-white'
                   }`}
-                  title="Downloaded bills (Auto-delete within 1 hour)"
+                  title="Generated & downloaded bills (Saved permanently in DB)"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>✅ Downloaded ({downloadedCount})</span>
+                  <span>✅ Generated / Downloaded ({downloadedCount})</span>
                 </button>
                 <button
                   type="button"
@@ -6581,8 +6627,9 @@ export default function BillerPortalPage() {
                       ? 'bg-slate-700 text-white font-bold'
                       : 'text-slate-400 hover:text-white'
                   }`}
+                  title="All historical generated bills"
                 >
-                  <span>All ({bills.length})</span>
+                  <span>All Bills ({bills.length})</span>
                 </button>
               </div>
 
@@ -6918,18 +6965,29 @@ export default function BillerPortalPage() {
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
 
-                          {/* Download Invoice PDF */}
+                          {/* Download Invoice PDF (+ E-Way PDF if generated) */}
                           <button
                             type="button"
-                            onClick={() => {
-                              generateBillPDF({ ...b, theme: pdfTheme }, true);
-                              handleMarkBillDownloaded(b._id);
-                            }}
-                            title="Download PDF Bill"
+                            onClick={() => handleDownloadBillAndEWay(b)}
+                            title={b.eWayBillNo ? 'Download Bill + Official Government E-Way Bill PDF' : 'Download PDF Bill'}
                             className="p-1.5 bg-slate-800 hover:bg-amber-500/20 hover:text-amber-400 text-slate-300 rounded-lg transition"
                           >
                             <Download className="w-3.5 h-3.5" />
                           </button>
+
+                          {/* Dedicated Official Government E-Way Bill PDF Download Button */}
+                          {b.eWayBillNo && (
+                            <button
+                              type="button"
+                              disabled={downloadingEwayPdfId === b._id}
+                              onClick={() => handleDownloadOfficialEWayPdf(b)}
+                              title={`Download Official Government E-Way Bill PDF (${b.eWayBillNo})`}
+                              className="p-1.5 bg-emerald-950/80 border border-emerald-600/80 hover:bg-emerald-800 text-emerald-300 rounded-lg transition flex items-center space-x-1 disabled:opacity-50"
+                            >
+                              <FileText className={`w-3.5 h-3.5 text-emerald-400 ${downloadingEwayPdfId === b._id ? 'animate-spin' : ''}`} />
+                              <span className="text-[9px] font-black text-emerald-300">E-WAY PDF</span>
+                            </button>
+                          )}
 
                           {/* Download E-Way JSON */}
                           <button

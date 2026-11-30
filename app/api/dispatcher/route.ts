@@ -193,17 +193,6 @@ export async function GET(req: NextRequest) {
 
     // SECTION 3: BILLS (Bills generated for completed dispatches)
     if (section === 'bills') {
-      // 1-hour Auto-Delete: Delete bills that were generated and downloaded > 1 hour ago
-      const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
-      try {
-        await Bill.deleteMany({
-          isDownloaded: true,
-          downloadedAt: { $exists: true, $ne: null, $lte: oneHourAgo },
-        });
-      } catch (purgeErr) {
-        console.warn('Bill 1-hour purge note in dispatcher:', purgeErr);
-      }
-
       const bills = await Bill.find()
         .select('billNumber receipt container party mainMarka subMarka commodity totalAmount taxableValue igstAmount vehicleNumber totalCartons dispatchedCartons remainingCartons isDispatched deliveryDate deliveryTime deliveryAddress createdAt eWayBillNo')
         .sort({ createdAt: -1 })

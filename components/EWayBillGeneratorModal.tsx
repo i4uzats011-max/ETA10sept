@@ -378,10 +378,13 @@ export default function EWayBillGeneratorModal({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          billId: billData?._id,
+          credentialId: selectedProfileId || undefined,
+          sellerId: billData?.sellerId || undefined,
           ewaybill_no: ewbNo,
-          gstin,
-          gstin_username: username,
-          password,
+          gstin: gstin || undefined,
+          gstin_username: username || undefined,
+          password: password || undefined,
           test_mode: Boolean(generatedEwb?.test_mode || testMode),
         }),
       });
