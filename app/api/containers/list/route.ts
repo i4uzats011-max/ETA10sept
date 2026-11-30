@@ -143,7 +143,9 @@ export async function GET(req: NextRequest) {
       const rawPortDate = (c.rawEta && c.rawEta !== 'N/A' && c.rawEta !== 'Pending' && c.rawEta !== '—') ? c.rawEta : '';
       const portDate = rawPortDate ? (formatGlobalDate(rawPortDate) || rawPortDate) : undefined;
 
-      const effectiveGraceDate = c.destinationDate || c.eta || '';
+      const effectiveGraceDate = (c.eta && c.eta !== 'Pending' && c.eta !== 'N/A' && c.eta !== '—')
+        ? c.eta
+        : (c.destinationDate && c.destinationDate !== 'Pending' && c.destinationDate !== 'N/A' && c.destinationDate !== '—' ? c.destinationDate : '');
       // Two arrival dates: Port Date (vessel arrival at port) and ETA Date (destination ETA).
       // DO NOT add three days or any buffer: show the actual ETA date directly.
       const rawActualEta =

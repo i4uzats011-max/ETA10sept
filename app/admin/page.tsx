@@ -13,6 +13,8 @@ import {
   FlexibleDateResult,
   isContainerLate,
   getDeliveryTurnaroundStatus,
+  isRailOutDestination,
+  calculateContainerEtaDates,
 } from '@/lib/dateUtils';
 import { addFilingBufferDays } from '@/lib/jsoncargo';
 import { translateToEnglish } from '@/lib/translate';
@@ -49,6 +51,7 @@ import {
   CheckCircle2,
   X,
   Truck,
+  Train,
   Box,
   Layers,
   ArrowRight,
@@ -564,13 +567,25 @@ export default function AdminDashboardPage() {
           setManualShippingCompany(data.shippingLine);
         }
         if (data.startDate || data.loadingDate) setManualLoadingDate(data.startDate || data.loadingDate);
-        if (data.rawEta) setManualActualEtaDate(data.rawEta);
-        if (data.destinationDate) {
-          setManualGraceEtaDate(data.destinationDate);
-          setManualEtaDateInput(data.destinationDate);
-        } else if (data.eta && data.eta !== 'N/A') {
-          setManualGraceEtaDate(data.eta);
-          setManualEtaDateInput(data.eta);
+        if (data.rawEta || data.portDate) setManualActualEtaDate(data.rawEta || data.portDate);
+
+        // Priority for Manual Grace Date (Customer Delivery ETA):
+        // 1. data.eta (Customs clearance customer delivery ETA)
+        // 2. data.destinationDate (if eta not present)
+        // 3. Auto-calculated based on user rules (Rail-out: Port + 20d; Sea Port: Port + 12d)
+        let resolvedGraceDate = '';
+        if (data.eta && data.eta !== 'Pending' && data.eta !== 'N/A' && data.eta !== '—') {
+          resolvedGraceDate = data.eta;
+        } else if (data.destinationDate && data.destinationDate !== 'Pending' && data.destinationDate !== 'N/A' && data.destinationDate !== '—') {
+          resolvedGraceDate = data.isRailOut ? addFilingBufferDays(data.destinationDate, 10) : data.destinationDate;
+        } else if (data.rawEta || data.portDate) {
+          const auto = calculateContainerEtaDates(data.rawEta || data.portDate, Boolean(data.isRailOut));
+          resolvedGraceDate = auto.eta;
+        }
+
+        if (resolvedGraceDate) {
+          setManualGraceEtaDate(resolvedGraceDate);
+          setManualEtaDateInput(resolvedGraceDate);
         }
         if (data.shippedFrom) setManualShippedFrom(data.shippedFrom);
         if (data.shippedTo) setManualShippedTo(data.shippedTo);
@@ -805,6 +820,10 @@ export default function AdminDashboardPage() {
     setManualEtaStatus(null);
 
     try {
+      const isRail = isRailOutDestination(manualShippedTo, containerRemarks);
+      const calculatedDestDate = isRail && manualActualEtaDate
+        ? addFilingBufferDays(manualActualEtaDate, 10)
+        : (isRail && manualGraceEtaDate ? addFilingBufferDays(manualGraceEtaDate, -10) : (manualActualEtaDate || manualGraceEtaDate));
       const res = await fetch('/api/containers/manual-eta', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -816,8 +835,10 @@ export default function AdminDashboardPage() {
           loadingDate: manualLoadingDate,
           startDate: manualLoadingDate,
           rawEta: manualActualEtaDate,
+          portDate: manualActualEtaDate,
           manualEta: manualGraceEtaDate,
-          destinationDate: manualGraceEtaDate,
+          eta: manualGraceEtaDate,
+          destinationDate: calculatedDestDate,
           etaBufferDays: manualBufferDays,
           status: manualStatusInput,
           deliveryDate: effectiveDeliveryDate,
@@ -1254,7 +1275,7 @@ export default function AdminDashboardPage() {
             alias,
             containerNumber: c.containerNumber || '',
             shippingLine: c.shippingLine || '',
-            eta: c.destinationDate || c.eta || '',
+            eta: (c.eta && c.eta !== 'N/A' && c.eta !== 'Pending') ? c.eta : (c.destinationDate || ''),
             status: c.status || '',
           });
         }
@@ -2484,7 +2505,12 @@ export default function AdminDashboardPage() {
                       const val = e.target.value;
                       setManualActualEtaDate(val);
                       if (applyFilingBuffer && (!manualGraceEtaDate || manualGraceEtaDate === manualActualEtaDate)) {
-                        setManualGraceEtaDate(addFilingBufferDays(val, manualBufferDays));
+                        const isRail = isRailOutDestination(manualShippedTo, containerRemarks);
+                        const autoDays = isRail ? 20 : 12;
+                        setManualBufferDays(autoDays);
+                        const calcEta = addFilingBufferDays(val, autoDays);
+                        setManualGraceEtaDate(calcEta);
+                        setManualEtaDateInput(calcEta);
                       }
                     }}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-blue-300 text-xs font-bold text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-xs"
@@ -2516,21 +2542,37 @@ export default function AdminDashboardPage() {
                   />
 
                   {/* Quick Buffer Helper Buttons */}
-                  <div className="flex items-center space-x-1.5 pt-1">
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
                     <span className="text-[10px] font-bold text-slate-500">Quick Buffer:</span>
                     <button
                       type="button"
                       onClick={() => {
                         if (manualActualEtaDate) {
-                          setManualBufferDays(7);
-                          const dateWith7 = addFilingBufferDays(manualActualEtaDate, 7);
-                          setManualGraceEtaDate(dateWith7);
-                          setManualEtaDateInput(dateWith7);
+                          setManualBufferDays(20);
+                          const dateWith20 = addFilingBufferDays(manualActualEtaDate, 20);
+                          setManualGraceEtaDate(dateWith20);
+                          setManualEtaDateInput(dateWith20);
                         }
                       }}
-                      className="px-2 py-0.5 rounded bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold transition shadow-2xs"
+                      className="px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-300 text-[10px] font-bold transition shadow-2xs"
+                      title="Rail Out Route: +10d to ICD + 10d Customs Clearance = +20 Days"
                     >
-                      +7 Days Buffer
+                      +20d (Rail Out: 10d ICD + 10d Clearance)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (manualActualEtaDate) {
+                          setManualBufferDays(12);
+                          const dateWith12 = addFilingBufferDays(manualActualEtaDate, 12);
+                          setManualGraceEtaDate(dateWith12);
+                          setManualEtaDateInput(dateWith12);
+                        }
+                      }}
+                      className="px-2 py-0.5 rounded bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-300 text-[10px] font-bold transition shadow-2xs"
+                      title="Direct Sea Port Route: Port Arrival + 12 Days Clearance"
+                    >
+                      +12d (Sea Port: 12d Clearance)
                     </button>
                     <button
                       type="button"
@@ -2542,9 +2584,24 @@ export default function AdminDashboardPage() {
                           setManualEtaDateInput(dateWith10);
                         }
                       }}
-                      className="px-2 py-0.5 rounded bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold transition shadow-2xs"
+                      className="px-2 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold transition shadow-2xs"
+                      title="ICD Clearance: +10 Days"
                     >
-                      +10 Days Buffer
+                      +10d (ICD Buffer)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (manualActualEtaDate) {
+                          setManualBufferDays(7);
+                          const dateWith7 = addFilingBufferDays(manualActualEtaDate, 7);
+                          setManualGraceEtaDate(dateWith7);
+                          setManualEtaDateInput(dateWith7);
+                        }
+                      }}
+                      className="px-2 py-0.5 rounded bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-[10px] font-bold transition shadow-2xs"
+                    >
+                      +7d Buffer
                     </button>
                     <button
                       type="button"
@@ -2560,6 +2617,22 @@ export default function AdminDashboardPage() {
                       Same (0d)
                     </button>
                   </div>
+
+                  {isRailOutDestination(manualShippedTo, containerRemarks) ? (
+                    <div className="p-2.5 bg-indigo-50 border border-indigo-200 rounded-xl text-[11px] text-indigo-950 flex items-start sm:items-center gap-2 mt-2 shadow-2xs">
+                      <Train className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5 sm:mt-0" />
+                      <div>
+                        <span className="font-bold text-indigo-900">Rail-Out Route (Inland Dry Port):</span> Carrier Port ({manualActualEtaDate ? formatGlobalDate(manualActualEtaDate) : 'Port Date'}) ➔ <strong>Reaching Final ICD in +10d</strong> ({manualActualEtaDate ? formatGlobalDate(addFilingBufferDays(manualActualEtaDate, 10)) : 'ICD Arrival'}) ➔ <strong>Clearance ETA in +10d</strong> ({manualActualEtaDate ? formatGlobalDate(addFilingBufferDays(manualActualEtaDate, 20)) : '+20d ETA'}).
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-2.5 bg-sky-50 border border-sky-200 rounded-xl text-[11px] text-sky-950 flex items-start sm:items-center gap-2 mt-2 shadow-2xs">
+                      <Anchor className="w-4 h-4 text-sky-600 shrink-0 mt-0.5 sm:mt-0" />
+                      <div>
+                        <span className="font-bold text-sky-900">Direct Sea Port Route:</span> Carrier Port ({manualActualEtaDate ? formatGlobalDate(manualActualEtaDate) : 'Port Date'}) + <strong>12 Days Customs Clearance</strong> ({manualActualEtaDate ? formatGlobalDate(addFilingBufferDays(manualActualEtaDate, 12)) : '+12d ETA'}).
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 

@@ -618,6 +618,40 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
             </button>
           )}
 
+          {/* Zero CTN (CTN=0, CBM & Weight > 0) */}
+          {(categoryCounts['ZERO_CTN_EXCEPTION'] ?? 0) > 0 && (
+            <button
+              onClick={() => setSelectedCategory('ZERO_CTN_EXCEPTION')}
+              className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
+                selectedCategory === 'ZERO_CTN_EXCEPTION'
+                  ? 'bg-orange-600 text-white shadow-xs'
+                  : 'bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200'
+              }`}
+            >
+              <span>Zero CTN (CBM &amp; Wt &gt; 0)</span>
+              <span className="ml-1 px-1.5 py-0.2 bg-orange-200/60 rounded-full text-[10px]">
+                {categoryCounts['ZERO_CTN_EXCEPTION']}
+              </span>
+            </button>
+          )}
+
+          {/* Zero CBM (CBM=0, CTN & Weight > 0) */}
+          {(categoryCounts['ZERO_CBM_EXCEPTION'] ?? 0) > 0 && (
+            <button
+              onClick={() => setSelectedCategory('ZERO_CBM_EXCEPTION')}
+              className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
+                selectedCategory === 'ZERO_CBM_EXCEPTION'
+                  ? 'bg-cyan-600 text-white shadow-xs'
+                  : 'bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-200'
+              }`}
+            >
+              <span>Zero CBM (CTN &amp; Wt &gt; 0)</span>
+              <span className="ml-1 px-1.5 py-0.2 bg-cyan-200/60 rounded-full text-[10px]">
+                {categoryCounts['ZERO_CBM_EXCEPTION']}
+              </span>
+            </button>
+          )}
+
           {/* Conditional legacy mismatch categories (if any exist) */}
           {(categoryCounts['Carton Matched, CBM/Weight Mismatch'] ?? 0) > 0 && (
             <button

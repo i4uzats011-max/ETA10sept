@@ -465,7 +465,7 @@ export default function InternalEmployeeViewPage() {
           weight: item.weight,
           containerNo: item.container,
           actualContainerNo: item.containerNumber,
-          eta: item.destinationDate || item.eta,
+          eta: (item.eta && item.eta !== 'N/A' && item.eta !== 'Pending') ? item.eta : (item.destinationDate || ''),
           status: item.status || 'In Transit',
           adminNotes: `Mapped in Employee View on ${new Date().toLocaleDateString()}`
         }))
@@ -763,7 +763,7 @@ export default function InternalEmployeeViewPage() {
           (cFleet?.status && cFleet?.status.toLowerCase().trim() === 'delivered')
       );
 
-      const targetDateStr = item.destinationDate || item.eta || cFleet?.destinationDate || cFleet?.eta;
+      const targetDateStr = item.eta || cFleet?.eta || item.destinationDate || cFleet?.destinationDate;
       let daysRemaining: number | null = null;
       if (targetDateStr && targetDateStr !== 'N/A' && targetDateStr !== 'Pending' && targetDateStr !== '—') {
         const targetDate = parseReceiptDate(targetDateStr) || new Date(targetDateStr);

@@ -3,6 +3,7 @@ import { connectToDatabase } from '@/lib/mongodb';
 import Container from '@/models/Container';
 import Shipment from '@/models/Shipment';
 import { isAdminAuthenticated } from '@/lib/auth';
+import { isRailOutDestination, calculateContainerEtaDates, addFilingBufferDays } from '@/lib/dateUtils';
 
 export const dynamic = 'force-dynamic';
 
@@ -40,7 +41,33 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: 'Container alias not found' }, { status: 404 });
     }
 
-    const effectiveEta = doc.destinationDate || doc.eta || 'N/A';
+    const remarksList = doc.remarks || doc.containerRemarks || [];
+    const isRail = isRailOutDestination(doc.shippedTo, remarksList);
+
+    // Customer delivery / clearance ETA must prioritize doc.eta
+    let effectiveEta = '';
+    if (doc.eta && doc.eta !== 'Pending' && doc.eta !== 'N/A' && doc.eta !== '—') {
+      effectiveEta = doc.eta;
+    } else if (doc.destinationDate && doc.destinationDate !== 'Pending' && doc.destinationDate !== 'N/A' && doc.destinationDate !== '—') {
+      // If it's rail out, reaching ICD (destinationDate) needs 10 days clearance for customer delivery
+      effectiveEta = isRail ? addFilingBufferDays(doc.destinationDate, 10) : doc.destinationDate;
+    } else if (doc.rawEta || doc.portDate) {
+      const basePort = doc.rawEta || doc.portDate;
+      const calculated = calculateContainerEtaDates(basePort, isRail);
+      effectiveEta = calculated.eta;
+    } else {
+      effectiveEta = 'Pending';
+    }
+
+    let effectiveDestDate = '';
+    if (doc.destinationDate && doc.destinationDate !== 'Pending' && doc.destinationDate !== 'N/A' && doc.destinationDate !== '—') {
+      effectiveDestDate = doc.destinationDate;
+    } else if (isRail && (doc.rawEta || doc.portDate)) {
+      effectiveDestDate = addFilingBufferDays(doc.rawEta || doc.portDate, 10);
+    } else if (doc.rawEta || doc.portDate) {
+      effectiveDestDate = doc.rawEta || doc.portDate;
+    }
+
     const hasValidEta = effectiveEta && effectiveEta !== 'N/A' && effectiveEta !== 'Pending';
     const rawEtaUpdated = doc.etaUpdatedAt || doc.lastApiSync || (hasValidEta ? doc.updatedAt : null);
 
@@ -53,16 +80,18 @@ export async function GET(req: NextRequest) {
       shippedTo: doc.shippedTo || 'India Port',
       startDate: doc.startDate || doc.loadingDate || '',
       loadingDate: doc.loadingDate || doc.startDate || '',
-      rawEta: doc.rawEta || '',
-      destinationDate: doc.destinationDate || doc.eta || '',
+      rawEta: doc.rawEta || doc.portDate || '',
+      portDate: doc.portDate || doc.rawEta || '',
+      destinationDate: effectiveDestDate,
       eta: effectiveEta,
-      etaBufferDays: doc.etaBufferDays ?? 7,
+      isRailOut: isRail,
+      etaBufferDays: doc.etaBufferDays ?? (isRail ? 20 : 12),
       etaUpdatedAt: rawEtaUpdated ? new Date(rawEtaUpdated).toISOString() : null,
       lastApiSync: doc.lastApiSync ? new Date(doc.lastApiSync).toISOString() : null,
       status: doc.status || 'In Transit',
       isDelivered: Boolean(doc.isDelivered),
       shipmentCount: doc.shipmentCount || 0,
-      remarks: doc.remarks || doc.containerRemarks || [],
+      remarks: remarksList,
     });
   } catch (error: any) {
     return NextResponse.json({ error: error?.message || 'Failed to fetch details' }, { status: 500 });

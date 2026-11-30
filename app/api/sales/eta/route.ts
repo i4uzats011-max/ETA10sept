@@ -92,7 +92,7 @@ export async function GET(req: NextRequest) {
         })
         .map((c: any) => ({
           container: c.container, // Public reference alias (e.g. USI-01) - Carrier number NEVER exposed!
-          eta: c.destinationDate || c.eta || 'In Transit',
+          eta: (c.eta && c.eta !== 'In Transit' && c.eta !== 'Pending' && c.eta !== 'N/A' && c.eta !== '—') ? c.eta : (c.destinationDate || 'In Transit'),
           loadingDate: c.loadingDate || '',
           warehouse: c.warehouse || '',
           status: c.status || 'In Transit',
@@ -263,7 +263,9 @@ export async function GET(req: NextRequest) {
 
       const items = shipments.map((s: any) => {
         const cInfo = cMap.get(s.container);
-        const effectiveEta = cInfo?.destinationDate || cInfo?.eta || s.destinationDate || s.eta || 'In Transit';
+        const effectiveEta = (cInfo?.eta && cInfo.eta !== 'In Transit' && cInfo.eta !== 'Pending' && cInfo.eta !== 'N/A' && cInfo.eta !== '—')
+          ? cInfo.eta
+          : (cInfo?.destinationDate || (s.eta && s.eta !== 'Pending' && s.eta !== 'N/A' && s.eta !== '—' ? s.eta : (s.destinationDate || 'In Transit')));
 
         return {
           receipt: s.receipt || '-',

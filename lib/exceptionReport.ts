@@ -68,32 +68,34 @@ export interface IExceptionEvaluation {
 }
 
 /**
- * Checks whether a given (ctn, cbm, weight) triplet satisfies the Container Exception Rule:
- * 
- * Valid (NOT an Exception):
- * - All 3 positive: (>0, >0, >0) => CTN, CBM and Weight are all present.
- * - All 3 zero: (0, 0, 0) => Empty / no entry.
- * - CTN is 0, but CBM & Weight > 0: (0, >0, >0) => Cargo loaded without carton packaging.
- * - CBM is 0, but CTN & Weight > 0: (>0, 0, >0) => Volume not recorded / weight-based cargo.
- * 
- * Exceptions:
- * - Exactly 1 metric is zero: ONLY when Weight is 0, while CTN and CBM are positive (>0).
- * - Exactly 2 metrics are zero: Any two parameters are 0 while one is positive (>0).
+ * Checks whether a given (ctn, cbm, weight) triplet satisfies the Container Exception Rule.
+ *
+ * RULE (All Permutations & Combinations):
+ * - All 3 zero     (0, 0, 0)    => NOT an exception — empty entry, remove from report.
+ * - All 3 non-zero (>0, >0, >0) => NOT an exception — fully matched.
+ * - ANY mix (at least 1 zero AND at least 1 non-zero) => EXCEPTION.
+ *
+ * That covers all 6 exception permutations:
+ *   (0,>0,>0)  Zero CTN  — CBM & Weight present
+ *   (>0,0,>0)  Zero CBM  — CTN & Weight present
+ *   (>0,>0,0)  Zero Wt   — CTN & CBM present
+ *   (0,0,>0)   Only Wt   — CTN & CBM both zero
+ *   (0,>0,0)   Only CBM  — CTN & Weight both zero
+ *   (>0,0,0)   Only CTN  — CBM & Weight both zero
  */
 export function checkZeroDiscrepancy(ctn: number, cbm: number, weight: number): IZeroDiscrepancyCheck {
-  const isCtnZero = ctn <= 0;
-  const isCbmZero = Math.abs(cbm) <= 0.0001;
+  const isCtnZero    = ctn <= 0;
+  const isCbmZero    = Math.abs(cbm) <= 0.0001;
   const isWeightZero = Math.abs(weight) <= 0.001;
 
-  const zeroCount = (isCtnZero ? 1 : 0) + (isCbmZero ? 1 : 0) + (isWeightZero ? 1 : 0);
+  const zeroCount    = (isCtnZero ? 1 : 0) + (isCbmZero ? 1 : 0) + (isWeightZero ? 1 : 0);
 
-  // If all 3 are zero or all 3 are non-zero => Valid (Not an exception)
+  // All zero (0,0,0) or all non-zero (>0,>0,>0) => NOT an exception
   if (zeroCount === 0 || zeroCount === 3) {
     return { hasZeroException: false };
   }
 
-  // Exactly 2 are zero, 1 is non-zero => EXCEPTION
-  // Rule: "ANY TWO IS ZERO BUT ONE PERMETRO IS NOT ZERO THIS EXCEPTION"
+  // ── Exactly 2 zeros, 1 non-zero ───────────────────────────────────────────
   if (zeroCount === 2) {
     if (!isCtnZero) {
       return {
@@ -113,32 +115,44 @@ export function checkZeroDiscrepancy(ctn: number, cbm: number, weight: number): 
         detail: `Only CBM (${cbm.toFixed(2)}) is entered; CTN and Weight are both 0.`,
       };
     }
-    if (!isWeightZero) {
-      return {
-        hasZeroException: true,
-        type: 'ZERO_CTN_CBM',
-        category: 'ZERO_CTN_CBM_EXCEPTION',
-        label: 'Zero CTN & CBM (Only Weight > 0)',
-        detail: `Only Weight (${weight.toFixed(1)}kg) is entered; CTN and CBM are both 0.`,
-      };
-    }
-  }
-
-  // Exactly 1 is zero, 2 are non-zero:
-  // Rule: "ONLY THOSE EXCEPTION WHICH WEIGHT IS ZERO BUT CBM AND CTN IS NOT ZERO"
-  // Note: CTN=0 with CBM & Weight > 0 is NOT an exception (normal loose/uncartoned cargo).
-  if (isWeightZero && !isCtnZero && !isCbmZero) {
+    // !isWeightZero
     return {
       hasZeroException: true,
-      type: 'ZERO_WEIGHT',
-      category: 'ZERO_WEIGHT_EXCEPTION',
-      label: 'Zero Weight (CTN & CBM > 0)',
-      detail: `Weight is 0, but Cartons (${ctn}) and CBM (${cbm.toFixed(2)}) are present.`,
+      type: 'ZERO_CTN_CBM',
+      category: 'ZERO_CTN_CBM_EXCEPTION',
+      label: 'Zero CTN & CBM (Only Weight > 0)',
+      detail: `Only Weight (${weight.toFixed(1)} kg) is entered; CTN and CBM are both 0.`,
     };
   }
 
-  // Other single-zero cases (e.g. CTN=0 with CBM & Weight > 0) are NOT exceptions
-  return { hasZeroException: false };
+  // ── Exactly 1 zero, 2 non-zero ────────────────────────────────────────────
+  // ALL single-zero combinations are exceptions (CTN=0, CBM=0, or Weight=0)
+  if (isCtnZero) {
+    return {
+      hasZeroException: true,
+      type: 'ZERO_CTN',
+      category: 'ZERO_CTN_EXCEPTION',
+      label: 'Zero CTN (CBM & Weight > 0)',
+      detail: `Cartons are 0, but CBM (${cbm.toFixed(2)}) and Weight (${weight.toFixed(1)} kg) are present.`,
+    };
+  }
+  if (isCbmZero) {
+    return {
+      hasZeroException: true,
+      type: 'ZERO_CBM',
+      category: 'ZERO_CBM_EXCEPTION',
+      label: 'Zero CBM (CTN & Weight > 0)',
+      detail: `CBM is 0, but Cartons (${ctn}) and Weight (${weight.toFixed(1)} kg) are present.`,
+    };
+  }
+  // isWeightZero
+  return {
+    hasZeroException: true,
+    type: 'ZERO_WEIGHT',
+    category: 'ZERO_WEIGHT_EXCEPTION',
+    label: 'Zero Weight (CTN & CBM > 0)',
+    detail: `Weight is 0, but Cartons (${ctn}) and CBM (${cbm.toFixed(2)}) are present.`,
+  };
 }
 
 /**

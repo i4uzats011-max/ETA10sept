@@ -393,5 +393,68 @@ export function getEtaBucket(daysRemaining: number | null | undefined, isDeliver
   return 'more-than-15-days';
 }
 
+/**
+ * Adds clearance procedure buffer days to any base ETA date (e.g. +10, +12, +20 days).
+ */
+export function addFilingBufferDays(etaDateInput: string | Date, daysToAdd: number = 7): string {
+  const dateMatch = String(etaDateInput).match(/\d{4}-\d{2}-\d{2}/);
+  let baseDate: Date | null = null;
+
+  if (dateMatch) {
+    baseDate = new Date(dateMatch[0]);
+  } else if (!isNaN(new Date(etaDateInput).getTime())) {
+    baseDate = new Date(etaDateInput);
+  }
+
+  if (!baseDate || isNaN(baseDate.getTime())) {
+    return 'N/A';
+  }
+
+  baseDate.setDate(baseDate.getDate() + daysToAdd);
+  const yyyy = baseDate.getFullYear();
+  const mm = String(baseDate.getMonth() + 1).padStart(2, '0');
+  const dd = String(baseDate.getDate()).padStart(2, '0');
+
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+/**
+ * Determines whether a container requires rail-out to an inland ICD / Dry Port,
+ * or whether the Sea Port itself is the final destination.
+ */
+export function isRailOutDestination(destinationStr?: string, remarks?: any[], ldbData?: { orgName?: string; statusType?: string }): boolean {
+  if (ldbData?.statusType === 'RAIL_OUT') return true;
+  const destUpper = String(destinationStr || '').toUpperCase();
+  const remarksText = Array.isArray(remarks) ? remarks.map((r: any) => (typeof r === 'string' ? r : r?.remarks || '')).join(' ').toUpperCase() : '';
+  const ldbOrg = String(ldbData?.orgName || '').toUpperCase();
+  const combined = `${destUpper} ${remarksText} ${ldbOrg}`;
+
+  return /RAIL|CONCOR|ICD|DRY PORT|KATHUWAS|KHATUWAS|NEEMRANA|LONI|DADRI|TUGHLAKABAD|TKD|GARHI|HARSARU|ACTL|PALWAL|PATPARGANJ|PPG|SANAND|LUDHIANA|DHANDE/i.test(combined);
+}
+
+/**
+ * Calculates Destination Arrival Date (reaching ICD) and Customer Delivery ETA (customs clearance)
+ * based on user logistics rules:
+ * 1. Sea Port Final Destination => portDate + 12 days.
+ * 2. Rail Out Destination (Inland ICD) =>
+ *    Reaching Final ICD (destinationDate) = portDate + 10 days.
+ *    Customs clearance delivery ETA (eta) = destinationDate + 10 days (= portDate + 20 days).
+ */
+export function calculateContainerEtaDates(portDate: string, isRailOut: boolean): { destinationDate: string; eta: string } {
+  if (!portDate || portDate === 'Pending' || portDate === 'N/A' || portDate === '—') {
+    return { destinationDate: 'Pending', eta: 'Pending' };
+  }
+  const cleanPort = portDate.slice(0, 10);
+  if (isRailOut) {
+    const destDate = addFilingBufferDays(cleanPort, 10);
+    const eta = addFilingBufferDays(destDate, 10);
+    return { destinationDate: destDate, eta };
+  } else {
+    const eta = addFilingBufferDays(cleanPort, 12);
+    return { destinationDate: cleanPort, eta };
+  }
+}
+
+
 
 

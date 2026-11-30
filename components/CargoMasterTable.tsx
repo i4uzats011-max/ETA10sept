@@ -627,7 +627,7 @@ export default function CargoMasterTable({
           }
 
           // Calculate days remaining directly as (ETA - TODAY)
-          const targetDateStr = row.original.destinationDate || row.original.eta || row.original.rawEta;
+          const targetDateStr = (row.original.eta && row.original.eta !== 'N/A' && row.original.eta !== 'Pending') ? row.original.eta : (row.original.destinationDate || row.original.rawEta);
           let days = row.original.daysRemaining;
           if (targetDateStr && targetDateStr !== 'N/A' && targetDateStr !== 'Pending' && targetDateStr !== '—') {
             const parsedTarget = parseReceiptDate(targetDateStr) || new Date(targetDateStr);
@@ -1071,7 +1071,7 @@ export default function CargoMasterTable({
         'Origin Port': c.shippedFrom || 'China Port',
         'Loading Date (China)': c.startDate || c.loadingDate ? formatGlobalDate(c.startDate || c.loadingDate) : '—',
         'Actual Port Arrival Date (Actual ETA)': c.rawEta ? formatGlobalDate(c.rawEta) : 'Pending',
-        'Grace / Clearance Delivery Date': c.destinationDate || c.eta ? formatGlobalDate(c.destinationDate || c.eta) : 'Pending',
+        'Grace / Clearance Delivery Date': (c.eta && c.eta !== 'N/A' && c.eta !== 'Pending') ? formatGlobalDate(c.eta) : (c.destinationDate ? formatGlobalDate(c.destinationDate) : 'Pending'),
         'ETA Last Updated Date': etaLastUpdated ? formatGlobalDate(etaLastUpdated) : '—',
         'Days Remaining (Countdown)': c.daysRemaining !== null && c.daysRemaining !== undefined ? (c.daysRemaining < 0 ? 'Arriving Soon' : `${c.daysRemaining} days`) : '—',
         'ETA Bucket Category': bucketLabel,

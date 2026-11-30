@@ -3,7 +3,7 @@ import { connectToDatabase } from '@/lib/mongodb';
 import Shipment from '@/models/Shipment';
 import Container from '@/models/Container';
 import { isSuperAdminAuthenticated, getAuthenticatedUser } from '@/lib/auth';
-import { addFilingBufferDays } from '@/lib/jsoncargo';
+import { addFilingBufferDays, isRailOutDestination, calculateContainerEtaDates } from '@/lib/dateUtils';
 import { calculateDaysBetween, formatReceiptDate } from '@/lib/dateUtils';
 import { invalidateContainerCache } from '@/lib/redis';
 import { recordEditLog } from '@/lib/auditLog';
@@ -60,17 +60,60 @@ export async function POST(req: NextRequest) {
 
     const effectiveTargetAlias = finalAlias || queryInput || finalContainerNo;
     const inputActualEta = (rawEta || '').trim();
-    let inputGraceEta = (destinationDate || manualEta || '').trim();
+    let inputManualEta = (manualEta || '').trim();
+    let inputDestDate = (destinationDate || '').trim();
     const inputLoading = (loadingDate || startDate || '').trim();
 
-    // If actual ETA provided with filing buffer, but user didn't specify manual grace date, auto-calculate
-    if (inputActualEta && !inputGraceEta && applyFilingBuffer) {
-      inputGraceEta = addFilingBufferDays(inputActualEta, Number(etaBufferDays) || 7);
-    } else if (!inputGraceEta && inputActualEta) {
-      inputGraceEta = inputActualEta;
-    }
-
     await connectToDatabase();
+
+    // Build search condition for existing container / shipments
+    const escapedQuery = queryInput.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const fuzzyPattern = escapedQuery.replace(/[-_\s]+/g, '[-_\\s]*');
+    const regex = new RegExp(`^${fuzzyPattern}$`, 'i');
+
+    // 1. Identify target containers and any linked siblings (by Container Number or B/L Number)
+    const targetAliases = new Set<string>();
+    if (queryInput) targetAliases.add(queryInput);
+    if (finalAlias) targetAliases.add(finalAlias);
+
+    const existingDocs: any[] = await Container.find({
+      $or: [
+        { container: regex },
+        { container: effectiveTargetAlias },
+        ...(finalContainerNo ? [{ containerNumber: finalContainerNo }] : []),
+      ],
+    }).lean();
+
+    const effectiveShippedTo = shippedTo || existingDocs[0]?.shippedTo || '';
+    const existingRemarks = existingDocs[0]?.remarks || existingDocs[0]?.containerRemarks || [];
+    const isRail = isRailOutDestination(effectiveShippedTo, existingRemarks);
+
+    // Calculate dates according to logistics rule:
+    // 1. Sea Port Final Destination => Sea Port Date + 12 days
+    // 2. Rail Out Destination (Inland ICD) => Reaching ICD = Port Date + 10d, Customs Clearance ETA = Reaching ICD + 10d (= Port Date + 20d)
+    let targetDestDate = inputDestDate;
+    let targetEta = inputManualEta;
+
+    if (isRail) {
+      if (inputActualEta) {
+        if (!targetDestDate || targetDestDate === targetEta) {
+          targetDestDate = addFilingBufferDays(inputActualEta, 10);
+        }
+        if (!targetEta) {
+          targetEta = addFilingBufferDays(targetDestDate, 10);
+        }
+      } else if (targetEta && (!targetDestDate || targetDestDate === targetEta)) {
+        targetDestDate = addFilingBufferDays(targetEta, -10);
+      }
+    } else {
+      // Direct Sea Port final destination
+      if (inputActualEta) {
+        if (!targetDestDate) targetDestDate = inputActualEta;
+        if (!targetEta) targetEta = addFilingBufferDays(inputActualEta, 12);
+      } else if (targetEta && !targetDestDate) {
+        targetDestDate = targetEta;
+      }
+    }
 
     const now = new Date();
     const user = getAuthenticatedUser(req);
@@ -99,13 +142,16 @@ export async function POST(req: NextRequest) {
     }
     if (inputActualEta) {
       updateFields.rawEta = inputActualEta;
+      updateFields.portDate = inputActualEta;
     }
-    if (inputGraceEta) {
-      updateFields.destinationDate = inputGraceEta;
-      updateFields.eta = inputGraceEta;
+    if (targetDestDate) {
+      updateFields.destinationDate = targetDestDate;
+    }
+    if (targetEta) {
+      updateFields.eta = targetEta;
     }
     if (etaBufferDays !== undefined) {
-      updateFields.etaBufferDays = Number(etaBufferDays) || 7;
+      updateFields.etaBufferDays = Number(etaBufferDays) || (isRail ? 20 : 12);
     }
     if (status && status.trim()) {
       updateFields.status = status.trim();
@@ -146,24 +192,6 @@ export async function POST(req: NextRequest) {
       updateFields.daysToDeliver = null;
     }
 
-    // Build search condition for existing container / shipments
-    const escapedQuery = queryInput.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const fuzzyPattern = escapedQuery.replace(/[-_\s]+/g, '[-_\\s]*');
-    const regex = new RegExp(`^${fuzzyPattern}$`, 'i');
-
-    // 1. Identify target containers and any linked siblings (by Container Number or B/L Number)
-    const targetAliases = new Set<string>();
-    if (queryInput) targetAliases.add(queryInput);
-    if (finalAlias) targetAliases.add(finalAlias);
-
-    const existingDocs: any[] = await Container.find({
-      $or: [
-        { container: regex },
-        { container: effectiveTargetAlias },
-        ...(finalContainerNo ? [{ containerNumber: finalContainerNo }] : []),
-      ],
-    }).lean();
-
     let resolvedActual = finalContainerNo;
     let resolvedBL = updateFields.blNumber;
     existingDocs.forEach((d) => {
@@ -172,9 +200,9 @@ export async function POST(req: NextRequest) {
       if (!resolvedBL && d.blNumber) resolvedBL = d.blNumber;
     });
 
-    const oldEta = existingDocs[0]?.destinationDate || existingDocs[0]?.eta || '';
+    const oldEta = existingDocs[0]?.eta || existingDocs[0]?.destinationDate || '';
     const cleanOldEta = (oldEta || '').trim();
-    const cleanNewEta = (inputGraceEta || '').trim();
+    const cleanNewEta = (targetEta || targetDestDate || '').trim();
     const isEtaChanged = Boolean(
       cleanNewEta &&
       cleanNewEta.toLowerCase() !== cleanOldEta.toLowerCase()
@@ -337,7 +365,8 @@ export async function POST(req: NextRequest) {
         blNumber: updateFields.blNumber || '',
         loadingDate: inputLoading,
         rawEta: inputActualEta,
-        eta: inputGraceEta,
+        destinationDate: targetDestDate || updateFields.destinationDate || '',
+        eta: targetEta || updateFields.eta || '',
         status: updateFields.status,
       },
       username: modifiedBy,
@@ -372,7 +401,7 @@ export async function POST(req: NextRequest) {
         portName: updateFields.shippedTo,
         loadingDate: inputLoading,
         oldEta,
-        newEta: inputGraceEta,
+        newEta: targetEta || targetDestDate,
         remarks: newRemark?.remarks || remarkText || '',
       }).catch((err) => console.error('[ManualETA] Web push ETA error:', err));
 
@@ -384,7 +413,7 @@ export async function POST(req: NextRequest) {
         portName: updateFields.shippedTo,
         loadingDate: inputLoading,
         oldEta,
-        newEta: inputGraceEta,
+        newEta: targetEta || targetDestDate,
         remarks: newRemark?.remarks || remarkText || '',
       }).catch((err) => console.error('[ManualETA] Telegram ETA error:', err));
     }
@@ -395,8 +424,10 @@ export async function POST(req: NextRequest) {
       container: effectiveTargetAlias,
       containerNumber: finalContainerNo,
       actualEta: inputActualEta || savedContainer?.rawEta || undefined,
-      graceDate: inputGraceEta || savedContainer?.destinationDate || undefined,
-      destinationDate: inputGraceEta || savedContainer?.destinationDate || undefined,
+      portDate: inputActualEta || savedContainer?.portDate || savedContainer?.rawEta || undefined,
+      graceDate: targetEta || savedContainer?.eta || undefined,
+      eta: targetEta || savedContainer?.eta || undefined,
+      destinationDate: targetDestDate || savedContainer?.destinationDate || undefined,
       startDate: inputLoading || savedContainer?.startDate || undefined,
       shippedTo: updateFields.shippedTo || savedContainer?.shippedTo || undefined,
       status: updateFields.status || savedContainer?.status || 'In Transit',
