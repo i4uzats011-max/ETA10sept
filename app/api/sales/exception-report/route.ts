@@ -26,11 +26,27 @@ export async function GET(req: NextRequest) {
     const searchQuery = searchParams.get('search')?.trim().toLowerCase() || '';
     const onlyFinalized = searchParams.get('onlyFinalized') === 'true';
 
-    // 1. Fetch all containers to build directory and container metadata map
-    const containerDocs = await Container.find({})
-      .select('container containerNumber shippingLine loadingDate startDate eta destinationDate status planStatus isFinalized totalQuantity totalWeight totalVolume warehouse shippedFrom shippedTo isDelivered')
-      .sort({ loadingDate: -1, container: 1 })
-      .lean();
+    // 1. Build queries and fetch Container, Shipment, and WarehouseReceipt in parallel for maximum speed
+    const shipmentQuery: Record<string, any> = {};
+    const whQuery: Record<string, any> = {};
+    if (selectedWarehouse !== 'ALL') {
+      const whRegex = new RegExp(`^${selectedWarehouse.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+      shipmentQuery.warehouse = whRegex;
+      whQuery.warehouse = whRegex;
+    }
+
+    const [containerDocs, shipments, whReceipts] = await Promise.all([
+      Container.find({})
+        .select('container containerNumber shippingLine loadingDate eta destinationDate status planStatus isFinalized warehouse isDelivered')
+        .sort({ loadingDate: -1, container: 1 })
+        .lean(),
+      Shipment.find(shipmentQuery)
+        .select('receipt receiptId container containerNumber warehouse date loadingDate quantity volume weight party mainMarka subMarka commodity english rate remarks')
+        .lean(),
+      WarehouseReceipt.find(whQuery)
+        .select('receipt warehouse date quantity weight volume party mainMarka subMarka commodity english salesPerson salesRate salesRemarks')
+        .lean(),
+    ]);
 
     const containerMap = new Map<string, any>();
     containerDocs.forEach((c: any) => {
@@ -38,25 +54,6 @@ export async function GET(req: NextRequest) {
         containerMap.set(c.container.toUpperCase().trim(), c);
       }
     });
-
-    // 2. Fetch shipments (filtered by warehouse if specified; keep all containers so total loaded per receipt is accurate)
-    const shipmentQuery: Record<string, any> = {};
-    if (selectedWarehouse !== 'ALL') {
-      shipmentQuery.warehouse = new RegExp(`^${selectedWarehouse.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
-    }
-
-    const shipments = await Shipment.find(shipmentQuery)
-      .select('receipt receiptId container containerNumber warehouse date loadingDate quantity volume weight party mainMarka subMarka commodity english chinese packaging status rate remarks')
-      .lean();
-
-    // 3. Fetch Warehouse Receipts (filtered by warehouse if specified) so we can evaluate Receive - Load = Balance
-    const whQuery: Record<string, any> = {};
-    if (selectedWarehouse !== 'ALL') {
-      whQuery.warehouse = new RegExp(`^${selectedWarehouse.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
-    }
-    const whReceipts = await WarehouseReceipt.find(whQuery)
-      .select('receipt warehouse date quantity weight volume loadedQuantity loadedWeight loadedVolume remainingQuantity remainingWeight remainingVolume party mainMarka subMarka commodity english chinese status stockstatus salesPerson salesRate salesRemarks salesDiscrepancy')
-      .lean();
 
     const whMap = new Map<string, any>();
     whReceipts.forEach((wh: any) => {

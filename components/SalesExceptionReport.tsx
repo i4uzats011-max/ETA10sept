@@ -194,15 +194,13 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
     }
   };
 
-  // Fetch Report Data from API
+  // Fetch Report Data from API (only re-fetches on Container / Warehouse change for instant UX)
   const fetchReport = async () => {
     setLoading(true);
     try {
       const params = new URLSearchParams();
       if (selectedContainer !== 'ALL') params.set('container', selectedContainer);
       if (selectedWarehouse !== 'ALL') params.set('warehouse', selectedWarehouse);
-      if (selectedCategories.length > 0) params.set('category', selectedCategories.join(','));
-      if (searchQuery.trim()) params.set('search', searchQuery.trim());
 
       const res = await fetch(`/api/sales/exception-report?${params.toString()}`);
       if (!res.ok) throw new Error('Failed to fetch exception report');
@@ -219,18 +217,38 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
 
   useEffect(() => {
     fetchReport();
-  }, [selectedContainer, selectedWarehouse, selectedCategories]);
+  }, [selectedContainer, selectedWarehouse]);
 
-  // Debounced search
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      fetchReport();
-    }, 400);
-    return () => clearTimeout(timer);
-  }, [searchQuery]);
+  // Instant in-memory filtering for Category pills and Search query (0ms latency)
+  const displayItems = useMemo(() => {
+    let items = reportData.items || [];
 
-  // Filter items in memory if needed
-  const displayItems = reportData.items || [];
+    if (selectedCategories.length > 0) {
+      const selectedSet = new Set(selectedCategories);
+      items = items.filter(
+        (i: any) => selectedSet.has(i.categoryGroup) || selectedSet.has(i.category)
+      );
+    }
+
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      items = items.filter((i: any) => {
+        return (
+          (i.receipt && i.receipt.toLowerCase().includes(q)) ||
+          (i.container && i.container.toLowerCase().includes(q)) ||
+          (i.containerNumber && i.containerNumber.toLowerCase().includes(q)) ||
+          (i.party && i.party.toLowerCase().includes(q)) ||
+          (i.mainMarka && i.mainMarka.toLowerCase().includes(q)) ||
+          (i.subMarka && i.subMarka.toLowerCase().includes(q)) ||
+          (i.commodity && i.commodity.toLowerCase().includes(q)) ||
+          (i.salesPerson && i.salesPerson.toLowerCase().includes(q))
+        );
+      });
+    }
+
+    return items;
+  }, [reportData.items, selectedCategories, searchQuery]);
+
   const summary = reportData.summary || {};
 
   // Export to Excel Handler
@@ -386,7 +404,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                   </span>
                 </h1>
                 <p className="text-xs text-slate-300">
-                  Balance Filter System: <strong className="text-white">r-cbm − lcbm = b cbm</strong> | <strong className="text-white">r-ctn − ctn = b ctn</strong> | <strong className="text-white">r-weight − weight = b weight</strong>
+                  Compares <strong className="text-white">Warehouse Received Stock</strong> minus <strong className="text-white">Container Loaded Stock</strong> to flag entries where one or two balance metrics drop to zero while others remain.
                 </p>
               </div>
             </div>
@@ -432,10 +450,10 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
             </div>
           </div>
 
-          {/* Card 2: Balance CTN (b ctn = r-ctn - ctn) */}
+          {/* Card 2: Balance CTN */}
           <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-3">
             <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>Balance CTN (b ctn)</span>
+              <span>Balance Cartons (b ctn)</span>
               <Boxes className="w-4 h-4 text-indigo-400" />
             </div>
             <div className="text-xl font-black">
@@ -448,12 +466,12 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
               )}
             </div>
             <div className="text-[11px] text-slate-400 mt-1 flex justify-between">
-              <span className="text-emerald-300 font-mono">r-ctn: {summary.overallReceivedCartons || 0}</span>
-              <span className="text-indigo-300 font-mono">ctn: {summary.overallLoadedCartons || 0}</span>
+              <span className="text-emerald-300 font-mono" title="Received Cartons in Warehouse">r-ctn: {summary.overallReceivedCartons || 0}</span>
+              <span className="text-indigo-300 font-mono" title="Loaded Cartons in Container">ctn: {summary.overallLoadedCartons || 0}</span>
             </div>
           </div>
 
-          {/* Card 3: Balance CBM (b cbm = r-cbm - lcbm) */}
+          {/* Card 3: Balance CBM */}
           <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-3">
             <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
               <span>Balance CBM (b cbm)</span>
@@ -469,12 +487,12 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
               )}
             </div>
             <div className="text-[11px] text-slate-400 mt-1 flex justify-between">
-              <span className="text-emerald-300 font-mono">r-cbm: {Number((summary.overallReceivedCbm || 0).toFixed(2))}</span>
-              <span className="text-purple-300 font-mono">lcbm: {Number((summary.overallLoadedCbm || 0).toFixed(2))}</span>
+              <span className="text-emerald-300 font-mono" title="Received CBM in Warehouse">r-cbm: {Number((summary.overallReceivedCbm || 0).toFixed(2))}</span>
+              <span className="text-purple-300 font-mono" title="Loaded CBM in Container">lcbm: {Number((summary.overallLoadedCbm || 0).toFixed(2))}</span>
             </div>
           </div>
 
-          {/* Card 4: Balance Weight (b weight = r-weight - weight) */}
+          {/* Card 4: Balance Weight */}
           <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-3">
             <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
               <span>Balance Weight (b weight)</span>
@@ -490,8 +508,59 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
               )}
             </div>
             <div className="text-[11px] text-slate-400 mt-1 flex justify-between">
-              <span className="text-emerald-300 font-mono">r-weight: {Number((summary.overallReceivedWeight || 0).toFixed(1))}</span>
-              <span className="text-teal-300 font-mono">weight: {Number((summary.overallLoadedWeight || 0).toFixed(1))}</span>
+              <span className="text-emerald-300 font-mono" title="Received Weight in Warehouse">r-weight: {Number((summary.overallReceivedWeight || 0).toFixed(1))}</span>
+              <span className="text-teal-300 font-mono" title="Loaded Weight in Container">weight: {Number((summary.overallLoadedWeight || 0).toFixed(1))}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ─── 2B. METRIC DEFINITIONS & HOW BALANCE EXCEPTION WORKS ─── */}
+      <div className="bg-gradient-to-r from-indigo-50/90 via-white to-slate-50 p-4 rounded-2xl border border-indigo-200/80 shadow-xs space-y-2.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+          <div className="flex items-center space-x-2 text-xs font-extrabold text-indigo-950">
+            <Info className="w-4 h-4 text-indigo-600 shrink-0" />
+            <span>Definitions &amp; Exception Logic (Receive minus Load = Balance)</span>
+          </div>
+          <span className="text-[11px] text-slate-600">
+            An entry is flagged as an exception when 1 or 2 balance values become zero while another balance value still remains.
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px]">
+          <div className="bg-white rounded-xl p-2.5 border border-indigo-100 space-y-1">
+            <div className="font-bold text-indigo-900 flex items-center space-x-1.5">
+              <Boxes className="w-3.5 h-3.5 text-indigo-600" />
+              <span>Cartons (CTN): Received minus Loaded = Balance</span>
+            </div>
+            <div className="text-slate-600 leading-relaxed">
+              <strong className="text-slate-900 font-mono">r-ctn</strong> = Received in Warehouse &nbsp;•&nbsp;{' '}
+              <strong className="text-indigo-700 font-mono">ctn</strong> = Loaded in Container &nbsp;•&nbsp;{' '}
+              <strong className="text-amber-800 font-mono">b ctn</strong> = Balance Cartons remaining
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl p-2.5 border border-purple-100 space-y-1">
+            <div className="font-bold text-purple-900 flex items-center space-x-1.5">
+              <Maximize2 className="w-3.5 h-3.5 text-purple-600" />
+              <span>Volume (CBM): Received minus Loaded = Balance</span>
+            </div>
+            <div className="text-slate-600 leading-relaxed">
+              <strong className="text-slate-900 font-mono">r-cbm</strong> = Received CBM in Warehouse &nbsp;•&nbsp;{' '}
+              <strong className="text-purple-700 font-mono">lcbm</strong> = Loaded CBM in Container &nbsp;•&nbsp;{' '}
+              <strong className="text-amber-800 font-mono">b cbm</strong> = Balance CBM remaining
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl p-2.5 border border-teal-100 space-y-1">
+            <div className="font-bold text-teal-900 flex items-center space-x-1.5">
+              <Scale className="w-3.5 h-3.5 text-teal-600" />
+              <span>Weight (KG): Received minus Loaded = Balance</span>
+            </div>
+            <div className="text-slate-600 leading-relaxed">
+              <strong className="text-slate-900 font-mono">r-weight</strong> = Received Weight in Warehouse &nbsp;•&nbsp;{' '}
+              <strong className="text-teal-700 font-mono">weight</strong> = Loaded Weight in Container &nbsp;•&nbsp;{' '}
+              <strong className="text-amber-800 font-mono">b weight</strong> = Balance Weight remaining
             </div>
           </div>
         </div>
@@ -537,42 +606,42 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
           {[
             {
               key: 'ZERO_CTN_EXCEPTION',
-              label: 'b ctn = 0 (b cbm & b weight ≠ 0)',
+              label: 'b ctn is Zero, while b cbm & b weight remain',
               active: 'bg-orange-600 text-white border-orange-600 shadow-xs',
               idle: 'bg-orange-50 hover:bg-orange-100 text-orange-900 border-orange-200',
               badge: 'bg-orange-200/70 text-orange-950',
             },
             {
               key: 'ZERO_WEIGHT_EXCEPTION',
-              label: 'b weight = 0 (b cbm & b ctn ≠ 0)',
+              label: 'b weight is Zero, while b cbm & b ctn remain',
               active: 'bg-rose-600 text-white border-rose-600 shadow-xs',
               idle: 'bg-rose-50 hover:bg-rose-100 text-rose-900 border-rose-200',
               badge: 'bg-rose-200/70 text-rose-950',
             },
             {
               key: 'ZERO_CBM_EXCEPTION',
-              label: 'b cbm = 0 (b weight & b ctn ≠ 0)',
+              label: 'b cbm is Zero, while b weight & b ctn remain',
               active: 'bg-cyan-600 text-white border-cyan-600 shadow-xs',
               idle: 'bg-cyan-50 hover:bg-cyan-100 text-cyan-900 border-cyan-200',
               badge: 'bg-cyan-200/70 text-cyan-950',
             },
             {
               key: 'ZERO_CBM_WEIGHT_EXCEPTION',
-              label: 'b cbm & b weight = 0 (b ctn ≠ 0)',
+              label: 'b cbm & b weight are Zero, only b ctn remains',
               active: 'bg-amber-600 text-white border-amber-600 shadow-xs',
               idle: 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300',
               badge: 'bg-amber-200/70 text-amber-950',
             },
             {
               key: 'ZERO_CTN_CBM_EXCEPTION',
-              label: 'b cbm & b ctn = 0 (b weight ≠ 0)',
+              label: 'b cbm & b ctn are Zero, only b weight remains',
               active: 'bg-teal-600 text-white border-teal-600 shadow-xs',
               idle: 'bg-teal-50 hover:bg-teal-100 text-teal-900 border-teal-200',
               badge: 'bg-teal-200/70 text-teal-950',
             },
             {
               key: 'ZERO_CTN_WEIGHT_EXCEPTION',
-              label: 'b ctn & b weight = 0 (b cbm ≠ 0)',
+              label: 'b ctn & b weight are Zero, only b cbm remains',
               active: 'bg-purple-600 text-white border-purple-600 shadow-xs',
               idle: 'bg-purple-50 hover:bg-purple-100 text-purple-900 border-purple-200',
               badge: 'bg-purple-200/70 text-purple-950',
@@ -849,16 +918,16 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                   <th className="py-2.5 px-3">Party & Marka</th>
                   <th className="py-2.5 px-3">Warehouse & Date</th>
                   <th className="py-2.5 px-3">
-                    <span className="text-indigo-900 block font-bold">CTN (r-ctn − ctn = b ctn)</span>
-                    <span className="text-[10px] text-slate-500 font-normal">r-ctn | ctn → b ctn</span>
+                    <span className="text-indigo-900 block font-bold">Cartons (CTN)</span>
+                    <span className="text-[10px] text-slate-500 font-normal">r-ctn (Rec) − ctn (Load) = b ctn</span>
                   </th>
                   <th className="py-2.5 px-3">
-                    <span className="text-purple-900 block font-bold">CBM (r-cbm − lcbm = b cbm)</span>
-                    <span className="text-[10px] text-slate-500 font-normal">r-cbm | lcbm → b cbm</span>
+                    <span className="text-purple-900 block font-bold">Volume (CBM)</span>
+                    <span className="text-[10px] text-slate-500 font-normal">r-cbm (Rec) − lcbm (Load) = b cbm</span>
                   </th>
                   <th className="py-2.5 px-3">
-                    <span className="text-teal-900 block font-bold">Weight (r-weight − weight = b weight)</span>
-                    <span className="text-[10px] text-slate-500 font-normal">r-weight | weight → b weight</span>
+                    <span className="text-teal-900 block font-bold">Weight (KG)</span>
+                    <span className="text-[10px] text-slate-500 font-normal">r-weight (Rec) − weight (Load) = b weight</span>
                   </th>
                   <th className="py-2.5 px-3">Category</th>
                   <th className="py-2.5 px-3">Discrepancy Summary</th>
@@ -951,8 +1020,8 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                     </td>
 
                     {/* Summary */}
-                    <td className="py-2.5 px-3 text-slate-600 text-[11px] max-w-[220px]">
-                      <div className="truncate" title={item.summary}>
+                    <td className="py-2.5 px-3 text-slate-700 text-[11px] min-w-[230px] max-w-[290px]">
+                      <div className="whitespace-normal leading-relaxed">
                         {item.summary}
                       </div>
                     </td>

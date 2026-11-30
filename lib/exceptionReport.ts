@@ -435,9 +435,9 @@ export function evaluateBalanceException(
         hasException: true,
         isFullyBalanced: false,
         category: 'ZERO_CTN_EXCEPTION',
-        categoryLabel: 'b ctn = 0 (b cbm & b weight ≠ 0)',
+        categoryLabel: 'b ctn is 0, while b cbm & b weight remain',
         categoryGroup: 'Balance Zero Discrepancy',
-        summary: `b ctn is 0, but b cbm (${bCbm}) and b weight (${bWeight} kg) are not zero.`,
+        summary: `All cartons are loaded (b ctn = 0), but Balance CBM (${bCbm}) and Balance Weight (${bWeight} kg) are still remaining.`,
       };
     }
     if (isBWeightZero) {
@@ -448,9 +448,9 @@ export function evaluateBalanceException(
         hasException: true,
         isFullyBalanced: false,
         category: 'ZERO_WEIGHT_EXCEPTION',
-        categoryLabel: 'b weight = 0 (b cbm & b ctn ≠ 0)',
+        categoryLabel: 'b weight is 0, while b cbm & b ctn remain',
         categoryGroup: 'Balance Zero Discrepancy',
-        summary: `b weight is 0, but b cbm (${bCbm}) and b ctn (${bCtn}) are not zero.`,
+        summary: `All weight is loaded (b weight = 0), but Balance CBM (${bCbm}) and Balance Cartons (${bCtn}) are still remaining.`,
       };
     }
     // isBCbmZero
@@ -461,9 +461,9 @@ export function evaluateBalanceException(
       hasException: true,
       isFullyBalanced: false,
       category: 'ZERO_CBM_EXCEPTION',
-      categoryLabel: 'b cbm = 0 (b weight & b ctn ≠ 0)',
+      categoryLabel: 'b cbm is 0, while b weight & b ctn remain',
       categoryGroup: 'Balance Zero Discrepancy',
-      summary: `b cbm is 0, but b weight (${bWeight} kg) and b ctn (${bCtn}) are not zero.`,
+      summary: `All CBM is loaded (b cbm = 0), but Balance Weight (${bWeight} kg) and Balance Cartons (${bCtn}) are still remaining.`,
     };
   }
 
@@ -476,9 +476,9 @@ export function evaluateBalanceException(
       hasException: true,
       isFullyBalanced: false,
       category: 'ZERO_CBM_WEIGHT_EXCEPTION',
-      categoryLabel: 'b cbm & b weight = 0 (b ctn ≠ 0)',
+      categoryLabel: 'b cbm & b weight are 0, only b ctn remains',
       categoryGroup: 'Balance Zero Discrepancy',
-      summary: `b cbm and b weight are 0, but b ctn (${bCtn}) is not zero.`,
+      summary: `Balance CBM (b cbm) and Balance Weight (b weight) are both 0, but Balance Cartons (${bCtn}) is still remaining.`,
     };
   }
   if (!isBWeightZero) {
@@ -489,9 +489,9 @@ export function evaluateBalanceException(
       hasException: true,
       isFullyBalanced: false,
       category: 'ZERO_CTN_CBM_EXCEPTION',
-      categoryLabel: 'b cbm & b ctn = 0 (b weight ≠ 0)',
+      categoryLabel: 'b cbm & b ctn are 0, only b weight remains',
       categoryGroup: 'Balance Zero Discrepancy',
-      summary: `b cbm and b ctn are 0, but b weight (${bWeight} kg) is not zero.`,
+      summary: `Balance CBM (b cbm) and Balance Cartons (b ctn) are both 0, but Balance Weight (${bWeight} kg) is still remaining.`,
     };
   }
   // !isBCbmZero
@@ -502,8 +502,8 @@ export function evaluateBalanceException(
     hasException: true,
     isFullyBalanced: false,
     category: 'ZERO_CTN_WEIGHT_EXCEPTION',
-    categoryLabel: 'b ctn & b weight = 0 (b cbm ≠ 0)',
+    categoryLabel: 'b ctn & b weight are 0, only b cbm remains',
     categoryGroup: 'Balance Zero Discrepancy',
-    summary: `b ctn and b weight are 0, but b cbm (${bCbm}) is not zero.`,
+    summary: `Balance Cartons (b ctn) and Balance Weight (b weight) are both 0, but Balance CBM (${bCbm}) is still remaining.`,
   };
 }
