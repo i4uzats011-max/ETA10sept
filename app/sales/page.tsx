@@ -96,6 +96,9 @@ export default function SalesPortalPage() {
   // Inline Edits Tracking
   const [savingCells, setSavingCells] = useState<Record<string, boolean>>({});
   const [savedSuccessCells, setSavedSuccessCells] = useState<Record<string, boolean>>({});
+  const [sheetEdits, setSheetEdits] = useState<Record<string, { receipt: string; warehouse: string; rate?: string; salesPerson?: string; salesPersonUsername?: string; remarks?: string }>>({});
+  const [isSavingAll, setIsSavingAll] = useState<boolean>(false);
+  const [saveAllStatusMsg, setSaveAllStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Modals State
   const [chatModalOpen, setChatModalOpen] = useState(false);
@@ -420,6 +423,107 @@ export default function SalesPortalPage() {
       console.error('Failed to save cell:', e);
     } finally {
       setSavingCells((prev) => ({ ...prev, [cellKey]: false }));
+    }
+  };
+
+  // Handle Instant Controlled Rate Change in Sheet
+  const handleSheetRateChange = (receiptNo: string, warehouseName: string, val: string) => {
+    setSheetEdits((prev) => ({
+      ...prev,
+      [receiptNo]: {
+        ...(prev[receiptNo] || { receipt: receiptNo, warehouse: warehouseName }),
+        rate: val,
+      },
+    }));
+    setReceipts((prev) =>
+      prev.map((r) => (r.receipt === receiptNo ? { ...r, rate: val } : r))
+    );
+  };
+
+  // Handle Instant Controlled SalesPerson Change in Sheet
+  const handleSheetPersonChange = (receiptNo: string, warehouseName: string, val: string) => {
+    const matched = salesTeam.find((m) => m.name === val || m.username === val);
+    setSheetEdits((prev) => ({
+      ...prev,
+      [receiptNo]: {
+        ...(prev[receiptNo] || { receipt: receiptNo, warehouse: warehouseName }),
+        salesPerson: val,
+        salesPersonUsername: matched?.username || '',
+      },
+    }));
+    setReceipts((prev) =>
+      prev.map((r) =>
+        r.receipt === receiptNo
+          ? { ...r, salesPerson: val, salesPersonUsername: matched?.username || r.salesPersonUsername }
+          : r
+      )
+    );
+    // Instant auto-save to DB as well
+    handleCellSave(receiptNo, warehouseName, 'salesPerson', val);
+  };
+
+  // Handle Instant Controlled Remarks Change in Sheet
+  const handleSheetRemarksChange = (receiptNo: string, warehouseName: string, val: string) => {
+    setSheetEdits((prev) => ({
+      ...prev,
+      [receiptNo]: {
+        ...(prev[receiptNo] || { receipt: receiptNo, warehouse: warehouseName }),
+        remarks: val,
+      },
+    }));
+    setReceipts((prev) =>
+      prev.map((r) => (r.receipt === receiptNo ? { ...r, salesRemarks: val } : r))
+    );
+  };
+
+  // Save All Sheet Data to DB (Prominent top button requested by Sales Head)
+  const handleSaveAllSheetData = async () => {
+    setIsSavingAll(true);
+    setSaveAllStatusMsg(null);
+
+    try {
+      let itemsToSave: any[] = Object.values(sheetEdits);
+      if (itemsToSave.length === 0) {
+        itemsToSave = receipts
+          .filter((r) => r.rate || r.salesPerson || r.salesRemarks)
+          .map((r) => ({
+            receipt: r.receipt,
+            warehouse: r.warehouse,
+            rate: r.rate,
+            salesPerson: r.salesPerson,
+            salesPersonUsername: r.salesPersonUsername,
+            remarks: r.salesRemarks,
+          }));
+      }
+
+      if (itemsToSave.length === 0) {
+        setSaveAllStatusMsg({ type: 'error', text: 'No rate, sales person, or remarks data to save.' });
+        setTimeout(() => setSaveAllStatusMsg(null), 3000);
+        return;
+      }
+
+      const res = await fetch('/api/sales/receipts', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: itemsToSave }),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to save sheet data');
+      }
+
+      setSheetEdits({});
+      setSaveAllStatusMsg({
+        type: 'success',
+        text: `✓ Success! Saved ${data.updatedCount || itemsToSave.length} receipt records (rates, sales team, remarks) directly to DB.`,
+      });
+      setTimeout(() => setSaveAllStatusMsg(null), 4000);
+    } catch (err: any) {
+      setSaveAllStatusMsg({ type: 'error', text: err?.message || 'Failed to save all sheet data' });
+      setTimeout(() => setSaveAllStatusMsg(null), 5000);
+    } finally {
+      setIsSavingAll(false);
     }
   };
 
@@ -1198,6 +1302,29 @@ export default function SalesPortalPage() {
                         </button>
                       </div>
 
+                      {/* PROMINENT SAVE BUTTON FOR SALES HEAD ON TOP OF SHEET */}
+                      {isSalesHeadOrDev && (
+                        <button
+                          type="button"
+                          disabled={isSavingAll}
+                          onClick={handleSaveAllSheetData}
+                          className={`px-4 py-1.5 rounded-lg text-xs font-black flex items-center space-x-1.5 shadow-md transition active:scale-95 disabled:opacity-50 ${
+                            Object.keys(sheetEdits).length > 0
+                              ? 'bg-gradient-to-r from-emerald-600 via-teal-600 to-green-600 hover:from-emerald-500 hover:to-teal-500 text-white ring-2 ring-emerald-400 animate-pulse'
+                              : 'bg-emerald-700 hover:bg-emerald-600 text-white'
+                          }`}
+                          title="Convert and save all entered rates, salesperson assignments, and remarks to DB"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>{isSavingAll ? 'Saving to Database...' : '💾 Save All Sheet Data to DB'}</span>
+                          {Object.keys(sheetEdits).length > 0 && (
+                            <span className="px-1.5 py-0.5 bg-amber-400 text-slate-950 rounded-full text-[10px] font-black">
+                              {Object.keys(sheetEdits).length} pending
+                            </span>
+                          )}
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={handleExportExcel}
@@ -1209,6 +1336,20 @@ export default function SalesPortalPage() {
                       </button>
                     </div>
                   </div>
+
+                  {/* Status Banner for Bulk Save */}
+                  {saveAllStatusMsg && (
+                    <div
+                      className={`p-2.5 rounded-xl text-xs font-bold flex items-center space-x-2 border shadow-sm ${
+                        saveAllStatusMsg.type === 'success'
+                          ? 'bg-emerald-50 text-emerald-900 border-emerald-400'
+                          : 'bg-red-50 text-red-900 border-red-400'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>{saveAllStatusMsg.text}</span>
+                    </div>
+                  )}
 
                   {/* DESKTOP SUMMARY & SEARCH BAR (>= md screens) */}
                   <div className="hidden md:flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
@@ -1723,14 +1864,13 @@ export default function SalesPortalPage() {
                               <div className="flex-1 flex items-center space-x-1">
                                 <input
                                   type="text"
-                                  defaultValue={row.rate || ''}
+                                  value={sheetEdits[row.receipt]?.rate !== undefined ? sheetEdits[row.receipt].rate : (row.rate || '')}
+                                  onChange={(e) => handleSheetRateChange(row.receipt, row.warehouse, e.target.value)}
                                   onBlur={(e) => {
-                                    if (e.target.value !== (row.rate || '')) {
-                                      handleCellSave(row.receipt, row.warehouse, 'rate', e.target.value);
-                                    }
+                                    handleCellSave(row.receipt, row.warehouse, 'rate', e.target.value);
                                   }}
                                   placeholder="Enter rate..."
-                                  className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                                  className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold text-emerald-800 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                                 />
                                 {savingCells[rateKey] && <span className="text-amber-600 animate-pulse text-xs">💾</span>}
                                 {savedSuccessCells[rateKey] && <span className="text-emerald-600 font-bold text-xs">✓</span>}
@@ -1748,8 +1888,8 @@ export default function SalesPortalPage() {
                             {isSalesHeadOrDev ? (
                               <div className="flex-1 flex items-center space-x-1">
                                 <select
-                                  defaultValue={row.salesPerson || ''}
-                                  onChange={(e) => handleCellSave(row.receipt, row.warehouse, 'salesPerson', e.target.value)}
+                                  value={sheetEdits[row.receipt]?.salesPerson !== undefined ? sheetEdits[row.receipt].salesPerson : (row.salesPerson || '')}
+                                  onChange={(e) => handleSheetPersonChange(row.receipt, row.warehouse, e.target.value)}
                                   className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                                 >
                                   <option value="">-- Assign Person --</option>
@@ -1776,11 +1916,10 @@ export default function SalesPortalPage() {
                               <div className="flex-1 flex items-center space-x-1">
                                 <input
                                   type="text"
-                                  defaultValue={row.salesRemarks || ''}
+                                  value={sheetEdits[row.receipt]?.remarks !== undefined ? sheetEdits[row.receipt].remarks : (row.salesRemarks || '')}
+                                  onChange={(e) => handleSheetRemarksChange(row.receipt, row.warehouse, e.target.value)}
                                   onBlur={(e) => {
-                                    if (e.target.value !== (row.salesRemarks || '')) {
-                                      handleCellSave(row.receipt, row.warehouse, 'remarks', e.target.value);
-                                    }
+                                    handleCellSave(row.receipt, row.warehouse, 'remarks', e.target.value);
                                   }}
                                   placeholder="Type remark..."
                                   className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
@@ -2058,20 +2197,22 @@ export default function SalesPortalPage() {
                                 <div className="flex items-center space-x-1">
                                   <input
                                     type="text"
-                                    defaultValue={row.rate || ''}
+                                    value={sheetEdits[row.receipt]?.rate !== undefined ? sheetEdits[row.receipt].rate : (row.rate || '')}
+                                    onChange={(e) => handleSheetRateChange(row.receipt, row.warehouse, e.target.value)}
                                     onBlur={(e) => {
-                                      if (e.target.value !== (row.rate || '')) {
-                                        handleCellSave(row.receipt, row.warehouse, 'rate', e.target.value);
-                                      }
+                                      handleCellSave(row.receipt, row.warehouse, 'rate', e.target.value);
                                     }}
                                     placeholder="Enter rate..."
-                                    className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                                    className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs font-bold text-emerald-800 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                                   />
+                                  {sheetEdits[row.receipt]?.rate !== undefined && (
+                                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0" title="Unsaved rate" />
+                                  )}
                                   {savingCells[rateKey] && (
                                     <span className="text-[10px] text-amber-600 animate-pulse">💾</span>
                                   )}
                                   {savedSuccessCells[rateKey] && (
-                                    <span className="text-[10px] text-emerald-600 font-bold">✓</span>
+                                    <span className="text-[10px] text-emerald-600 font-bold" title="Saved & secured in DB">✓</span>
                                   )}
                                 </div>
                               ) : (
@@ -2089,9 +2230,9 @@ export default function SalesPortalPage() {
                               {isSalesHeadOrDev ? (
                                 <div className="flex items-center space-x-1">
                                   <select
-                                    defaultValue={row.salesPerson || ''}
+                                    value={sheetEdits[row.receipt]?.salesPerson !== undefined ? sheetEdits[row.receipt].salesPerson : (row.salesPerson || '')}
                                     onChange={(e) => {
-                                      handleCellSave(row.receipt, row.warehouse, 'salesPerson', e.target.value);
+                                      handleSheetPersonChange(row.receipt, row.warehouse, e.target.value);
                                     }}
                                     className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                                   >
@@ -2106,7 +2247,7 @@ export default function SalesPortalPage() {
                                     <span className="text-[10px] text-amber-600 animate-pulse">💾</span>
                                   )}
                                   {savedSuccessCells[personKey] && (
-                                    <span className="text-[10px] text-emerald-600 font-bold">✓</span>
+                                    <span className="text-[10px] text-emerald-600 font-bold" title="Saved & secured in DB">✓</span>
                                   )}
                                 </div>
                               ) : (
@@ -2122,20 +2263,22 @@ export default function SalesPortalPage() {
                                 <div className="flex items-center space-x-1">
                                   <input
                                     type="text"
-                                    defaultValue={row.salesRemarks || ''}
+                                    value={sheetEdits[row.receipt]?.remarks !== undefined ? sheetEdits[row.receipt].remarks : (row.salesRemarks || '')}
+                                    onChange={(e) => handleSheetRemarksChange(row.receipt, row.warehouse, e.target.value)}
                                     onBlur={(e) => {
-                                      if (e.target.value !== (row.salesRemarks || '')) {
-                                        handleCellSave(row.receipt, row.warehouse, 'remarks', e.target.value);
-                                      }
+                                      handleCellSave(row.receipt, row.warehouse, 'remarks', e.target.value);
                                     }}
                                     placeholder="Type remark..."
                                     className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                                   />
+                                  {sheetEdits[row.receipt]?.remarks !== undefined && (
+                                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0" title="Unsaved remark" />
+                                  )}
                                   {savingCells[remarksKey] && (
                                     <span className="text-[10px] text-amber-600 animate-pulse">💾</span>
                                   )}
                                   {savedSuccessCells[remarksKey] && (
-                                    <span className="text-[10px] text-emerald-600 font-bold">✓</span>
+                                    <span className="text-[10px] text-emerald-600 font-bold" title="Saved & secured in DB">✓</span>
                                   )}
                                 </div>
                               ) : (

@@ -11,99 +11,16 @@ import {
   updateEwayBillVehicle,
   cancelEwayBill,
   updateEwayBillTransporter,
+  extendEwayBillValidity,
   testEwayCredentials,
   sanitizeVehicleNumber,
+  resolveEwayCredentials,
 } from '@/lib/ewayBillService';
+import { ensureAutomationTimerRunning } from '@/lib/ewayBillAutomationAgent';
 import { recordEditLog } from '@/lib/auditLog';
 import { getStateCode } from '@/lib/states';
 
 export const dynamic = 'force-dynamic';
-
-async function resolveEwayCredentials(params: {
-  sellerId?: string;
-  credentialId?: string;
-  gstin?: string;
-  gstin_username?: string;
-  password?: string;
-  fromPlace?: string;
-  fromPincode?: string;
-  fromStateCode?: string;
-}) {
-  let gstin = (params.gstin || '').trim().toUpperCase();
-  let gstin_username = (params.gstin_username || '').trim();
-  let password = (params.password || '').trim();
-  let fromPlace = (params.fromPlace || 'Delhi').trim();
-  let fromPincode = (params.fromPincode || '').trim();
-  let fromStateCode = (params.fromStateCode || '07').trim();
-  let sellerName = '';
-
-  const targetId = params.sellerId || params.credentialId;
-  if (targetId) {
-    const seller = await Seller.findById(targetId);
-    if (seller) {
-      sellerName = seller.name;
-      gstin = seller.gstin || gstin;
-      gstin_username = seller.ewayApiUsername || gstin_username;
-      password = seller.ewayApiPassword || password;
-      fromPlace = seller.dispatchCity || seller.city || fromPlace;
-      fromPincode = seller.dispatchPincode || seller.pincode || fromPincode;
-      fromStateCode = seller.dispatchStateCode || seller.stateCode || fromStateCode;
-    } else {
-      const saved = await EwayCredential.findById(targetId);
-      if (saved) {
-        sellerName = saved.label;
-        gstin = saved.gstin;
-        gstin_username = saved.gstin_username;
-        password = saved.password || password;
-        fromPlace = saved.fromPlace || fromPlace;
-        fromPincode = saved.fromPincode || fromPincode;
-        fromStateCode = saved.fromStateCode || fromStateCode;
-      }
-    }
-  }
-
-  // If still no username or password, check default or configured seller
-  if (!gstin_username || !password) {
-    let sellerQuery: any = { isDefault: true };
-    if (gstin) sellerQuery = { gstin };
-
-    let candidateSeller = await Seller.findOne(sellerQuery);
-    if (!candidateSeller?.ewayApiUsername) {
-      candidateSeller = await Seller.findOne({ ewayApiUsername: { $exists: true, $ne: '' } });
-    }
-
-    if (candidateSeller) {
-      sellerName = sellerName || candidateSeller.name;
-      gstin = gstin || candidateSeller.gstin;
-      gstin_username = gstin_username || candidateSeller.ewayApiUsername;
-      password = password || candidateSeller.ewayApiPassword;
-      fromPlace = fromPlace || candidateSeller.dispatchCity || candidateSeller.city;
-      fromPincode = fromPincode || candidateSeller.dispatchPincode || candidateSeller.pincode;
-      fromStateCode = fromStateCode || candidateSeller.dispatchStateCode || candidateSeller.stateCode;
-    } else {
-      const defSaved = await EwayCredential.findOne({ isDefault: true }) || await EwayCredential.findOne();
-      if (defSaved) {
-        sellerName = sellerName || defSaved.label;
-        gstin = gstin || defSaved.gstin;
-        gstin_username = gstin_username || defSaved.gstin_username;
-        password = password || defSaved.password;
-        fromPlace = fromPlace || defSaved.fromPlace;
-        fromPincode = fromPincode || defSaved.fromPincode;
-        fromStateCode = fromStateCode || defSaved.fromStateCode;
-      }
-    }
-  }
-
-  return {
-    gstin,
-    gstin_username,
-    password,
-    fromPlace,
-    fromPincode,
-    fromStateCode,
-    sellerName,
-  };
-}
 
 export async function GET(req: NextRequest) {
   if (!isAnyAuthenticated(req)) {
@@ -111,6 +28,7 @@ export async function GET(req: NextRequest) {
   }
 
   try {
+    ensureAutomationTimerRunning();
     await connectToDatabase();
 
     // 1. Fetch Sellers with their E-Way credentials (Primary source)
@@ -178,6 +96,7 @@ export async function POST(req: NextRequest) {
   const authUser = getAuthenticatedUser(req);
 
   try {
+    ensureAutomationTimerRunning();
     await connectToDatabase();
     const body = await req.json();
     const { action = 'generate' } = body;
@@ -426,6 +345,7 @@ export async function POST(req: NextRequest) {
           totInvValue: totalInvVal,
           vehicleNo: vehicleToUse,
           vehicleType: 'R',
+          transMode: vehicleToUse ? '1' : undefined,
           itemList: itemsList,
         };
       }
@@ -543,7 +463,7 @@ export async function POST(req: NextRequest) {
         from_place: from_place || creds.fromPlace || 'Delhi',
         from_state: from_state || Number(creds.fromStateCode) || 7,
         reason_code: reason_code || '2',
-        trans_mode,
+        trans_mode: String(trans_mode || '1'),
         trans_doc_no,
         trans_doc_date,
         remarks,
@@ -554,10 +474,25 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: false, error: updateResult.error }, { status: 400 });
       }
 
-      // If tied to a Bill document, update bill vehicle
+      // If tied to a Bill document, update bill vehicle & record in history
       if (ewaybill_no) {
         const cleanVeh = sanitizeVehicleNumber(vehicle_no);
-        await Bill.updateMany({ eWayBillNo: ewaybill_no }, { $set: { vehicleNumber: cleanVeh } });
+        await Bill.updateMany(
+          { eWayBillNo: ewaybill_no },
+          {
+            $set: { vehicleNumber: cleanVeh },
+            $push: {
+              vehicleHistory: {
+                vehicleNo: cleanVeh,
+                fromPlace: from_place || creds.fromPlace || 'Delhi',
+                fromState: Number(from_state || creds.fromStateCode || 7),
+                reasonCode: String(reason_code || '2'),
+                transMode: String(trans_mode || '1'),
+                updatedAt: new Date(),
+              },
+            },
+          }
+        );
       }
 
       return NextResponse.json(updateResult);
@@ -605,7 +540,14 @@ export async function POST(req: NextRequest) {
       if (ewaybill_no) {
         await Bill.updateMany(
           { eWayBillNo: ewaybill_no },
-          { $set: { eWayBillNo: `CANCELLED-${ewaybill_no}` } }
+          {
+            $set: {
+              eWayBillStatus: 'CANCELLED',
+              eWayBillCancelDate: cancelResult.cancel_date || new Date().toISOString(),
+              isCancelled: true,
+              cancelReason: cancel_remarks || 'Cancelled by user via government portal',
+            },
+          }
         );
       }
 
@@ -649,6 +591,68 @@ export async function POST(req: NextRequest) {
       }
 
       return NextResponse.json(transResult);
+    }
+
+    // ----------------------------------------------------
+    // Action 8: Extend Validity Period
+    // ----------------------------------------------------
+    if (action === 'extend_validity') {
+      const {
+        sellerId,
+        credentialId,
+        gstin: rawGstin,
+        gstin_username: rawUsername,
+        password: rawPassword,
+        ewaybill_no,
+        from_place,
+        from_state,
+        from_pincode,
+        remaining_distance,
+        extension_reason_code,
+        extension_remark,
+        consignment_status,
+        vehicle_no,
+        transit_type,
+        test_mode,
+      } = body;
+
+      const creds = await resolveEwayCredentials({
+        sellerId,
+        credentialId,
+        gstin: rawGstin,
+        gstin_username: rawUsername,
+        password: rawPassword,
+      });
+
+      const extendResult = await extendEwayBillValidity({
+        gstin: creds.gstin,
+        gstin_username: creds.gstin_username,
+        password: creds.password,
+        ewaybill_no,
+        from_place: from_place || creds.fromPlace || 'Delhi',
+        from_state: from_state || Number(creds.fromStateCode) || 7,
+        from_pincode: from_pincode || creds.fromPincode || '110006',
+        remaining_distance: Number(remaining_distance) || 100,
+        extension_reason_code: Number(extension_reason_code) || 4,
+        extension_remark: extension_remark || 'Extended validity due to transit progress',
+        consignment_status: consignment_status || 'M',
+        vehicle_no: vehicle_no || 'DL01AB1234',
+        transit_type: transit_type || 'R',
+        test_mode: Boolean(test_mode),
+      });
+
+      if (!extendResult.success) {
+        return NextResponse.json({ success: false, error: extendResult.error }, { status: 400 });
+      }
+
+      if (ewaybill_no && extendResult.valid_upto) {
+        await Bill.updateMany(
+          { eWayBillNo: ewaybill_no },
+          { $set: { eWayBillValidUpto: extendResult.valid_upto } }
+        );
+      }
+
+      return NextResponse.json(extendResult);
     }
 
     return NextResponse.json({ error: `Unsupported action: ${action}` }, { status: 400 });

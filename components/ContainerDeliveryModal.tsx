@@ -89,12 +89,16 @@ export default function ContainerDeliveryModal({
             <div className="flex items-start space-x-2 text-emerald-200">
               <CheckCircle2 className="w-4 h-4 text-emerald-400 mt-0.5 flex-shrink-0" />
               <span>
-                Bill generated for Receipt <strong className="text-white font-mono">#{receiptNo}</strong>.
+                Cargo selected from Container <strong className="text-white font-mono">{container}</strong>{receiptNo ? ` (Marka: ${receiptNo})` : ''}.
               </span>
             </div>
             <p className="text-slate-300 leading-relaxed pl-6">
-              Would you like to mark container <strong className="text-emerald-300">{container}</strong> as{' '}
-              <span className="font-bold text-white underline">Delivered</span> on today's date?
+              Need to mark container <strong className="text-emerald-300">{container}</strong> as{' '}
+              <span className="font-bold text-white underline">Delivered</span> on today&apos;s date?
+              <br />
+              <span className="text-[11px] text-amber-300 block mt-1">
+                ⚠️ Container must be marked as Delivered before creating bills.
+              </span>
             </p>
           </div>
 

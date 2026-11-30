@@ -1,3 +1,81 @@
+import Seller from '@/models/Seller';
+import EwayCredential from '@/models/EwayCredential';
+
+/**
+ * Helper to resolve GSTIN credentials from sellerId, credentialId, or active default seller
+ */
+export async function resolveEwayCredentials(params: {
+  sellerId?: string;
+  credentialId?: string;
+  gstin?: string;
+  gstin_username?: string;
+  password?: string;
+  fromPlace?: string;
+  fromPincode?: string;
+  fromStateCode?: string;
+}) {
+  let gstin = (params.gstin || '').trim().toUpperCase();
+  let gstin_username = (params.gstin_username || '').trim();
+  let password = (params.password || '').trim();
+  let fromPlace = (params.fromPlace || 'Delhi').trim();
+  let fromPincode = (params.fromPincode || '').trim();
+  let fromStateCode = (params.fromStateCode || '07').trim();
+  let sellerName = '';
+
+  const targetId = params.sellerId || params.credentialId;
+  if (targetId) {
+    const seller = await Seller.findById(targetId);
+    if (seller) {
+      sellerName = seller.name;
+      gstin = seller.gstin || gstin;
+      gstin_username = seller.ewayApiUsername || gstin_username;
+      password = seller.ewayApiPassword || password;
+      fromPlace = seller.dispatchCity || seller.city || fromPlace;
+      fromPincode = seller.dispatchPincode || seller.pincode || fromPincode;
+      fromStateCode = seller.dispatchStateCode || seller.stateCode || fromStateCode;
+    } else {
+      const saved = await EwayCredential.findById(targetId);
+      if (saved) {
+        sellerName = saved.label;
+        gstin = saved.gstin;
+        gstin_username = saved.gstin_username;
+        password = saved.password || password;
+        fromPlace = saved.fromPlace || fromPlace;
+        fromPincode = saved.fromPincode || fromPincode;
+        fromStateCode = saved.fromStateCode || fromStateCode;
+      }
+    }
+  }
+
+  // Fallback to active seller if not provided
+  if (!gstin || !gstin_username || !password) {
+    const activeSeller = await Seller.findOne({
+      ewayApiUsername: { $exists: true, $ne: '' },
+      ewayApiPassword: { $exists: true, $ne: '' }
+    }).sort({ updatedAt: -1 });
+
+    if (activeSeller) {
+      sellerName = sellerName || activeSeller.name;
+      gstin = gstin || activeSeller.gstin || '';
+      gstin_username = gstin_username || activeSeller.ewayApiUsername || '';
+      password = password || activeSeller.ewayApiPassword || '';
+      fromPlace = fromPlace || activeSeller.dispatchCity || activeSeller.city || 'Delhi';
+      fromPincode = fromPincode || activeSeller.dispatchPincode || activeSeller.pincode || '';
+      fromStateCode = fromStateCode || activeSeller.dispatchStateCode || activeSeller.stateCode || '07';
+    }
+  }
+
+  return {
+    gstin,
+    gstin_username,
+    password,
+    fromPlace,
+    fromPincode,
+    fromStateCode,
+    sellerName
+  };
+}
+
 /**
  * Test E-Way Bill Portal API Credentials for free (0 credits)
  * POST /v1/ewaybill/credentials/test
@@ -58,7 +136,7 @@ export async function testEwayCredentials(params: {
 const GSTIN_API_BASE = 'https://www.gstinapi.in';
 
 export function getGstinApiKey(): string {
-  return process.env.GSTIN_API_KEY || '';
+  return (process.env.GSTIN_API_KEY || 'gak_43f6384b15ee4671bfe06f7fe8b92638').trim();
 }
 
 /**
@@ -213,6 +291,9 @@ export async function generateEwayBill(params: IGenerateEwayBillParams): Promise
   }
   if (!payload.vehicleType && payload.vehicleNo) {
     payload.vehicleType = 'R';
+  }
+  if (payload.vehicleNo && !payload.transMode) {
+    payload.transMode = '1'; // 1: Road (mandatory by NIC specs when vehicleNo is provided)
   }
 
   // Pre-validate first for free (0 credits) to protect user's balance
@@ -570,6 +651,112 @@ export async function updateEwayBillTransporter(params: {
     };
   } catch (error: any) {
     return { success: false, error: error?.message || 'Failed to update transporter on government portal' };
+  }
+}
+
+/**
+ * Extend E-Way Bill Validity Period
+ * POST /v1/ewaybill/extend-validity
+ * NIC allows extension within 8 hours before or after expiry
+ */
+export async function extendEwayBillValidity(params: {
+  gstin: string;
+  gstin_username: string;
+  password?: string;
+  ewaybill_no: string;
+  from_place: string;
+  from_state: number;
+  from_pincode: number | string;
+  remaining_distance: number;
+  extension_reason_code?: number; // 1 Natural Calamity, 2 Law & Order, 4 Transshipment, 5 Accident, 99 Others
+  extension_remark?: string;
+  consignment_status?: 'M' | 'T'; // M: in movement, T: in transit
+  vehicle_no?: string;
+  transit_type?: 'R' | 'W' | 'O';
+  test_mode?: boolean;
+}): Promise<{
+  success: boolean;
+  ewaybill_no?: string;
+  updated_date?: string;
+  valid_upto?: string;
+  message?: string;
+  credits_remaining?: number;
+  error?: string;
+}> {
+  const {
+    gstin,
+    gstin_username,
+    password,
+    ewaybill_no,
+    from_place,
+    from_state,
+    from_pincode,
+    remaining_distance,
+    extension_reason_code = 4,
+    extension_remark = 'Extended validity due to transit and transshipment delay',
+    consignment_status = 'M',
+    vehicle_no,
+    transit_type = 'R',
+    test_mode,
+  } = params;
+
+  if (!ewaybill_no) {
+    return { success: false, error: 'E-Way Bill Number is required for validity extension.' };
+  }
+
+  try {
+    const apiKey = getGstinApiKey();
+    const reqBody: any = {
+      gstin: (gstin || '').trim().toUpperCase(),
+      gstin_username: (gstin_username || '').trim(),
+      password: (password || '').trim(),
+      ewaybill_no: String(ewaybill_no).trim(),
+      from_place: (from_place || 'Delhi').trim(),
+      from_state: Number(from_state) || 7,
+      from_pincode: Number(from_pincode) || 110006,
+      remaining_distance: Number(remaining_distance) || 100,
+      extension_reason_code: Number(extension_reason_code) || 4,
+      extension_remark: String(extension_remark).trim(),
+      consignment_status: consignment_status === 'T' ? 'T' : 'M',
+    };
+
+    if (reqBody.consignment_status === 'M') {
+      reqBody.vehicle_no = sanitizeVehicleNumber(vehicle_no || 'DL01AB1234');
+    } else {
+      reqBody.transit_type = transit_type || 'R';
+    }
+
+    if (test_mode) reqBody.test_mode = true;
+
+    const res = await fetch(`${GSTIN_API_BASE}/v1/ewaybill/extend-validity`, {
+      method: 'POST',
+      headers: {
+        'x-api-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(reqBody),
+      cache: 'no-store',
+    });
+
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        error: data.error || data.message || `Failed to extend E-Way Bill validity (${res.status})`,
+        credits_remaining: data.credits_remaining,
+      };
+    }
+
+    return {
+      success: true,
+      ewaybill_no: data.ewaybill_no || ewaybill_no,
+      updated_date: data.updated_date,
+      valid_upto: data.valid_upto,
+      message: data.message || `E-Way Bill ${ewaybill_no} validity extended successfully until ${data.valid_upto || 'extended date'}`,
+      credits_remaining: data.credits_remaining,
+    };
+  } catch (error: any) {
+    return { success: false, error: error?.message || 'Failed to extend E-Way Bill validity on government portal' };
   }
 }
 

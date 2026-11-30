@@ -24,6 +24,10 @@ import {
   HelpCircle,
   Copy,
   Check,
+  Clock,
+  Calendar,
+  Hourglass,
+  Timer,
 } from 'lucide-react';
 import { sanitizeVehicleNumber } from '@/lib/ewayBillService';
 
@@ -80,19 +84,39 @@ export default function EWayBillGeneratorModal({
   const [jsonParseError, setJsonParseError] = useState<string | null>(null);
 
   // ---------------------------------------------------------------------------
-  // Lifecycle Management State (Tab 3: Update Vehicle, Transporter, Cancel)
+  // Lifecycle Management State (Tab 3: Vehicle, Extend, Auto-Schedule, Transporter, Cancel)
   // ---------------------------------------------------------------------------
-  const [manageSubTab, setManageSubTab] = useState<'vehicle' | 'transporter' | 'cancel'>('vehicle');
+  const [manageSubTab, setManageSubTab] = useState<'vehicle' | 'extend' | 'auto_schedule' | 'transporter' | 'cancel'>('vehicle');
   const [manageEwbNo, setManageEwbNo] = useState<string>('');
   const [newVehicleNo, setNewVehicleNo] = useState<string>('');
   const [vehReasonCode, setVehReasonCode] = useState<string>('2'); // 1: Break Down, 2: Transhipment, 3: Others, 4: First Time
   const [vehFromPlace, setVehFromPlace] = useState<string>('Delhi');
   const [vehFromState, setVehFromState] = useState<number>(7);
+  const [vehTransMode, setVehTransMode] = useState<string>('1'); // 1: Road, 2: Rail, 3: Air, 4: Ship
   const [newTransporterId, setNewTransporterId] = useState<string>('');
   const [cancelReasonCode, setCancelReasonCode] = useState<string>('2'); // 1: Duplicate, 2: Order Cancelled, 3: Data Entry Error, 4: Others
   const [cancelRemarks, setCancelRemarks] = useState<string>('Order cancelled by consignee/customer');
   const [isExecutingManage, setIsExecutingManage] = useState<boolean>(false);
   const [manageSuccessMsg, setManageSuccessMsg] = useState<string | null>(null);
+
+  // Extend Validity Period
+  const [extendRemainingDistance, setExtendRemainingDistance] = useState<number>(100);
+  const [extendReasonCode, setExtendReasonCode] = useState<number>(4); // 1 Natural Calamity, 2 Law & Order, 4 Transshipment, 5 Accident, 99 Others
+  const [extendRemarks, setExtendRemarks] = useState<string>('Extended validity due to transit delay and transshipment');
+  const [extendFromPlace, setExtendFromPlace] = useState<string>('Delhi');
+  const [extendFromPincode, setExtendFromPincode] = useState<string>('110006');
+  const [extendFromState, setExtendFromState] = useState<number>(7);
+  const [extendVehicleNo, setExtendVehicleNo] = useState<string>('');
+
+  // Auto-Schedule State (AI Agent Automated Timers)
+  const [autoCancelDateTime, setAutoCancelDateTime] = useState<string>('');
+  const [autoCancelReason, setAutoCancelReason] = useState<string>('2');
+  const [autoCancelNote, setAutoCancelNote] = useState<string>('Auto-cancelled on scheduled time');
+  const [scheduledCancelAt, setScheduledCancelAt] = useState<string | null>(null);
+  const [autoExtendDateTime, setAutoExtendDateTime] = useState<string>('');
+  const [scheduledExtendAt, setScheduledExtendAt] = useState<string | null>(null);
+  const [isSettingSchedule, setIsSettingSchedule] = useState<boolean>(false);
+  const [scheduleSuccessMsg, setScheduleSuccessMsg] = useState<string | null>(null);
 
   // ---------------------------------------------------------------------------
   // Status, Telemetry & Download
@@ -136,6 +160,17 @@ export default function EWayBillGeneratorModal({
         });
       } else {
         setGeneratedEwb(null);
+      }
+
+      if (billData.autoCancelScheduledAt) {
+        setScheduledCancelAt(new Date(billData.autoCancelScheduledAt).toISOString());
+      } else {
+        setScheduledCancelAt(null);
+      }
+      if (billData.autoExtendScheduledAt) {
+        setScheduledExtendAt(new Date(billData.autoExtendScheduledAt).toISOString());
+      } else {
+        setScheduledExtendAt(null);
       }
     }
 
@@ -297,7 +332,7 @@ export default function EWayBillGeneratorModal({
           gstin_username: username.trim(),
           password: password.trim(),
           payload: payloadToUse,
-          test_mode: false,
+          test_mode: testMode,
           vehicleNumber: payloadToUse.vehicleNo,
         }),
       });
@@ -396,6 +431,7 @@ export default function EWayBillGeneratorModal({
           from_place: vehFromPlace.trim(),
           from_state: vehFromState,
           reason_code: vehReasonCode,
+          trans_mode: vehTransMode || '1',
           test_mode: testMode,
         }),
       });
@@ -409,6 +445,136 @@ export default function EWayBillGeneratorModal({
       setGeneralError(err?.message || 'Failed to update vehicle');
     } finally {
       setIsExecutingManage(false);
+    }
+  };
+
+  // 4b. Extend Validity Period Execution
+  const handleExecuteExtendValidity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manageEwbNo.trim()) {
+      alert('E-Way Bill Number is required.');
+      return;
+    }
+
+    setIsExecutingManage(true);
+    setManageSuccessMsg(null);
+    setGeneralError(null);
+
+    try {
+      const res = await fetch('/api/billing/ewaybill', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'extend_validity',
+          credentialId: selectedProfileId || undefined,
+          sellerId: selectedProfileId || undefined,
+          gstin,
+          gstin_username: username,
+          password,
+          ewaybill_no: manageEwbNo.trim(),
+          from_place: extendFromPlace.trim() || vehFromPlace.trim() || 'Delhi',
+          from_state: extendFromState || vehFromState || 7,
+          from_pincode: extendFromPincode || '110006',
+          remaining_distance: Number(extendRemainingDistance) || 100,
+          extension_reason_code: Number(extendReasonCode) || 4,
+          extension_remark: extendRemarks.trim() || 'Extended validity due to transit delay and transshipment',
+          consignment_status: 'M',
+          vehicle_no: (extendVehicleNo || newVehicleNo || vehicleNumber || 'DL01AB1234').trim(),
+          test_mode: testMode,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'Validity extension failed');
+
+      setManageSuccessMsg(data.message || `E-Way Bill ${manageEwbNo} validity successfully extended until ${data.valid_upto || 'extended date'}!`);
+      if (data.credits_remaining !== undefined) setCreditsRemaining(data.credits_remaining);
+    } catch (err: any) {
+      setGeneralError(err?.message || 'Failed to extend E-Way Bill validity');
+    } finally {
+      setIsExecutingManage(false);
+    }
+  };
+
+  // 4c. Auto-Cancel Preset Selector
+  const applyCancelPreset = (hours: number) => {
+    const target = new Date(Date.now() + hours * 3600 * 1000);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const formatted = `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())}T${pad(target.getHours())}:${pad(target.getMinutes())}`;
+    setAutoCancelDateTime(formatted);
+  };
+
+  // 4d. Schedule Auto-Cancellation by AI Agent Timer
+  const handleScheduleAutoCancel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manageEwbNo.trim() && !billData?._id) {
+      alert('E-Way Bill Number or Bill is required.');
+      return;
+    }
+    if (!autoCancelDateTime) {
+      alert('Please select a cancellation date & time.');
+      return;
+    }
+
+    const cancelDate = new Date(autoCancelDateTime);
+    if (cancelDate.getTime() <= Date.now()) {
+      alert('Scheduled cancellation time must be in the future.');
+      return;
+    }
+
+    setIsSettingSchedule(true);
+    setScheduleSuccessMsg(null);
+    setGeneralError(null);
+
+    try {
+      const res = await fetch('/api/billing/ewaybill/automation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'schedule_cancel',
+          billId: billData?._id,
+          ewaybill_no: manageEwbNo.trim(),
+          cancelAt: cancelDate.toISOString(),
+          reasonCode: autoCancelReason,
+          remarks: autoCancelNote.trim(),
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'Failed to schedule auto-cancellation');
+
+      setScheduledCancelAt(data.scheduledAt);
+      setScheduleSuccessMsg(data.message || 'Auto-cancellation scheduled successfully!');
+    } catch (err: any) {
+      setGeneralError(err?.message || 'Failed to set schedule');
+    } finally {
+      setIsSettingSchedule(false);
+    }
+  };
+
+  // 4e. Remove Scheduled Cancellation Timer
+  const handleCancelScheduledTimer = async () => {
+    if (!window.confirm('Remove the scheduled automated cancellation timer?')) return;
+    setIsSettingSchedule(true);
+    try {
+      const res = await fetch('/api/billing/ewaybill/automation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'cancel_schedule',
+          billId: billData?._id,
+          ewaybill_no: manageEwbNo.trim(),
+          scheduleType: 'cancel',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'Failed to remove timer');
+      setScheduledCancelAt(null);
+      setScheduleSuccessMsg('Automated cancellation timer removed.');
+    } catch (err: any) {
+      setGeneralError(err?.message || 'Failed to remove timer');
+    } finally {
+      setIsSettingSchedule(false);
     }
   };
 
@@ -623,6 +789,20 @@ export default function EWayBillGeneratorModal({
                   <span>Configure in Seller Party</span>
                 </button>
               )}
+
+              {/* Live vs Sandbox Test Mode Toggle */}
+              <button
+                type="button"
+                onClick={() => setTestMode(!testMode)}
+                className={`px-3 py-1.5 rounded-xl text-[11px] font-black transition flex items-center space-x-1.5 border ${
+                  testMode
+                    ? 'bg-purple-600/30 border-purple-500/60 text-purple-200 shadow-md shadow-purple-950/40'
+                    : 'bg-emerald-950/60 border-emerald-500/50 text-emerald-300'
+                }`}
+                title={testMode ? 'Click to switch to Live NIC Government Filing' : 'Click to switch to Test Mode (0 Credits)'}
+              >
+                <span>{testMode ? '🧪 Test Mode (0 Credits)' : '🟢 Live NIC Govt Filing'}</span>
+              </button>
             </div>
           </div>
 
@@ -772,40 +952,63 @@ export default function EWayBillGeneratorModal({
               </div>
 
               {/* Sub-tabs for Manage */}
-              <div className="flex items-center space-x-2 border-b border-slate-800 pb-2">
+              <div className="flex items-center space-x-2 border-b border-slate-800 pb-2 overflow-x-auto scrollbar-thin">
                 <button
                   type="button"
                   onClick={() => setManageSubTab('vehicle')}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
-                    manageSubTab === 'vehicle' ? 'bg-cyan-500 text-slate-950' : 'bg-slate-800 text-slate-400'
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 shrink-0 ${
+                    manageSubTab === 'vehicle' ? 'bg-cyan-500 text-slate-950 font-black' : 'bg-slate-800 text-slate-400'
                   }`}
                 >
-                  🚛 Update Vehicle (Part-B)
+                  <Truck className="w-3.5 h-3.5" />
+                  <span>Update Vehicle (Part-B)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setManageSubTab('extend')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 shrink-0 ${
+                    manageSubTab === 'extend' ? 'bg-emerald-500 text-slate-950 font-black' : 'bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  <Hourglass className="w-3.5 h-3.5" />
+                  <span>Extend Validity</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setManageSubTab('auto_schedule')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 shrink-0 ${
+                    manageSubTab === 'auto_schedule' ? 'bg-amber-500 text-slate-950 font-black' : 'bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  <Timer className="w-3.5 h-3.5" />
+                  <span>🤖 Auto-Schedule Timer</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setManageSubTab('transporter')}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 shrink-0 ${
                     manageSubTab === 'transporter' ? 'bg-indigo-500 text-white' : 'bg-slate-800 text-slate-400'
                   }`}
                 >
-                  🏢 Update Transporter ID
+                  <Building className="w-3.5 h-3.5" />
+                  <span>Update Transporter</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setManageSubTab('cancel')}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 shrink-0 ${
                     manageSubTab === 'cancel' ? 'bg-red-500 text-white' : 'bg-slate-800 text-slate-400'
                   }`}
                 >
-                  🚫 Cancel E-Way Bill
+                  <Ban className="w-3.5 h-3.5" />
+                  <span>Cancel Bill</span>
                 </button>
               </div>
 
               {/* 1. Update Vehicle Sub-Tab */}
               {manageSubTab === 'vehicle' && (
                 <form onSubmit={handleExecuteVehicleUpdate} className="space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                     <div>
                       <label className="text-[11px] font-bold text-slate-300 block mb-1">New Vehicle Number *</label>
                       <input
@@ -818,14 +1021,27 @@ export default function EWayBillGeneratorModal({
                       />
                     </div>
                     <div>
+                      <label className="text-[11px] font-bold text-slate-300 block mb-1">Transport Mode *</label>
+                      <select
+                        value={vehTransMode}
+                        onChange={(e) => setVehTransMode(e.target.value)}
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-bold"
+                      >
+                        <option value="1">1: Road (सड़क परिवहन)</option>
+                        <option value="2">2: Rail (रेल परिवहन)</option>
+                        <option value="3">3: Air (हवाई परिवहन)</option>
+                        <option value="4">4: Ship (जल परिवहन)</option>
+                      </select>
+                    </div>
+                    <div>
                       <label className="text-[11px] font-bold text-slate-300 block mb-1">Reason for Change *</label>
                       <select
                         value={vehReasonCode}
                         onChange={(e) => setVehReasonCode(e.target.value)}
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white"
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-bold"
                       >
                         <option value="1">1: Vehicle Breakdown</option>
-                        <option value="2">2: Transhipment (Hub Transfer)</option>
+                        <option value="2">2: Transhipment (Hub / Multi-vehicle transfer)</option>
                         <option value="3">3: Others</option>
                         <option value="4">4: First Time Vehicle Entry</option>
                       </select>
@@ -855,7 +1071,7 @@ export default function EWayBillGeneratorModal({
                   <button
                     type="submit"
                     disabled={isExecutingManage}
-                    className="px-6 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-black transition flex items-center space-x-1.5"
+                    className="px-6 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-black transition flex items-center space-x-1.5 shadow"
                   >
                     <Truck className="w-4 h-4" />
                     <span>{isExecutingManage ? 'Updating Vehicle...' : 'Update Vehicle (Part-B)'}</span>
@@ -863,7 +1079,231 @@ export default function EWayBillGeneratorModal({
                 </form>
               )}
 
-              {/* 2. Update Transporter Sub-Tab */}
+              {/* 2. Extend Validity Sub-Tab */}
+              {manageSubTab === 'extend' && (
+                <form onSubmit={handleExecuteExtendValidity} className="space-y-3">
+                  <div className="p-3 bg-emerald-950/40 border border-emerald-500/30 rounded-xl text-emerald-200 text-xs">
+                    ℹ Government NIC rules allow extending E-Way Bill validity within <strong>8 hours before or after</strong> official expiration date.
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-300 block mb-1">Remaining Distance (KM) *</label>
+                      <input
+                        type="number"
+                        min="1"
+                        value={extendRemainingDistance}
+                        onChange={(e) => setExtendRemainingDistance(Number(e.target.value) || 100)}
+                        placeholder="e.g. 150"
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-mono font-bold"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-300 block mb-1">Current Location Place *</label>
+                      <input
+                        type="text"
+                        value={extendFromPlace}
+                        onChange={(e) => setExtendFromPlace(e.target.value)}
+                        placeholder="e.g. Jaipur"
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-bold"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-300 block mb-1">Current Pincode *</label>
+                      <input
+                        type="text"
+                        maxLength={6}
+                        value={extendFromPincode}
+                        onChange={(e) => setExtendFromPincode(e.target.value.replace(/\D/g, ''))}
+                        placeholder="e.g. 302001"
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-mono font-bold"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-300 block mb-1">Extension Reason *</label>
+                      <select
+                        value={extendReasonCode}
+                        onChange={(e) => setExtendReasonCode(Number(e.target.value) || 4)}
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-bold"
+                      >
+                        <option value="4">4: Transshipment (हब / गाड़ी ट्रांसफर)</option>
+                        <option value="1">1: Natural Calamity (प्राकृतिक आपदा)</option>
+                        <option value="2">2: Law &amp; Order (कानून एवं व्यवस्था)</option>
+                        <option value="5">5: Accident (दुर्घटना)</option>
+                        <option value="99">99: Others (अन्य कारण)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-300 block mb-1">Vehicle Number</label>
+                      <input
+                        type="text"
+                        value={extendVehicleNo || newVehicleNo}
+                        onChange={(e) => setExtendVehicleNo(sanitizeVehicleNumber(e.target.value))}
+                        placeholder="e.g. DL01AB1234"
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs font-mono font-bold uppercase text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-300 block mb-1">Extension Remarks *</label>
+                      <input
+                        type="text"
+                        value={extendRemarks}
+                        onChange={(e) => setExtendRemarks(e.target.value)}
+                        placeholder="e.g. Delayed due to road repair"
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isExecutingManage}
+                    className="px-6 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition flex items-center space-x-1.5 shadow-lg shadow-emerald-500/20"
+                  >
+                    <Hourglass className="w-4 h-4" />
+                    <span>{isExecutingManage ? 'Extending Validity...' : 'Extend E-Way Bill Validity'}</span>
+                  </button>
+                </form>
+              )}
+
+              {/* 3. Auto-Schedule Timer Sub-Tab (AI Agent Auto-Cancel & Auto-Extend) */}
+              {manageSubTab === 'auto_schedule' && (
+                <form onSubmit={handleScheduleAutoCancel} className="space-y-4">
+                  {/* Active Timer Banner if scheduled */}
+                  {scheduledCancelAt && (
+                    <div className="p-3.5 bg-amber-950/70 border border-amber-500/50 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg">
+                      <div className="flex items-center space-x-2.5">
+                        <Timer className="w-5 h-5 text-amber-400 animate-pulse shrink-0" />
+                        <div>
+                          <span className="text-xs font-black text-white block">🤖 Active Auto-Cancel Timer Scheduled:</span>
+                          <span className="text-[11px] text-amber-300">
+                            Scheduled for {new Date(scheduledCancelAt).toLocaleString('en-IN')}. AI Agent will auto-cancel this bill via API at this exact time!
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isSettingSchedule}
+                        onClick={handleCancelScheduledTimer}
+                        className="px-3.5 py-1.5 bg-red-600 hover:bg-red-500 text-white rounded-xl text-[11px] font-black transition whitespace-nowrap self-start sm:self-auto shadow"
+                      >
+                        {isSettingSchedule ? 'Removing...' : 'Remove Timer'}
+                      </button>
+                    </div>
+                  )}
+
+                  {scheduleSuccessMsg && (
+                    <div className="p-3 bg-emerald-950/60 border border-emerald-500/40 rounded-xl text-emerald-300 text-xs flex items-center space-x-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span>{scheduleSuccessMsg}</span>
+                    </div>
+                  )}
+
+                  <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                      <div className="flex items-center space-x-2">
+                        <Clock className="w-4 h-4 text-amber-400" />
+                        <h5 className="font-bold text-white text-xs">Set Auto-Cancellation Date &amp; Time</h5>
+                      </div>
+                      <span className="text-[10px] text-slate-400 font-mono">Agent checks every 20 seconds</span>
+                    </div>
+
+                    {/* Quick Presets */}
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[11px] text-slate-400 font-semibold mr-1">Quick Presets:</span>
+                      <button
+                        type="button"
+                        onClick={() => applyCancelPreset(1)}
+                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-amber-300 rounded-lg text-[10px] font-bold transition border border-slate-700"
+                      >
+                        +1 Hour
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyCancelPreset(2)}
+                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-amber-300 rounded-lg text-[10px] font-bold transition border border-slate-700"
+                      >
+                        +2 Hours
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyCancelPreset(4)}
+                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-amber-300 rounded-lg text-[10px] font-bold transition border border-slate-700"
+                      >
+                        +4 Hours
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyCancelPreset(12)}
+                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-amber-300 rounded-lg text-[10px] font-bold transition border border-slate-700"
+                      >
+                        +12 Hours
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyCancelPreset(23)}
+                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-emerald-300 rounded-lg text-[10px] font-bold transition border border-emerald-500/30"
+                      >
+                        +23 Hours (Before 24h Expiry)
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-[11px] font-bold text-slate-300 block mb-1">
+                          Exact Cancellation Date &amp; Time *
+                        </label>
+                        <input
+                          type="datetime-local"
+                          value={autoCancelDateTime}
+                          onChange={(e) => setAutoCancelDateTime(e.target.value)}
+                          className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-mono font-bold focus:ring-2 focus:ring-amber-500 outline-none"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-bold text-slate-300 block mb-1">Cancellation Reason *</label>
+                        <select
+                          value={autoCancelReason}
+                          onChange={(e) => setAutoCancelReason(e.target.value)}
+                          className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-bold"
+                        >
+                          <option value="1">1: Duplicate E-Way Bill</option>
+                          <option value="2">2: Order Cancelled</option>
+                          <option value="3">3: Data Entry Error</option>
+                          <option value="4">4: Others</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-300 block mb-1">Notes / Remarks</label>
+                      <input
+                        type="text"
+                        value={autoCancelNote}
+                        onChange={(e) => setAutoCancelNote(e.target.value)}
+                        placeholder="e.g. Scheduled cancellation before 24h statutory limit"
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSettingSchedule}
+                    className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 text-xs font-black transition flex items-center space-x-1.5 shadow-lg shadow-amber-500/20"
+                  >
+                    <Timer className="w-4 h-4 text-slate-950" />
+                    <span>{isSettingSchedule ? 'Saving Schedule...' : '🤖 Set Auto-Cancel Schedule (AI Agent ऑटो-कैंसल लगाएं)'}</span>
+                  </button>
+                </form>
+              )}
+
+              {/* 4. Update Transporter Sub-Tab */}
               {manageSubTab === 'transporter' && (
                 <form onSubmit={handleExecuteTransporterUpdate} className="space-y-3">
                   <div>
@@ -888,7 +1328,7 @@ export default function EWayBillGeneratorModal({
                 </form>
               )}
 
-              {/* 3. Cancel E-Way Bill Sub-Tab */}
+              {/* 5. Cancel E-Way Bill Sub-Tab */}
               {manageSubTab === 'cancel' && (
                 <form onSubmit={handleExecuteCancelEwb} className="space-y-3">
                   <div className="p-3 bg-red-950/40 border border-red-500/30 rounded-xl text-red-200 text-xs">
@@ -900,7 +1340,7 @@ export default function EWayBillGeneratorModal({
                     <select
                       value={cancelReasonCode}
                       onChange={(e) => setCancelReasonCode(e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white"
+                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-bold"
                     >
                       <option value="1">1: Duplicate E-Way Bill</option>
                       <option value="2">2: Order Cancelled</option>
@@ -924,10 +1364,10 @@ export default function EWayBillGeneratorModal({
                   <button
                     type="submit"
                     disabled={isExecutingManage}
-                    className="px-6 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-black transition flex items-center space-x-1.5"
+                    className="px-6 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-black transition flex items-center space-x-1.5 shadow-lg shadow-red-600/30"
                   >
                     <Ban className="w-4 h-4" />
-                    <span>{isExecutingManage ? 'Cancelling on Portal...' : 'Officially Cancel E-Way Bill'}</span>
+                    <span>{isExecutingManage ? 'Cancelling on Portal...' : 'Officially Cancel E-Way Bill (अभी रद्द करें)'}</span>
                   </button>
                 </form>
               )}

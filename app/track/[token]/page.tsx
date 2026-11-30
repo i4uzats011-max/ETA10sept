@@ -354,7 +354,9 @@ function urlBase64ToUint8Array(base64String: string) {
 
 export default function PublicReceiptTrackingPage() {
   const params = useParams();
-  const token = typeof params.token === 'string' ? params.token : Array.isArray(params.token) ? params.token[0] : '';
+  const rawParam = typeof params?.token === 'string' ? params.token : Array.isArray(params?.token) ? params.token[0] : '';
+  const token = (rawParam && rawParam.trim() !== '' && rawParam !== 'undefined' && rawParam !== 'null') ? rawParam.trim() : 'test';
+  const isTestMode = token.toLowerCase() === 'test' || token.toLowerCase() === 'demo';
 
   const [receipts, setReceipts] = useState<IPublicReceipt[]>([]);
   const [linkName, setLinkName] = useState<string | null>(null);
@@ -1907,6 +1909,11 @@ export default function PublicReceiptTrackingPage() {
                     <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-900 text-xs font-extrabold">
                       <Tag className="w-3.5 h-3.5 text-blue-600" />
                       Marka / Client: {linkName}
+                    </span>
+                  )}
+                  {isTestMode && (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-900 text-xs font-extrabold">
+                      🧪 Test Token Live Mode
                     </span>
                   )}
                 </div>

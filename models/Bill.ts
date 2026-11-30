@@ -98,6 +98,27 @@ export interface IBill extends Document {
 
   // Extra Invoice Metadata
   eWayBillNo?: string;
+  eWayBillDate?: string;
+  eWayBillValidUpto?: string;
+  eWayBillStatus?: 'ACTIVE' | 'CANCELLED' | 'EXPIRED';
+  eWayBillCancelDate?: string;
+  autoCancelScheduledAt?: Date | null;
+  autoCancelReasonCode?: string;
+  autoCancelRemarks?: string;
+  autoCancelExecuted?: boolean;
+  autoExtendScheduledAt?: Date | null;
+  autoExtendRemainingDistance?: number;
+  autoExtendReasonCode?: number;
+  autoExtendRemarks?: string;
+  autoExtendExecuted?: boolean;
+  vehicleHistory?: Array<{
+    vehicleNo: string;
+    fromPlace?: string;
+    fromState?: number;
+    reasonCode?: string;
+    transMode?: string;
+    updatedAt: Date;
+  }>;
   isDownloaded?: boolean;
   downloadedAt?: Date | null;
   downloadCount?: number;
@@ -226,6 +247,29 @@ const BillSchema = new Schema<IBill>(
 
     // Extra Invoice Metadata
     eWayBillNo: { type: String, default: '', trim: true },
+    eWayBillDate: { type: String, default: '', trim: true },
+    eWayBillValidUpto: { type: String, default: '', trim: true },
+    eWayBillStatus: { type: String, default: 'ACTIVE', trim: true },
+    eWayBillCancelDate: { type: String, default: '', trim: true },
+    autoCancelScheduledAt: { type: Date, default: null },
+    autoCancelReasonCode: { type: String, default: '2' },
+    autoCancelRemarks: { type: String, default: '' },
+    autoCancelExecuted: { type: Boolean, default: false },
+    autoExtendScheduledAt: { type: Date, default: null },
+    autoExtendRemainingDistance: { type: Number, default: 100 },
+    autoExtendReasonCode: { type: Number, default: 4 },
+    autoExtendRemarks: { type: String, default: '' },
+    autoExtendExecuted: { type: Boolean, default: false },
+    vehicleHistory: [
+      {
+        vehicleNo: { type: String, default: '' },
+        fromPlace: { type: String, default: '' },
+        fromState: { type: Number, default: 7 },
+        reasonCode: { type: String, default: '2' },
+        transMode: { type: String, default: '1' },
+        updatedAt: { type: Date, default: Date.now },
+      },
+    ],
     isDownloaded: { type: Boolean, default: false },
     downloadedAt: { type: Date, default: null },
     downloadCount: { type: Number, default: 0 },

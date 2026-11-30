@@ -170,6 +170,13 @@ interface BillItem {
 
   items?: any[];
   eWayBillNo?: string;
+  eWayBillDate?: string;
+  eWayBillValidUpto?: string;
+  eWayBillStatus?: string;
+  autoCancelScheduledAt?: string;
+  autoCancelReasonCode?: string;
+  autoCancelRemarks?: string;
+  autoCancelExecuted?: boolean;
   destination?: string;
   deliveryAddressTitle?: string;
 
@@ -1280,6 +1287,25 @@ export default function BillerPortalPage() {
       const contToUse = overrideContainer !== undefined ? overrideContainer : singleContainer;
       if (contToUse && contToUse !== 'all') {
         queryParams.set('container', contToUse);
+
+        // Prompt if container is not delivered yet
+        const cleanCont = contToUse.trim().toLowerCase();
+        const foundCont = containersList.find(
+          (c: any) =>
+            (c.container && c.container.toLowerCase() === cleanCont) ||
+            (c.containerNumber && c.containerNumber.toLowerCase() === cleanCont)
+        );
+        const isAlreadyDelivered = Boolean(
+          foundCont?.isDelivered ||
+          (foundCont?.status && foundCont.status.toLowerCase().includes('deliver')) ||
+          confirmedDeliveredContainers.has(cleanCont)
+        );
+
+        if (!isAlreadyDelivered) {
+          setDeliveryModalContainer(foundCont?.container || contToUse.trim());
+          setDeliveryModalReceipt(cleanMarka);
+          setShowDeliveryModal(true);
+        }
       }
       queryParams.set('marka', cleanMarka);
 
@@ -3220,6 +3246,34 @@ export default function BillerPortalPage() {
   // Submit Single Bill
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    // 0. Mandatory Container Delivery Verification:
+    // If a container is selected, it MUST be delivered before bills can be generated.
+    // If not delivered, prompt user with delivery modal; if not confirmed, NOT ALLOWED to make bills.
+    const effectiveContainer = (singleContainer || containerAlias || '').trim();
+    if (effectiveContainer && effectiveContainer !== 'all') {
+      const cleanCont = effectiveContainer.toLowerCase();
+      const foundCont = containersList.find(
+        (c: any) =>
+          (c.container && c.container.toLowerCase() === cleanCont) ||
+          (c.containerNumber && c.containerNumber.toLowerCase() === cleanCont)
+      );
+      const isAlreadyDelivered = Boolean(
+        foundCont?.isDelivered ||
+        (foundCont?.status && foundCont.status.toLowerCase().includes('deliver')) ||
+        confirmedDeliveredContainers.has(cleanCont)
+      );
+
+      if (!isAlreadyDelivered) {
+        setDeliveryModalContainer(foundCont?.container || effectiveContainer);
+        setDeliveryModalReceipt(receiptNo || singleSelectedMarka || effectiveContainer);
+        setShowDeliveryModal(true);
+        alert(
+          `⚠️ Container Delivery Required!\n\nContainer "${effectiveContainer}" is not marked as Delivered yet.\n\nAccording to mandatory rules, container must be marked as Delivered before bills can be generated.\n\nPlease confirm "Yes, Mark Delivered" in the popup to proceed.`
+        );
+        return;
+      }
+    }
 
     // 1. Determine Receipt Number (or generate reference if empty)
     const finalReceiptNo = receiptNo.trim() || `RCP-${Date.now().toString().slice(-6)}`;
@@ -6689,6 +6743,15 @@ export default function BillerPortalPage() {
                               <Truck className="w-2.5 h-2.5 text-amber-400" />
                               <span>{b.eWayBillNo}</span>
                             </div>
+                            {b.autoCancelScheduledAt && !b.autoCancelExecuted && b.eWayBillStatus !== 'CANCELLED' && (
+                              <span
+                                title={`🤖 Auto-cancel scheduled by AI Agent for ${new Date(b.autoCancelScheduledAt).toLocaleString('en-IN')}`}
+                                className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded bg-red-950/80 border border-red-500/50 text-red-300 text-[9px] font-bold animate-pulse"
+                              >
+                                <Clock className="w-2.5 h-2.5 text-red-400" />
+                                <span>Cancel: {new Date(b.autoCancelScheduledAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</span>
+                              </span>
+                            )}
                             <button
                               type="button"
                               onClick={() => {

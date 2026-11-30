@@ -283,6 +283,81 @@ export async function PATCH(req: NextRequest) {
   try {
     await connectToDatabase();
     const body = await req.json();
+
+    // -----------------------------------------------------------------
+    // BATCH UPDATE SUPPORT: Save all sheet rows entered by Sales Head at once
+    // -----------------------------------------------------------------
+    if (Array.isArray(body.items) && body.items.length > 0) {
+      const now = new Date();
+      let updatedCount = 0;
+      const results: any[] = [];
+
+      for (const item of body.items) {
+        const itemReceipt = String(item.receipt || '').trim();
+        if (!itemReceipt) continue;
+
+        const itemUpdates: Record<string, any> = {};
+
+        if (item.rate !== undefined) {
+          if (currentUser.role === 'sales_head' || currentUser.role === 'developer') {
+            const cleanRate = String(item.rate).trim();
+            itemUpdates.salesRate = cleanRate;
+            itemUpdates.rate = cleanRate;
+            itemUpdates['Overall / Receipt Freight Rate'] = cleanRate;
+            itemUpdates.salesRateUpdatedAt = now;
+            itemUpdates.salesRateUpdatedBy = currentUser.username;
+          }
+        }
+
+        if (item.salesPerson !== undefined) {
+          itemUpdates.salesPerson = String(item.salesPerson).trim();
+          itemUpdates.salesPersonUpdatedAt = now;
+          itemUpdates.salesPersonUpdatedBy = currentUser.username;
+        }
+
+        if (item.salesPersonUsername !== undefined) {
+          itemUpdates.salesPersonUsername = String(item.salesPersonUsername).trim();
+        }
+
+        if (item.remarks !== undefined || item.salesRemarks !== undefined) {
+          const cleanRemarks = String(item.remarks !== undefined ? item.remarks : item.salesRemarks).trim();
+          itemUpdates.salesRemarks = cleanRemarks;
+          itemUpdates.salesRemarksUpdatedAt = now;
+          itemUpdates.salesRemarksUpdatedBy = currentUser.username;
+        }
+
+        if (Object.keys(itemUpdates).length === 0) continue;
+
+        const regExReceipt = new RegExp(`^${itemReceipt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+        const whQ: Record<string, any> = { receipt: regExReceipt };
+        if (item.warehouse && String(item.warehouse).trim()) {
+          whQ.warehouse = new RegExp(`^${String(item.warehouse).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+        }
+
+        await WarehouseReceipt.updateMany(whQ, { $set: itemUpdates });
+        await Shipment.updateMany({ receipt: regExReceipt }, { $set: itemUpdates });
+        updatedCount++;
+        results.push({ receipt: itemReceipt, success: true });
+      }
+
+      await recordEditLog(req, {
+        username: currentUser.username,
+        role: currentUser.role,
+        action: 'UPDATE',
+        entityType: 'WarehouseReceipt',
+        entityId: 'BATCH_SHEET_SAVE',
+        description: `Sales Head bulk updated ${updatedCount} receipt rows (rates, sales persons, remarks)`,
+        details: { count: updatedCount },
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: `Successfully saved ${updatedCount} receipts to database.`,
+        updatedCount,
+        results,
+      });
+    }
+
     const {
       receipt,
       warehouse,
