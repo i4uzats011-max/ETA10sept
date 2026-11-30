@@ -37,7 +37,7 @@ export async function GET(req: NextRequest) {
         dispatchPincode: '110042',
         dispatchStateCode: '07',
       });
-      sellers = [nordex.toObject(), ...sellers];
+      sellers = [nordex.toObject() as any, ...sellers];
     } else {
       // Keep NORDEX synced with accurate reference details & verified API credentials
       const existing = sellers[nordexIndex];

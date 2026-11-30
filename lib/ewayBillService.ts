@@ -1,5 +1,8 @@
 import Seller from '@/models/Seller';
 import EwayCredential from '@/models/EwayCredential';
+import { sanitizeVehicleNumber } from './ewayBillJson';
+
+export { sanitizeVehicleNumber };
 
 /**
  * Helper to resolve GSTIN credentials from sellerId, credentialId, or active default seller
@@ -42,7 +45,7 @@ export async function resolveEwayCredentials(params: {
         password = saved.password || password;
         fromPlace = saved.fromPlace || fromPlace;
         fromPincode = saved.fromPincode || fromPincode;
-        fromStateCode = saved.fromStateCode || fromStateCode;
+        fromStateCode = String(saved.fromStateCode || fromStateCode);
       }
     }
   }
@@ -139,13 +142,6 @@ export function getGstinApiKey(): string {
   return (process.env.GSTIN_API_KEY || 'gak_43f6384b15ee4671bfe06f7fe8b92638').trim();
 }
 
-/**
- * Format Vehicle Number to meet government NIC specifications (e.g., 'DL01AB1234' uppercase without spaces or hyphens)
- */
-export function sanitizeVehicleNumber(veh?: string): string {
-  if (!veh) return '';
-  return String(veh).replace(/[\s\-_]/g, '').toUpperCase();
-}
 
 /**
  * Check Developer Credit Stats from gstinapi.in

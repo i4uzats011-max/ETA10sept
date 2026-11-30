@@ -30,8 +30,7 @@ import {
   Timer,
   Navigation,
 } from 'lucide-react';
-import { sanitizeVehicleNumber } from '@/lib/ewayBillService';
-import { convertBillToEWayEntry, extractPincode } from '@/lib/ewayBillJson';
+import { convertBillToEWayEntry, extractPincode, sanitizeVehicleNumber } from '@/lib/ewayBillJson';
 
 interface EWayBillGeneratorModalProps {
   isOpen: boolean;

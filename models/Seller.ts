@@ -54,4 +54,8 @@ const SellerSchema = new Schema<ISeller>(
   }
 );
 
-export default mongoose.models.Seller || mongoose.model<ISeller>('Seller', SellerSchema);
+const Seller: mongoose.Model<ISeller> =
+  (mongoose.models && mongoose.models.Seller) ||
+  mongoose.model<ISeller>('Seller', SellerSchema);
+
+export default Seller;

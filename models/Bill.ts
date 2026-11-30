@@ -73,6 +73,7 @@ export interface IBill extends Document {
 
   // Buyer (Bill To) Details
   buyerName?: string;
+  buyerMarka?: string;
   buyerAddress?: string;
   buyerGstin?: string;
   buyerState?: string;
@@ -102,6 +103,9 @@ export interface IBill extends Document {
   eWayBillValidUpto?: string;
   eWayBillStatus?: 'ACTIVE' | 'CANCELLED' | 'EXPIRED';
   eWayBillCancelDate?: string;
+  isCancelled?: boolean;
+  cancelledAt?: Date | string | null;
+  cancelReason?: string;
   eWayBillPdfBase64?: string; // Official Government NIC E-Way Bill PDF Base64
   distance?: number; // Transit distance in KM
   autoCancelScheduledAt?: Date | null;
@@ -207,6 +211,7 @@ const BillSchema = new Schema<IBill>(
 
     // Buyer (Bill to) fields
     buyerName: { type: String, default: '' },
+    buyerMarka: { type: String, default: '' },
     buyerAddress: { type: String, default: '' },
     buyerGstin: { type: String, default: '' },
     buyerState: { type: String, default: '' },
@@ -253,6 +258,9 @@ const BillSchema = new Schema<IBill>(
     eWayBillValidUpto: { type: String, default: '', trim: true },
     eWayBillStatus: { type: String, default: 'ACTIVE', trim: true },
     eWayBillCancelDate: { type: String, default: '', trim: true },
+    isCancelled: { type: Boolean, default: false },
+    cancelledAt: { type: Date, default: null },
+    cancelReason: { type: String, default: '' },
     eWayBillPdfBase64: { type: String, default: '' },
     distance: { type: Number, default: 0 },
     autoCancelScheduledAt: { type: Date, default: null },
@@ -304,4 +312,8 @@ BillSchema.index({ container: 1, isDispatched: 1 });
 // Auto-delete bill 1 hour after download via MongoDB TTL
 BillSchema.index({ autoDeleteAt: 1 }, { expireAfterSeconds: 0 });
 
-export default mongoose.models.Bill || mongoose.model<IBill>('Bill', BillSchema);
+const Bill: mongoose.Model<IBill> =
+  (mongoose.models && mongoose.models.Bill) ||
+  mongoose.model<IBill>('Bill', BillSchema);
+
+export default Bill;

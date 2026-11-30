@@ -31,5 +31,8 @@ const EwayCredentialSchema = new Schema<IEwayCredential>(
   }
 );
 
-export default mongoose.models.EwayCredential ||
+const EwayCredential: mongoose.Model<IEwayCredential> =
+  (mongoose.models && mongoose.models.EwayCredential) ||
   mongoose.model<IEwayCredential>('EwayCredential', EwayCredentialSchema);
+
+export default EwayCredential;

@@ -6,6 +6,15 @@
 
 import { getStateCode } from './states';
 
+/**
+ * Clean & sanitize vehicle number to uppercase without spaces, hyphens, or underscores
+ * (e.g., 'DL 01 AB 1234' -> 'DL01AB1234')
+ */
+export function sanitizeVehicleNumber(veh?: string): string {
+  if (!veh) return '';
+  return String(veh).replace(/[\s\-_]/g, '').toUpperCase();
+}
+
 export interface EWayBillItemPayload {
   itemNo: number;
   productName: string;

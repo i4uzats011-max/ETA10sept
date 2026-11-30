@@ -50,7 +50,7 @@ export async function GET(req: NextRequest) {
     const receiptList = shipments.map((s) => s.receipt).filter(Boolean);
     const existingBills = await Bill.find({ receipt: { $in: receiptList } }).lean();
     const billsByReceipt = new Map<string, any>();
-    existingBills.forEach((b) => billsByReceipt.set(b.receipt, b));
+    existingBills.forEach((b: any) => billsByReceipt.set(b.receipt, b));
 
     // Prepare container billing rows
     const manifestRows = shipments.map((s, idx) => {

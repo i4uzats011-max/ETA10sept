@@ -985,7 +985,7 @@ export async function DELETE(req: NextRequest) {
       action: 'DELETE',
       entityType: 'Bill',
       entityId: String(id),
-      description: `Deleted bill ${deletedBill?.billNumber || id} (Marka: ${deletedBill?.buyerMarka || 'N/A'})`,
+      description: `Deleted bill ${deletedBill?.billNumber || id} (Marka: ${deletedBill?.buyerMarka || deletedBill?.mainMarka || 'N/A'})`,
       details: { id, billNumber: deletedBill?.billNumber, buyerMarka: deletedBill?.buyerMarka },
     });
     return NextResponse.json({ success: true, message: 'Bill deleted successfully' });
