@@ -760,9 +760,10 @@ export default function OperationsPortalPage() {
       if (!selectedStatuses.includes('ALL')) {
         const cStatus = (c.status || '').toLowerCase();
         const matchesAny = selectedStatuses.some((st) => {
+          if (st === 'Pending') return cStatus === 'pending' || cStatus.includes('pending') || cStatus.includes('planning');
           if (st === 'In Transit') return cStatus.includes('transit');
-          if (st === 'Arrived') return cStatus.includes('arrived') || cStatus.includes('port');
-          if (st === 'Customs Clearance') return cStatus.includes('custom');
+          if (st === 'Arrived') return cStatus === 'arrived' || cStatus.includes('arrived');
+          if (st === 'Processing for Clearance') return cStatus.includes('processing for clearance') || cStatus.includes('clearance') || cStatus.includes('custom');
           if (st === 'Delivered') return c.isDelivered || cStatus.includes('deliver');
           return cStatus.includes(st.toLowerCase());
         });
@@ -1207,7 +1208,7 @@ export default function OperationsPortalPage() {
                     )}
                   </div>
                   <div className="flex flex-wrap gap-1 items-center">
-                    {['ALL', 'In Transit', 'Arrived', 'Customs Clearance', 'Delivered'].map((st) => {
+                    {['ALL', 'Pending', 'In Transit', 'Arrived', 'Processing for Clearance', 'Delivered'].map((st) => {
                       const isSel = selectedStatuses.includes(st);
                       return (
                         <button
@@ -1385,8 +1386,10 @@ export default function OperationsPortalPage() {
                                   ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                                   : c.status?.toLowerCase().includes('arrived')
                                   ? 'bg-blue-100 text-blue-800 border border-blue-300'
-                                  : c.status?.toLowerCase().includes('custom')
+                                  : c.status?.toLowerCase().includes('clearance') || c.status?.toLowerCase().includes('custom')
                                   ? 'bg-purple-100 text-purple-800 border border-purple-300'
+                                  : c.status?.toLowerCase().includes('pending')
+                                  ? 'bg-slate-200 text-slate-800 border border-slate-300'
                                   : 'bg-amber-100 text-amber-800 border border-amber-300'
                               }`}
                             >
@@ -1709,8 +1712,10 @@ export default function OperationsPortalPage() {
                                         ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                                         : c.status?.toLowerCase().includes('arrived')
                                         ? 'bg-blue-100 text-blue-800 border border-blue-300'
-                                        : c.status?.toLowerCase().includes('custom')
+                                        : c.status?.toLowerCase().includes('clearance') || c.status?.toLowerCase().includes('custom')
                                         ? 'bg-purple-100 text-purple-800 border border-purple-300'
+                                        : c.status?.toLowerCase().includes('pending')
+                                        ? 'bg-slate-200 text-slate-800 border border-slate-300'
                                         : 'bg-amber-100 text-amber-800 border border-amber-300'
                                     }`}
                                   >

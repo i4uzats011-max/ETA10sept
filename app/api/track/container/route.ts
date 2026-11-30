@@ -5,6 +5,7 @@ import Container from '@/models/Container';
 import { formatGlobalDate } from '@/lib/dateUtils';
 import { getCache, setCache, deleteCache, evaluateContainerEtaTTL } from '@/lib/redis';
 import { isAnyAuthenticated } from '@/lib/auth';
+import { computeContainerStatus } from '@/lib/containerStatus';
 
 export const dynamic = 'force-dynamic';
 
@@ -134,6 +135,20 @@ export async function GET(req: NextRequest) {
 
     const isStaff = isAnyAuthenticated(req);
 
+    const computedStatus = computeContainerStatus({
+      container: target.container,
+      containerNumber: target.containerNumber,
+      isDelivered,
+      deliveryDate: rawDeliveryDate,
+      status: target.status,
+      destinationDate: target.destinationDate,
+      eta: rawActualEta,
+      rawEta: target.rawEta || target.portDate,
+      portDate: target.portDate || target.rawEta,
+      shippedTo: target.shippedTo,
+      remarks: target.remarks || target.containerRemarks,
+    }).status;
+
     const payload = {
       success: true,
       container: target.container,
@@ -145,7 +160,7 @@ export async function GET(req: NextRequest) {
       deliveryDate: formattedDeliveryDate,
       dateOfDelivery: isDelivered ? formattedDeliveryDate : publicEta,
       isDelivered,
-      status: isDelivered ? (target.status || 'Delivered') : 'In Transit',
+      status: computedStatus,
       daysToDeliver: target.daysToDeliver ?? null,
       etaUpdatedAt: null,
       remarks: isStaff ? (target.remarks || target.containerRemarks || []) : undefined,

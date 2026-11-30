@@ -90,9 +90,17 @@ export async function GET(req: NextRequest) {
         }).lean();
       }
 
+      const isContainerDelivered = Boolean(
+        (containerDoc as any)?.isDelivered ||
+        ((containerDoc as any)?.status && String((containerDoc as any).status).toLowerCase().includes('deliver')) ||
+        ((containerDoc as any)?.deliveryDate && String((containerDoc as any).deliveryDate).trim())
+      );
+
       return NextResponse.json({
         success: true,
         container: targetContainer,
+        isDelivered: isContainerDelivered,
+        containerStatus: (containerDoc as any)?.status || 'Pending',
         markas: Array.from(markaMap.values()),
         shipments: shipments.map((s: any) => ({
           receipt: s.receipt,

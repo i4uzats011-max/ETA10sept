@@ -4,6 +4,7 @@ import Container from '@/models/Container';
 import Shipment from '@/models/Shipment';
 import { isAdminAuthenticated } from '@/lib/auth';
 import { isRailOutDestination, calculateContainerEtaDates, addFilingBufferDays } from '@/lib/dateUtils';
+import { computeContainerStatus } from '@/lib/containerStatus';
 
 export const dynamic = 'force-dynamic';
 
@@ -71,6 +72,20 @@ export async function GET(req: NextRequest) {
     const hasValidEta = effectiveEta && effectiveEta !== 'N/A' && effectiveEta !== 'Pending';
     const rawEtaUpdated = doc.etaUpdatedAt || doc.lastApiSync || (hasValidEta ? doc.updatedAt : null);
 
+    const computedStatus = computeContainerStatus({
+      container: doc.container,
+      containerNumber: doc.containerNumber,
+      isDelivered: doc.isDelivered,
+      deliveryDate: doc.deliveryDate,
+      status: doc.status,
+      destinationDate: effectiveDestDate,
+      eta: effectiveEta,
+      rawEta: doc.rawEta || doc.portDate,
+      portDate: doc.portDate || doc.rawEta,
+      shippedTo: doc.shippedTo,
+      remarks: remarksList,
+    }).status;
+
     return NextResponse.json({
       container: doc.container,
       containerNumber: doc.containerNumber || '',
@@ -88,7 +103,7 @@ export async function GET(req: NextRequest) {
       etaBufferDays: doc.etaBufferDays ?? (isRail ? 20 : 15),
       etaUpdatedAt: rawEtaUpdated ? new Date(rawEtaUpdated).toISOString() : null,
       lastApiSync: doc.lastApiSync ? new Date(doc.lastApiSync).toISOString() : null,
-      status: doc.status || 'In Transit',
+      status: computedStatus,
       isDelivered: Boolean(doc.isDelivered),
       shipmentCount: doc.shipmentCount || 0,
       remarks: remarksList,

@@ -707,13 +707,9 @@ export default function CargoMasterTable({
         accessorKey: 'status',
         header: 'Status',
         cell: ({ row }) => {
-          const status = row.original.status || 'In Transit';
+          const status = row.original.status || 'Pending';
+          const lower = status.toLowerCase();
           const isDelivered = isContainerDelivered(row.original);
-          const isDestinationReached = Boolean(
-            status.toLowerCase().includes('destination') ||
-              status.toLowerCase().includes('arrived') ||
-              status.toLowerCase().includes('reached')
-          );
 
           if (isDelivered) {
             return (
@@ -723,16 +719,32 @@ export default function CargoMasterTable({
             );
           }
 
-          if (isDestinationReached) {
+          if (lower.includes('clearance') || lower.includes('custom')) {
+            return (
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-purple-100 text-purple-900 border border-purple-300">
+                Processing for Clearance
+              </span>
+            );
+          }
+
+          if (lower.includes('arrived') || lower.includes('destination') || lower.includes('reached')) {
             return (
               <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-teal-100 text-teal-900 border border-teal-300">
-                Container reached to the final destination
+                Arrived
+              </span>
+            );
+          }
+
+          if (lower.includes('pending') || lower.includes('planning')) {
+            return (
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-100 text-slate-700 border border-slate-300">
+                Pending
               </span>
             );
           }
 
           return (
-            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-100 text-blue-800">
+            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-100 text-blue-800 border border-blue-200">
               {status}
             </span>
           );

@@ -4,6 +4,7 @@ import Container from '@/models/Container';
 import Shipment from '@/models/Shipment';
 import { isStaffOrAdminAuthenticated } from '@/lib/auth';
 import { parseReceiptDate, getEtaBucket, formatGlobalDate } from '@/lib/dateUtils';
+import { computeContainerStatus } from '@/lib/containerStatus';
 
 export const dynamic = 'force-dynamic';
 
@@ -173,6 +174,20 @@ export async function GET(req: NextRequest) {
       const actualDaysRemaining = calculateDaysRemaining(c.rawEta);
       const etaBucket = getEtaBucket(daysRemaining, isDelivered);
 
+      const computedStatusResult = computeContainerStatus({
+        container: c.container,
+        containerNumber: c.containerNumber,
+        isDelivered,
+        deliveryDate: c.deliveryDate,
+        status: c.status,
+        destinationDate: c.destinationDate,
+        eta: rawActualEta,
+        rawEta: c.rawEta,
+        portDate: c.portDate,
+        shippedTo: c.shippedTo,
+        remarks: c.remarks,
+      });
+
       const hasValidEta = destinationDate && destinationDate !== 'N/A' && destinationDate !== 'Pending';
       const rawEtaUpdated = c.etaUpdatedAt || c.lastApiSync || (hasValidEta ? c.updatedAt : null);
       const etaUpdatedAt = rawEtaUpdated ? new Date(rawEtaUpdated).toISOString() : null;
@@ -186,7 +201,7 @@ export async function GET(req: NextRequest) {
         warehouse: c.warehouse || 'China Warehouse',
         shippedFrom: c.shippedFrom || 'Ningbo / Shanghai, China',
         shippedTo: c.shippedTo || 'Nhava Sheva / Mundra, India',
-        currentLocation: isStaffOrAdmin ? (c.currentLocation || c.status || 'In Transit') : 'Scheduled Delivery',
+        currentLocation: isStaffOrAdmin ? (c.currentLocation || computedStatusResult.status) : 'Scheduled Delivery',
         startDate: isStaffOrAdmin ? (c.startDate || c.loadingDate || '') : undefined,
         loadingDate: isStaffOrAdmin ? (c.loadingDate || c.startDate || '') : undefined,
         portDate: portDate,
@@ -194,7 +209,7 @@ export async function GET(req: NextRequest) {
         eta: destinationDate,
         rawEta: isStaffOrAdmin ? (c.rawEta || '') : undefined,
         etaBufferDays: c.etaBufferDays ?? 7,
-        status: isStaffOrAdmin ? (c.status || 'In Transit') : (isDelivered ? 'Delivered' : 'In Transit'),
+        status: computedStatusResult.status,
         deliveryDate: c.deliveryDate || '',
         daysToDeliver: c.daysToDeliver ?? null,
         isDelivered,

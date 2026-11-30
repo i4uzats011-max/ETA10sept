@@ -1359,6 +1359,9 @@ export default function BillerPortalPage() {
       if (res.ok) {
         const data = await res.json();
         if (data.container) setContainerAlias(data.container);
+        if (data.isDelivered) {
+          setConfirmedDeliveredContainers((prev) => new Set(prev).add(String(data.container || cont).trim().toLowerCase()));
+        }
         const avail = data.markas || [];
         setSingleAvailableMarkas(avail);
 
@@ -1428,6 +1431,17 @@ export default function BillerPortalPage() {
         const data = await res.json();
         const shipments = data.shipments || [];
         setSingleAvailableReceipts(shipments);
+        if (data.container) setContainerAlias(data.container);
+        if (contToUse && contToUse !== 'all') {
+          const resolvedName = (data.container || contToUse).trim();
+          if (data.isDelivered) {
+            setConfirmedDeliveredContainers((prev) => new Set(prev).add(resolvedName.toLowerCase()));
+          } else if (!confirmedDeliveredContainers.has(resolvedName.toLowerCase())) {
+            setDeliveryModalContainer(resolvedName);
+            setDeliveryModalReceipt(cleanMarka);
+            setShowDeliveryModal(true);
+          }
+        }
 
         // Group shipments by commodity so all cartons, weight and pcs in this container + marka are aggregated
         const itemMap = new Map<string, MarkaCargoItem>();
@@ -3364,7 +3378,7 @@ export default function BillerPortalPage() {
     // 0. Mandatory Container Delivery Verification:
     // If a container is selected, it MUST be delivered before bills can be generated.
     // If not delivered, prompt user with delivery modal; if not confirmed, NOT ALLOWED to make bills.
-    const effectiveContainer = (singleContainer || containerAlias || '').trim();
+    const effectiveContainer = (containerAlias || singleContainer || '').trim();
     if (effectiveContainer && effectiveContainer !== 'all') {
       const cleanCont = effectiveContainer.toLowerCase();
       const foundCont = containersList.find(
@@ -9710,9 +9724,6 @@ export default function BillerPortalPage() {
         container={deliveryModalContainer}
         receiptNo={deliveryModalReceipt}
         onClose={() => {
-          if (deliveryModalContainer) {
-            setConfirmedDeliveredContainers((prev) => new Set(prev).add(deliveryModalContainer.toLowerCase()));
-          }
           setShowDeliveryModal(false);
         }}
         onDeliveredSuccess={(cont) => {

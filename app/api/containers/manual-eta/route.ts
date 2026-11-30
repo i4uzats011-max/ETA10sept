@@ -4,6 +4,7 @@ import Shipment from '@/models/Shipment';
 import Container from '@/models/Container';
 import { isSuperAdminAuthenticated, getAuthenticatedUser } from '@/lib/auth';
 import { addFilingBufferDays, isRailOutDestination, calculateContainerEtaDates } from '@/lib/dateUtils';
+import { computeContainerStatus } from '@/lib/containerStatus';
 import { calculateDaysBetween, formatReceiptDate } from '@/lib/dateUtils';
 import { invalidateContainerCache } from '@/lib/redis';
 import { recordEditLog } from '@/lib/auditLog';
@@ -199,6 +200,23 @@ export async function POST(req: NextRequest) {
       if (!resolvedActual && d.containerNumber) resolvedActual = d.containerNumber;
       if (!resolvedBL && d.blNumber) resolvedBL = d.blNumber;
     });
+
+    if (!isMarkedDelivered && !updateFields.status) {
+      const existingFirst = existingDocs[0];
+      updateFields.status = computeContainerStatus({
+        container: effectiveTargetAlias,
+        containerNumber: resolvedActual,
+        isDelivered: false,
+        deliveryDate: '',
+        status: existingFirst?.status,
+        destinationDate: targetDestDate || existingFirst?.destinationDate,
+        eta: targetEta || existingFirst?.eta,
+        rawEta: inputActualEta || existingFirst?.rawEta,
+        portDate: inputActualEta || existingFirst?.portDate,
+        shippedTo: effectiveShippedTo,
+        remarks: existingRemarks,
+      }).status;
+    }
 
     const oldEta = existingDocs[0]?.eta || existingDocs[0]?.destinationDate || '';
     const cleanOldEta = (oldEta || '').trim();

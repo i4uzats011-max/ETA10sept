@@ -6,6 +6,7 @@ import WarehouseReceipt from '@/models/WarehouseReceipt';
 import { isStaffOrAdminAuthenticated, isSuperAdminAuthenticated, getAuthenticatedUser } from '@/lib/auth';
 import { recordEditLog } from '@/lib/auditLog';
 import { addFilingBufferDays } from '@/lib/jsoncargo';
+import { computeContainerStatus, hasActualContainerNumber } from '@/lib/containerStatus';
 import { parseMetricNumber } from '@/lib/metricUtils';
 import { invalidateContainerCache } from '@/lib/redis';
 import { notifyWebPushOfGoodsLoaded } from '@/lib/webPushNotifier';
@@ -74,7 +75,7 @@ export async function GET(req: NextRequest) {
         rawEta: c.rawEta || '',
         destinationDate: c.destinationDate || c.eta || 'N/A',
         etaBufferDays: c.etaBufferDays !== undefined ? c.etaBufferDays : 7,
-        status: c.status || 'Pending',
+        status: computeContainerStatus(c).status,
         lastApiSync: c.lastApiSync || null,
         etaUpdatedAt,
         apiCallCount: c.apiCallCount || 0,
@@ -328,12 +329,8 @@ export async function POST(req: NextRequest) {
       const existingSplitsCount = activeShipmentsForReceipt.length;
       const isSplitOperation = qtyToLoad < whReceipt.quantity || existingSplitsCount > 0;
 
-      // Clean 4-status lifecycle: Goods assigned to container are 'Loaded' (or 'Delivered' / 'In Transit')
-      const initialShipmentStatus = targetContainer.isDelivered
-        ? 'Delivered'
-        : (targetContainer.status && targetContainer.status !== 'Planning' && targetContainer.status !== 'Pending'
-            ? targetContainer.status
-            : 'Loaded');
+      // Container Status System: Pending if no actual containerNumber, else computed status
+      const initialShipmentStatus = computeContainerStatus(targetContainer).status;
 
       // 3. Create Shipment allocation record with custom or original item name
       const customItemName = (itemName || english || commodity || '').trim();
@@ -387,10 +384,10 @@ export async function POST(req: NextRequest) {
         uploadedAt: new Date(),
       });
 
-      // Ensure container status is updated to 'Loaded' if it was 'Planning' or 'Pending'
-      if (!targetContainer.status || targetContainer.status === 'Planning' || targetContainer.status === 'Pending') {
-        targetContainer.status = 'Loaded';
-        targetContainer.planStatus = 'Loaded';
+      // Container status: Pending until actual containerNumber is entered, else computed status
+      targetContainer.status = computeContainerStatus(targetContainer).status;
+      if (!targetContainer.planStatus || targetContainer.planStatus === 'Planning' || targetContainer.planStatus === 'Pending') {
+        targetContainer.planStatus = hasActualContainerNumber(targetContainer.containerNumber, targetContainer.container) ? 'In Transit' : 'Planning';
       }
 
       // 4. Update Warehouse Receipt loaded & remaining quantities, CBM, and weight for this specific warehouse receipt
@@ -853,8 +850,13 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: `Container '${cleanAlias}' not found` }, { status: 404 });
       }
 
-      const restoredStatus = targetContainer.containerNumber ? 'In Transit' : 'Planning';
-      const restoredPlanStatus = targetContainer.containerNumber ? 'Finalized' : 'Planning';
+      const restoredStatus = computeContainerStatus({
+        ...targetContainer.toObject(),
+        isDelivered: false,
+        deliveryDate: '',
+        status: '',
+      }).status;
+      const restoredPlanStatus = hasActualContainerNumber(targetContainer.containerNumber, targetContainer.container) ? 'Finalized' : 'Planning';
 
       // Revert container document
       targetContainer.deliveryDate = '';
@@ -1176,7 +1178,7 @@ export async function POST(req: NextRequest) {
       targetContainer.allottedActualAt = null;
       targetContainer.planStatus = 'Planning';
       targetContainer.isFinalized = false;
-      targetContainer.status = 'Planning';
+      targetContainer.status = 'Pending';
       await targetContainer.save();
 
       // Update all shipment records under this internal container
@@ -1185,7 +1187,7 @@ export async function POST(req: NextRequest) {
         {
           $set: {
             containerNumber: '',
-            status: 'Planning',
+            status: 'Pending',
           },
         }
       );

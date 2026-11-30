@@ -168,7 +168,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
         body: JSON.stringify({
           target: alterTarget,
           receipt: correctModalItem.receipt,
-          container: correctModalItem.container,
+          container: correctModalItem.primaryContainer || correctModalItem.container,
           warehouse: correctModalItem.warehouse,
           quantity: parsedFormCtn,
           cbm: parsedFormCbm,
@@ -244,7 +244,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
     try {
       const exportRows = displayItems.map((item, idx) => ({
         'S.No': idx + 1,
-        'Container Alias': item.container,
+        'Container': item.container,
         'Actual Container No': item.containerNumber || '—',
         'Carrier / Shipping Line': item.shippingLine,
         'Loading Date': item.loadingDate || '—',
@@ -254,24 +254,21 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
         'Sub Marka': item.subMarka || '—',
         'Warehouse': item.warehouse,
         'Commodity': item.commodity,
-        // Cartons
-        'Received Cartons (CTN)': item.receivedCartons,
-        'Loaded Cartons (CTN)': item.loadedCartons,
-        'Carton Diff (Loaded - Received)': item.cartonDiff,
-        'Carton Status': item.cartonStatus,
-        // CBM
-        'Received CBM (m³)': item.receivedCbm,
-        'Loaded CBM (m³)': item.loadedCbm,
-        'CBM Diff (Loaded - Received)': item.cbmDiff,
-        'CBM Status': item.cbmStatus,
-        // Weight
-        'Received Weight (KG)': item.receivedWeight,
-        'Loaded Weight (KG)': item.loadedWeight,
-        'Weight Diff (Loaded - Received)': item.weightDiff,
-        'Weight Status': item.weightStatus,
+        // CTN: r-ctn - ctn = b ctn
+        'r-ctn (Receive CTN)': item.rCtn ?? item.receivedCartons,
+        'ctn (Load CTN)': item.lCtn ?? item.loadedCartons,
+        'b ctn (Balance CTN)': item.bCtn ?? item.cartonDiff,
+        // CBM: r-cbm - lcbm = b cbm
+        'r-cbm (Receive CBM)': item.rCbm ?? item.receivedCbm,
+        'lcbm (Load CBM)': item.lCbm ?? item.loadedCbm,
+        'b cbm (Balance CBM)': item.bCbm ?? item.cbmDiff,
+        // Weight: r-weight - weight = b weight
+        'r-weight (Receive Weight)': item.rWeight ?? item.receivedWeight,
+        'weight (Load Weight)': item.lWeight ?? item.loadedWeight,
+        'b weight (Balance Weight)': item.bWeight ?? item.weightDiff,
         // Category
-        'Exception Category Group': item.categoryGroup,
-        'Detailed Category Label': item.categoryLabel,
+        'Exception Filter Rule': item.categoryLabel,
+        'Exception Category Key': item.category,
         'Summary': item.summary,
         'Sales Rate': item.salesRate || '—',
         'Sales Remarks': item.salesRemarks || '—',
@@ -283,7 +280,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
       // Auto width calculation
       const colWidths = [
         { wch: 6 },  // S.No
-        { wch: 16 }, // Container Alias
+        { wch: 18 }, // Container
         { wch: 18 }, // Actual Container No
         { wch: 12 }, // Shipping Line
         { wch: 14 }, // Loading Date
@@ -293,20 +290,17 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
         { wch: 12 }, // Sub Marka
         { wch: 15 }, // Warehouse
         { wch: 22 }, // Commodity
-        { wch: 16 }, // Received CTN
-        { wch: 16 }, // Loaded CTN
-        { wch: 18 }, // Carton Diff
-        { wch: 14 }, // Carton Status
-        { wch: 16 }, // Received CBM
-        { wch: 16 }, // Loaded CBM
-        { wch: 18 }, // CBM Diff
-        { wch: 14 }, // CBM Status
-        { wch: 18 }, // Received Weight
-        { wch: 18 }, // Loaded Weight
-        { wch: 20 }, // Weight Diff
-        { wch: 14 }, // Weight Status
-        { wch: 32 }, // Exception Category Group
-        { wch: 40 }, // Detailed Category Label
+        { wch: 16 }, // r-ctn
+        { wch: 14 }, // ctn
+        { wch: 16 }, // b ctn
+        { wch: 16 }, // r-cbm
+        { wch: 14 }, // lcbm
+        { wch: 16 }, // b cbm
+        { wch: 18 }, // r-weight
+        { wch: 16 }, // weight
+        { wch: 18 }, // b weight
+        { wch: 34 }, // Exception Filter Rule
+        { wch: 28 }, // Exception Category Key
         { wch: 45 }, // Summary
       ];
       ws['!cols'] = colWidths;
@@ -322,28 +316,24 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
     }
   };
 
-  // Helper for metric difference badge
-  const renderDiffBadge = (diff: number, unit: string, decimals: number = 0) => {
-    if (diff === 0) {
+  // Helper for balance badge (Receive - Load = Balance)
+  const renderBalanceBadge = (label: string, balance: number, unit: string, decimals: number = 0) => {
+    const isZero = decimals === 0 ? balance === 0 : Math.abs(balance) <= (decimals >= 2 ? 0.001 : 0.01);
+    if (isZero) {
       return (
-        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-          Match (0)
+        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
+          {label}: 0 {unit}
         </span>
       );
     }
-    const formatted = decimals > 0 ? (diff > 0 ? `+${diff.toFixed(decimals)}` : diff.toFixed(decimals)) : (diff > 0 ? `+${diff}` : `${diff}`);
-    if (diff > 0) {
-      return (
-        <span className="inline-flex items-center space-x-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
-          <TrendingUp className="w-3 h-3 text-amber-600 inline mr-0.5" />
-          <span>{formatted} {unit} (Over)</span>
-        </span>
-      );
-    }
+    const formatted = decimals > 0 ? (balance > 0 ? `${balance.toFixed(decimals)}` : balance.toFixed(decimals)) : `${balance}`;
     return (
-      <span className="inline-flex items-center space-x-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
-        <TrendingDown className="w-3 h-3 text-rose-600 inline mr-0.5" />
-        <span>{formatted} {unit} (Short)</span>
+      <span className={`inline-flex items-center space-x-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+        balance > 0
+          ? 'bg-amber-100 text-amber-900 border-amber-300'
+          : 'bg-purple-100 text-purple-900 border-purple-300'
+      }`}>
+        <span>{label}: {balance > 0 ? `+${formatted}` : formatted} {unit}</span>
       </span>
     );
   };
@@ -396,7 +386,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                   </span>
                 </h1>
                 <p className="text-xs text-slate-300">
-                  Container Load Mismatches: <strong className="text-white">Total Loaded minus Total Received in Warehouse</strong> (Cartons, CBM & Weight).
+                  Balance Filter System: <strong className="text-white">r-cbm − lcbm = b cbm</strong> | <strong className="text-white">r-ctn − ctn = b ctn</strong> | <strong className="text-white">r-weight − weight = b weight</strong>
                 </p>
               </div>
             </div>
@@ -442,66 +432,66 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
             </div>
           </div>
 
-          {/* Card 2: Cartons Mismatch */}
+          {/* Card 2: Balance CTN (b ctn = r-ctn - ctn) */}
           <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-3">
             <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>Cartons Mismatch (CTN)</span>
+              <span>Balance CTN (b ctn)</span>
               <Boxes className="w-4 h-4 text-indigo-400" />
             </div>
             <div className="text-xl font-black">
               {summary.netCartonDiff > 0 ? (
-                <span className="text-amber-400">+{summary.netCartonDiff} CTN</span>
+                <span className="text-amber-400">b ctn: {summary.netCartonDiff}</span>
               ) : summary.netCartonDiff < 0 ? (
-                <span className="text-rose-400">{summary.netCartonDiff} CTN</span>
+                <span className="text-rose-400">b ctn: {summary.netCartonDiff}</span>
               ) : (
-                <span className="text-emerald-400">0 Match</span>
+                <span className="text-emerald-400">b ctn: 0</span>
               )}
             </div>
             <div className="text-[11px] text-slate-400 mt-1 flex justify-between">
-              <span className="text-emerald-300 font-mono">Rec: {summary.overallReceivedCartons || 0}</span>
-              <span className="text-indigo-300 font-mono">Load: {summary.overallLoadedCartons || 0}</span>
+              <span className="text-emerald-300 font-mono">r-ctn: {summary.overallReceivedCartons || 0}</span>
+              <span className="text-indigo-300 font-mono">ctn: {summary.overallLoadedCartons || 0}</span>
             </div>
           </div>
 
-          {/* Card 3: CBM Mismatch */}
+          {/* Card 3: Balance CBM (b cbm = r-cbm - lcbm) */}
           <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-3">
             <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>CBM Mismatch (m³)</span>
+              <span>Balance CBM (b cbm)</span>
               <Maximize2 className="w-4 h-4 text-purple-400" />
             </div>
             <div className="text-xl font-black">
               {summary.netCbmDiff > 0 ? (
-                <span className="text-amber-400">+{summary.netCbmDiff} m³</span>
+                <span className="text-amber-400">b cbm: {summary.netCbmDiff}</span>
               ) : summary.netCbmDiff < 0 ? (
-                <span className="text-rose-400">{summary.netCbmDiff} m³</span>
+                <span className="text-rose-400">b cbm: {summary.netCbmDiff}</span>
               ) : (
-                <span className="text-emerald-400">0 Match</span>
+                <span className="text-emerald-400">b cbm: 0</span>
               )}
             </div>
             <div className="text-[11px] text-slate-400 mt-1 flex justify-between">
-              <span className="text-emerald-300 font-mono">Rec: {Number((summary.overallReceivedCbm || 0).toFixed(2))}</span>
-              <span className="text-purple-300 font-mono">Load: {Number((summary.overallLoadedCbm || 0).toFixed(2))}</span>
+              <span className="text-emerald-300 font-mono">r-cbm: {Number((summary.overallReceivedCbm || 0).toFixed(2))}</span>
+              <span className="text-purple-300 font-mono">lcbm: {Number((summary.overallLoadedCbm || 0).toFixed(2))}</span>
             </div>
           </div>
 
-          {/* Card 4: Weight Mismatch */}
+          {/* Card 4: Balance Weight (b weight = r-weight - weight) */}
           <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-3">
             <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>Weight Mismatch (KG)</span>
+              <span>Balance Weight (b weight)</span>
               <Scale className="w-4 h-4 text-teal-400" />
             </div>
             <div className="text-xl font-black">
               {summary.netWeightDiff > 0 ? (
-                <span className="text-amber-400">+{summary.netWeightDiff} kg</span>
+                <span className="text-amber-400">b weight: {summary.netWeightDiff}</span>
               ) : summary.netWeightDiff < 0 ? (
-                <span className="text-rose-400">{summary.netWeightDiff} kg</span>
+                <span className="text-rose-400">b weight: {summary.netWeightDiff}</span>
               ) : (
-                <span className="text-emerald-400">0 Match</span>
+                <span className="text-emerald-400">b weight: 0</span>
               )}
             </div>
             <div className="text-[11px] text-slate-400 mt-1 flex justify-between">
-              <span className="text-emerald-300 font-mono">Rec: {Number((summary.overallReceivedWeight || 0).toFixed(1))}</span>
-              <span className="text-teal-300 font-mono">Load: {Number((summary.overallLoadedWeight || 0).toFixed(1))}</span>
+              <span className="text-emerald-300 font-mono">r-weight: {Number((summary.overallReceivedWeight || 0).toFixed(1))}</span>
+              <span className="text-teal-300 font-mono">weight: {Number((summary.overallLoadedWeight || 0).toFixed(1))}</span>
             </div>
           </div>
         </div>
@@ -547,45 +537,45 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
           {[
             {
               key: 'ZERO_CTN_EXCEPTION',
-              label: 'CTN = 0 (CBM & Wt > 0)',
+              label: 'b ctn = 0 (b cbm & b weight ≠ 0)',
               active: 'bg-orange-600 text-white border-orange-600 shadow-xs',
               idle: 'bg-orange-50 hover:bg-orange-100 text-orange-900 border-orange-200',
               badge: 'bg-orange-200/70 text-orange-950',
             },
             {
-              key: 'ZERO_CBM_EXCEPTION',
-              label: 'CBM = 0 (CTN & Wt > 0)',
-              active: 'bg-cyan-600 text-white border-cyan-600 shadow-xs',
-              idle: 'bg-cyan-50 hover:bg-cyan-100 text-cyan-900 border-cyan-200',
-              badge: 'bg-cyan-200/70 text-cyan-950',
-            },
-            {
               key: 'ZERO_WEIGHT_EXCEPTION',
-              label: 'Weight = 0 (CTN & CBM > 0)',
+              label: 'b weight = 0 (b cbm & b ctn ≠ 0)',
               active: 'bg-rose-600 text-white border-rose-600 shadow-xs',
               idle: 'bg-rose-50 hover:bg-rose-100 text-rose-900 border-rose-200',
               badge: 'bg-rose-200/70 text-rose-950',
             },
             {
-              key: 'ZERO_CTN_WEIGHT_EXCEPTION',
-              label: 'CTN & Wt = 0 (Only CBM > 0)',
-              active: 'bg-purple-600 text-white border-purple-600 shadow-xs',
-              idle: 'bg-purple-50 hover:bg-purple-100 text-purple-900 border-purple-200',
-              badge: 'bg-purple-200/70 text-purple-950',
+              key: 'ZERO_CBM_EXCEPTION',
+              label: 'b cbm = 0 (b weight & b ctn ≠ 0)',
+              active: 'bg-cyan-600 text-white border-cyan-600 shadow-xs',
+              idle: 'bg-cyan-50 hover:bg-cyan-100 text-cyan-900 border-cyan-200',
+              badge: 'bg-cyan-200/70 text-cyan-950',
+            },
+            {
+              key: 'ZERO_CBM_WEIGHT_EXCEPTION',
+              label: 'b cbm & b weight = 0 (b ctn ≠ 0)',
+              active: 'bg-amber-600 text-white border-amber-600 shadow-xs',
+              idle: 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300',
+              badge: 'bg-amber-200/70 text-amber-950',
             },
             {
               key: 'ZERO_CTN_CBM_EXCEPTION',
-              label: 'CTN & CBM = 0 (Only Wt > 0)',
+              label: 'b cbm & b ctn = 0 (b weight ≠ 0)',
               active: 'bg-teal-600 text-white border-teal-600 shadow-xs',
               idle: 'bg-teal-50 hover:bg-teal-100 text-teal-900 border-teal-200',
               badge: 'bg-teal-200/70 text-teal-950',
             },
             {
-              key: 'ZERO_CBM_WEIGHT_EXCEPTION',
-              label: 'CBM & Wt = 0 (Only CTN > 0)',
-              active: 'bg-amber-600 text-white border-amber-600 shadow-xs',
-              idle: 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300',
-              badge: 'bg-amber-200/70 text-amber-950',
+              key: 'ZERO_CTN_WEIGHT_EXCEPTION',
+              label: 'b ctn & b weight = 0 (b cbm ≠ 0)',
+              active: 'bg-purple-600 text-white border-purple-600 shadow-xs',
+              idle: 'bg-purple-50 hover:bg-purple-100 text-purple-900 border-purple-200',
+              badge: 'bg-purple-200/70 text-purple-950',
             },
           ].map((pill) => {
             const isSelected = selectedCategories.includes(pill.key);
@@ -793,21 +783,21 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
 
                     <div className="grid grid-cols-3 gap-1 text-[10px] font-mono pt-1 border-t border-slate-200/60 text-slate-700">
                       <div>
-                        <span className="text-slate-400 block">CTN Diff</span>
+                        <span className="text-slate-400 block">b ctn</span>
                         <span className={cs.netCartonDiff !== 0 ? 'text-amber-700 font-bold' : 'text-slate-600'}>
-                          {cs.netCartonDiff > 0 ? `+${cs.netCartonDiff}` : cs.netCartonDiff}
+                          {cs.netCartonDiff}
                         </span>
                       </div>
                       <div>
-                        <span className="text-slate-400 block">CBM Diff</span>
+                        <span className="text-slate-400 block">b cbm</span>
                         <span className={cs.netCbmDiff !== 0 ? 'text-purple-700 font-bold' : 'text-slate-600'}>
-                          {cs.netCbmDiff > 0 ? `+${cs.netCbmDiff}` : cs.netCbmDiff}
+                          {cs.netCbmDiff}
                         </span>
                       </div>
                       <div>
-                        <span className="text-slate-400 block">Weight Diff</span>
+                        <span className="text-slate-400 block">b weight</span>
                         <span className={cs.netWeightDiff !== 0 ? 'text-teal-700 font-bold' : 'text-slate-600'}>
-                          {cs.netWeightDiff > 0 ? `+${cs.netWeightDiff}` : cs.netWeightDiff}
+                          {cs.netWeightDiff}
                         </span>
                       </div>
                     </div>
@@ -859,16 +849,16 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                   <th className="py-2.5 px-3">Party & Marka</th>
                   <th className="py-2.5 px-3">Warehouse & Date</th>
                   <th className="py-2.5 px-3">
-                    <span className="text-indigo-900 block font-bold">Carton Comparison (CTN)</span>
-                    <span className="text-[10px] text-slate-500 font-normal">Rec vs Load (Diff)</span>
+                    <span className="text-indigo-900 block font-bold">CTN (r-ctn − ctn = b ctn)</span>
+                    <span className="text-[10px] text-slate-500 font-normal">r-ctn | ctn → b ctn</span>
                   </th>
                   <th className="py-2.5 px-3">
-                    <span className="text-purple-900 block font-bold">CBM Comparison (m³)</span>
-                    <span className="text-[10px] text-slate-500 font-normal">Rec vs Load (Diff)</span>
+                    <span className="text-purple-900 block font-bold">CBM (r-cbm − lcbm = b cbm)</span>
+                    <span className="text-[10px] text-slate-500 font-normal">r-cbm | lcbm → b cbm</span>
                   </th>
                   <th className="py-2.5 px-3">
-                    <span className="text-teal-900 block font-bold">Weight Comparison (KG)</span>
-                    <span className="text-[10px] text-slate-500 font-normal">Rec vs Load (Diff)</span>
+                    <span className="text-teal-900 block font-bold">Weight (r-weight − weight = b weight)</span>
+                    <span className="text-[10px] text-slate-500 font-normal">r-weight | weight → b weight</span>
                   </th>
                   <th className="py-2.5 px-3">Category</th>
                   <th className="py-2.5 px-3">Discrepancy Summary</th>
@@ -912,39 +902,39 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                       <div className="text-[10px] text-slate-400 font-mono">{item.loadingDate || '—'}</div>
                     </td>
 
-                    {/* Cartons (Received vs Loaded & Diff) */}
+                    {/* CTN: r-ctn - ctn = b ctn */}
                     <td className="py-2.5 px-3 font-mono">
                       <div className="text-slate-800 text-[11px]">
-                        <span className="text-slate-500">Rec:</span> <strong className="text-slate-900">{item.receivedCartons}</strong>
+                        <span className="text-slate-500">r-ctn:</span> <strong className="text-slate-900">{item.rCtn ?? item.receivedCartons}</strong>
                         <span className="mx-1 text-slate-300">|</span>
-                        <span className="text-indigo-600">Load:</span> <strong className="text-indigo-900">{item.loadedCartons}</strong>
+                        <span className="text-indigo-600">ctn:</span> <strong className="text-indigo-900">{item.lCtn ?? item.loadedCartons}</strong>
                       </div>
                       <div className="mt-0.5">
-                        {renderDiffBadge(item.cartonDiff, 'CTN', 0)}
+                        {renderBalanceBadge('b ctn', item.bCtn ?? item.cartonDiff, '', 0)}
                       </div>
                     </td>
 
-                    {/* CBM (Received vs Loaded & Diff) */}
+                    {/* CBM: r-cbm - lcbm = b cbm */}
                     <td className="py-2.5 px-3 font-mono">
                       <div className="text-slate-800 text-[11px]">
-                        <span className="text-slate-500">Rec:</span> <strong className="text-slate-900">{Number(item.receivedCbm.toFixed(2))}</strong>
+                        <span className="text-slate-500">r-cbm:</span> <strong className="text-slate-900">{Number((item.rCbm ?? item.receivedCbm).toFixed(2))}</strong>
                         <span className="mx-1 text-slate-300">|</span>
-                        <span className="text-purple-600">Load:</span> <strong className="text-purple-900">{Number(item.loadedCbm.toFixed(2))}</strong>
+                        <span className="text-purple-600">lcbm:</span> <strong className="text-purple-900">{Number((item.lCbm ?? item.loadedCbm).toFixed(2))}</strong>
                       </div>
                       <div className="mt-0.5">
-                        {renderDiffBadge(item.cbmDiff, 'm³', 2)}
+                        {renderBalanceBadge('b cbm', item.bCbm ?? item.cbmDiff, '', 2)}
                       </div>
                     </td>
 
-                    {/* Weight (Received vs Loaded & Diff) */}
+                    {/* Weight: r-weight - weight = b weight */}
                     <td className="py-2.5 px-3 font-mono">
                       <div className="text-slate-800 text-[11px]">
-                        <span className="text-slate-500">Rec:</span> <strong className="text-slate-900">{Number(item.receivedWeight.toFixed(1))}</strong>
+                        <span className="text-slate-500">r-weight:</span> <strong className="text-slate-900">{Number((item.rWeight ?? item.receivedWeight).toFixed(1))}</strong>
                         <span className="mx-1 text-slate-300">|</span>
-                        <span className="text-teal-600">Load:</span> <strong className="text-teal-900">{Number(item.loadedWeight.toFixed(1))}</strong>
+                        <span className="text-teal-600">weight:</span> <strong className="text-teal-900">{Number((item.lWeight ?? item.loadedWeight).toFixed(1))}</strong>
                       </div>
                       <div className="mt-0.5">
-                        {renderDiffBadge(item.weightDiff, 'kg', 1)}
+                        {renderBalanceBadge('b weight', item.bWeight ?? item.weightDiff, 'kg', 1)}
                       </div>
                     </td>
 

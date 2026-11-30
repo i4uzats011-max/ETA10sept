@@ -4,6 +4,7 @@ import Container from '@/models/Container';
 import Shipment from '@/models/Shipment';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
 import { isSalesPersonOrHeadAuthenticated, getAuthenticatedUser } from '@/lib/auth';
+import { computeContainerStatus } from '@/lib/containerStatus';
 
 export const dynamic = 'force-dynamic';
 
@@ -34,7 +35,7 @@ export async function GET(req: NextRequest) {
           { status: { $exists: false } }
         ]
       })
-        .select('container destinationDate eta loadingDate warehouse status totalQuantity isDelivered')
+        .select('container containerNumber destinationDate rawEta portDate eta loadingDate warehouse status totalQuantity isDelivered deliveryDate shippedTo remarks')
         .sort({ destinationDate: 1, createdAt: -1 })
         .lean();
 
@@ -95,7 +96,7 @@ export async function GET(req: NextRequest) {
           eta: (c.eta && c.eta !== 'In Transit' && c.eta !== 'Pending' && c.eta !== 'N/A' && c.eta !== '—') ? c.eta : (c.destinationDate || 'In Transit'),
           loadingDate: c.loadingDate || '',
           warehouse: c.warehouse || '',
-          status: c.status || 'In Transit',
+          status: computeContainerStatus(c).status,
           totalQuantity: c.totalQuantity || 0
         }));
 

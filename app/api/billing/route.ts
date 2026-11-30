@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { connectToDatabase } from '@/lib/mongodb';
 import Bill from '@/models/Bill';
 import Shipment from '@/models/Shipment';
+import Container from '@/models/Container';
 import ItemHsn from '@/models/ItemHsn';
 import MarkaAddress from '@/models/MarkaAddress';
 import { getStateCode, getStateName } from '@/lib/states';
@@ -192,6 +193,38 @@ export async function POST(req: NextRequest) {
       const party = item.party || (shipment as any)?.party || 'General Party';
       const mainMarka = item.mainMarka || (shipment as any)?.mainMarka || '';
       const subMarka = item.subMarka || (shipment as any)?.subMarka || '';
+
+      // Mandatory Container Delivery Rule:
+      // When billing by selecting a container (and marka), the container MUST be marked Delivered first.
+      const cleanContCheck = String(container || '').trim();
+      if (cleanContCheck && cleanContCheck.toLowerCase() !== 'all') {
+        const contEscaped = cleanContCheck.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const containerDoc: any = await Container.findOne({
+          $or: [
+            { container: new RegExp(`^${contEscaped}$`, 'i') },
+            { containerNumber: new RegExp(`^${contEscaped}$`, 'i') },
+          ],
+        })
+          .select('container isDelivered status deliveryDate')
+          .lean();
+
+        if (containerDoc) {
+          const isContDelivered = Boolean(
+            containerDoc.isDelivered ||
+            (containerDoc.status && String(containerDoc.status).toLowerCase().includes('deliver')) ||
+            (containerDoc.deliveryDate && String(containerDoc.deliveryDate).trim())
+          );
+          if (!isContDelivered) {
+            errors.push({
+              receipt: rawReceipt,
+              container: containerDoc.container || cleanContCheck,
+              marka: mainMarka || subMarka || '',
+              error: `Container "${containerDoc.container || cleanContCheck}" must be marked as Delivered before creating bills for this container and marka.`,
+            });
+            continue;
+          }
+        }
+      }
       const commodity = item.commodity || (parsedItems[0]?.description) || (shipment as any)?.commodity || (shipment as any)?.english || 'Commercial Cargo';
       const warehouse = item.warehouse || (shipment as any)?.warehouse || '';
       const loadingDate = item.loadingDate || (shipment as any)?.loadingDate || '';

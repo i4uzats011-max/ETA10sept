@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document } from 'mongoose';
+import { computeContainerStatus, hasActualContainerNumber } from '@/lib/containerStatus';
 
 export interface IContainerRemark {
   _id?: any;
@@ -128,15 +129,35 @@ ContainerSchema.index({ containerNumber: 1, container: 1 });
 ContainerSchema.index({ warehouse: 1, planStatus: 1 });
 ContainerSchema.index({ status: 1, lastApiSync: 1 });
 
-// User Rule: Auto-set container status to 'In Transit' whenever loadingDate is entered, unless already Delivered
+// Container Status System Rules:
+// - Delivered if isDelivered/deliveryDate/Delivered
+// - Pending if actual containerNumber is NOT entered
+// - In Transit if containerNumber IS entered and before final destination arrival
+// - Arrived on final destination arrival day
+// - Processing for Clearance after day one from final destination arrival
 ContainerSchema.pre('save', function (next) {
   const doc = this as any;
-  const loadDate = (doc.loadingDate || doc.startDate || '').trim();
-  const hasLoadingDate = loadDate && loadDate !== '—' && loadDate !== '-' && !/pending|n\/a/i.test(loadDate);
-  if (hasLoadingDate && !doc.isDelivered && (doc.status || '').toLowerCase() !== 'delivered') {
-    doc.status = 'In Transit';
-    if (doc.planStatus && doc.planStatus !== 'Delivered') {
+  const computed = computeContainerStatus({
+    container: doc.container,
+    containerNumber: doc.containerNumber,
+    isDelivered: doc.isDelivered,
+    deliveryDate: doc.deliveryDate,
+    status: doc.status,
+    destinationDate: doc.destinationDate,
+    eta: doc.eta,
+    rawEta: doc.rawEta,
+    portDate: doc.portDate,
+    shippedTo: doc.shippedTo,
+    remarks: doc.remarks,
+  });
+  doc.status = computed.status;
+  if (doc.planStatus && doc.planStatus !== 'Delivered') {
+    if (computed.status === 'Delivered') {
+      doc.planStatus = 'Delivered';
+    } else if (hasActualContainerNumber(doc.containerNumber, doc.container)) {
       doc.planStatus = 'In Transit';
+    } else {
+      doc.planStatus = 'Planning';
     }
   }
   next();
@@ -146,18 +167,39 @@ ContainerSchema.pre(['findOneAndUpdate', 'updateOne'], function (next) {
   const update = this.getUpdate() as any;
   if (!update) return next();
   const setObj = update.$set || update;
-  const loadDate = (setObj.loadingDate || setObj.startDate || '').trim();
-  const hasLoadingDate = loadDate && loadDate !== '—' && loadDate !== '-' && !/pending|n\/a/i.test(loadDate);
-  if (hasLoadingDate && !setObj.isDelivered && (setObj.status || '').toLowerCase() !== 'delivered') {
+  if (setObj.isDelivered || (setObj.status && String(setObj.status).toLowerCase() === 'delivered')) {
+    return next();
+  }
+  const hasRelevantField =
+    setObj.containerNumber !== undefined ||
+    setObj.destinationDate !== undefined ||
+    setObj.rawEta !== undefined ||
+    setObj.portDate !== undefined;
+  if (!hasRelevantField) return next();
+
+  const computed = computeContainerStatus({
+    container: setObj.container,
+    containerNumber: setObj.containerNumber,
+    isDelivered: setObj.isDelivered,
+    deliveryDate: setObj.deliveryDate,
+    status: setObj.status,
+    destinationDate: setObj.destinationDate,
+    eta: setObj.eta,
+    rawEta: setObj.rawEta,
+    portDate: setObj.portDate,
+    shippedTo: setObj.shippedTo,
+  });
+
+  if (setObj.containerNumber !== undefined) {
     if (update.$set) {
-      update.$set.status = 'In Transit';
+      update.$set.status = computed.status;
       if (update.$set.planStatus && update.$set.planStatus !== 'Delivered') {
-        update.$set.planStatus = 'In Transit';
+        update.$set.planStatus = hasActualContainerNumber(setObj.containerNumber, setObj.container) ? 'In Transit' : 'Planning';
       }
     } else {
-      update.status = 'In Transit';
+      update.status = computed.status;
       if (update.planStatus && update.planStatus !== 'Delivered') {
-        update.planStatus = 'In Transit';
+        update.planStatus = hasActualContainerNumber(setObj.containerNumber, setObj.container) ? 'In Transit' : 'Planning';
       }
     }
   }

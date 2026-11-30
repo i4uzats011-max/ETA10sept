@@ -5,6 +5,7 @@ import Shipment from '@/models/Shipment';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
 import { isOperationsHeadAuthenticated, isStaffOrAdminAuthenticated } from '@/lib/auth';
 import { parseReceiptDate, getEtaBucket, formatGlobalDate } from '@/lib/dateUtils';
+import { computeContainerStatus } from '@/lib/containerStatus';
 
 export const dynamic = 'force-dynamic';
 
@@ -271,20 +272,26 @@ export async function GET(req: NextRequest) {
       // Fallback latestRemark for backward compatibility
       const latestRemark = latestActualRemark || (remarksList.length > 0 ? remarksList[remarksList.length - 1] : null);
 
-      // Automated Container Lifecycle Status
-      let computedStatus = 'In Transit';
-      const hasLoading = (c.loadingDate && c.loadingDate !== '—' && !/pending|n\/a/i.test(c.loadingDate)) || (c.startDate && c.startDate !== '—');
-      if (isDelivered) {
-        computedStatus = 'Delivered';
-      } else if (daysRemaining !== null && daysRemaining === 0) {
-        computedStatus = 'Arrived';
-      } else if (daysRemaining !== null && daysRemaining < 0) {
-        computedStatus = 'Customs Clearance';
-      } else if (hasLoading) {
-        computedStatus = 'In Transit';
-      } else {
-        computedStatus = c.status || 'Planning';
-      }
+      // Automated Container Lifecycle Status:
+      // 1. Delivered -> 'Delivered'
+      // 2. Loaded without actual containerNumber -> 'Pending'
+      // 3. Having actual containerNumber -> 'In Transit'
+      // 4. Arrived at final destination today -> 'Arrived'
+      // 5. Arrived at final destination after day one -> 'Processing for Clearance'
+      const statusResult = computeContainerStatus({
+        container: c.container,
+        containerNumber: c.containerNumber,
+        isDelivered,
+        deliveryDate: c.deliveryDate,
+        status: c.status,
+        destinationDate: c.destinationDate,
+        eta: effectiveEta,
+        rawEta: c.rawEta,
+        portDate: c.portDate,
+        shippedTo: c.shippedTo,
+        remarks: rawRemarks,
+      });
+      const computedStatus = statusResult.status;
 
       return {
         container: c.container,

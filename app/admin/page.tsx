@@ -2722,7 +2722,7 @@ export default function AdminDashboardPage() {
                   />
                   {/* Quick status chips */}
                   <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    {['In Transit', 'Customs Clearance', 'Arrived', 'Delivered'].map((st) => (
+                    {['Pending', 'In Transit', 'Arrived', 'Processing for Clearance', 'Delivered'].map((st) => (
                       <button
                         key={st}
                         type="button"

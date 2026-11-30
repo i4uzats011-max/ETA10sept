@@ -3,8 +3,8 @@ import { connectToDatabase } from '@/lib/mongodb';
 import Container from '@/models/Container';
 import Shipment from '@/models/Shipment';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
-import { isSalesPersonOrHeadAuthenticated, isAdminAuthenticated, getAuthenticatedUser } from '@/lib/auth';
-import { evaluateMetricsMismatch, IExceptionEvaluation } from '@/lib/exceptionReport';
+import { isSalesPersonOrHeadAuthenticated, isAdminAuthenticated } from '@/lib/auth';
+import { evaluateBalanceException, IBalanceExceptionEvaluation } from '@/lib/exceptionReport';
 import { parseMetricNumber } from '@/lib/metricUtils';
 
 export const dynamic = 'force-dynamic';
@@ -39,78 +39,40 @@ export async function GET(req: NextRequest) {
       }
     });
 
-    // 2. Build shipment query based on container and warehouse filter
+    // 2. Fetch shipments (filtered by warehouse if specified; keep all containers so total loaded per receipt is accurate)
     const shipmentQuery: Record<string, any> = {};
-
-    if (selectedContainer !== 'ALL') {
-      const containerRegex = new RegExp(`^${selectedContainer.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
-      shipmentQuery.$or = [
-        { container: containerRegex },
-        { containerNumber: containerRegex },
-      ];
-    }
-
     if (selectedWarehouse !== 'ALL') {
       shipmentQuery.warehouse = new RegExp(`^${selectedWarehouse.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
     }
 
-    // 3. Fetch shipments (lean for speed)
     const shipments = await Shipment.find(shipmentQuery)
-      .select('receipt container containerNumber warehouse date loadingDate quantity volume weight party mainMarka subMarka commodity english chinese packaging status rate remarks')
+      .select('receipt receiptId container containerNumber warehouse date loadingDate quantity volume weight party mainMarka subMarka commodity english chinese packaging status rate remarks')
       .lean();
 
-    if (shipments.length === 0) {
-      return NextResponse.json({
-        success: true,
-        summary: {
-          totalContainers: containerDocs.length,
-          containersWithMismatches: 0,
-          totalMismatches: 0,
-          totalMatched: 0,
-          netCartonDiff: 0,
-          netCbmDiff: 0,
-          netWeightDiff: 0,
-          excessCartons: 0,
-          shortageCartons: 0,
-          excessCbm: 0,
-          shortageCbm: 0,
-          excessWeight: 0,
-          shortageWeight: 0,
-          categoryCounts: {},
-        },
-        containerSummaries: [],
-        items: [],
-        availableContainers: containerDocs.map((c) => ({
-          container: c.container,
-          containerNumber: c.containerNumber || '',
-          mismatchCount: 0,
-          isFinalized: Boolean(c.isFinalized),
-          planStatus: c.planStatus || 'Planning',
-        })),
-        availableWarehouses: Array.from(new Set(containerDocs.map((c) => c.warehouse).filter(Boolean))),
-        message: 'No shipments found for current filter.',
-      });
+    // 3. Fetch Warehouse Receipts (filtered by warehouse if specified) so we can evaluate Receive - Load = Balance
+    const whQuery: Record<string, any> = {};
+    if (selectedWarehouse !== 'ALL') {
+      whQuery.warehouse = new RegExp(`^${selectedWarehouse.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
     }
-
-    // 4. Fetch all matching warehouse receipts in one bulk query
-    const receiptNumbers = Array.from(new Set(shipments.map((s: any) => (s.receipt || '').trim()).filter(Boolean)));
-    const whReceipts = await WarehouseReceipt.find({
-      receipt: { $in: receiptNumbers },
-    })
+    const whReceipts = await WarehouseReceipt.find(whQuery)
       .select('receipt warehouse date quantity weight volume loadedQuantity loadedWeight loadedVolume remainingQuantity remainingWeight remainingVolume party mainMarka subMarka commodity english chinese status stockstatus salesPerson salesRate salesRemarks salesDiscrepancy')
       .lean();
 
     const whMap = new Map<string, any>();
     whReceipts.forEach((wh: any) => {
       const cleanR = (wh.receipt || '').toUpperCase().trim();
+      if (!cleanR) return;
       whMap.set(cleanR, wh);
       const compoundKey = `${String(wh.warehouse || '').toLowerCase().trim()}___${cleanR}`;
       whMap.set(compoundKey, wh);
+      if (wh._id) {
+        whMap.set(`ID___${String(wh._id)}`, wh);
+      }
     });
 
-    // 5. Aggregate Shipments by (container, receipt)
-    interface IGroupedShipment {
-      container: string;
+    // 4. Aggregate ALL Shipments by (warehouse, receipt) so Load = total loaded across all containers
+    interface IGroupedReceiptLoad {
+      groupKey: string;
       receipt: string;
       warehouse: string;
       party: string;
@@ -118,54 +80,70 @@ export async function GET(req: NextRequest) {
       subMarka: string;
       commodity: string;
       loadingDate: string;
-      loadedQty: number;
-      loadedCbm: number;
-      loadedWeight: number;
-      containerNumber: string;
-      shippingLine: string;
-      shipmentCount: number;
+      loadedQty: number;      // ctn
+      loadedCbm: number;      // lcbm
+      loadedWeight: number;   // weight
+      containers: string[];   // all containers carrying this receipt
+      containerNumbers: string[];
+      shippingLines: string[];
       rates: string[];
       remarks: string[];
+      whDoc?: any;
     }
 
-    const groupedMap = new Map<string, IGroupedShipment>();
+    const groupedMap = new Map<string, IGroupedReceiptLoad>();
 
     for (const s of shipments) {
-      const cAlias = (s.container || '').toUpperCase().trim() || 'UNASSIGNED';
       const rNum = (s.receipt || '').trim();
       if (!rNum) continue;
-
-      const groupKey = `${cAlias}___${rNum.toUpperCase()}`;
+      const cleanR = rNum.toUpperCase();
+      const cAlias = (s.container || '').toUpperCase().trim() || 'UNASSIGNED';
       const cDoc = containerMap.get(cAlias);
+
+      const whMatch =
+        (s.receiptId && whMap.get(`ID___${String(s.receiptId)}`)) ||
+        whMap.get(`${String(s.warehouse || '').toLowerCase().trim()}___${cleanR}`) ||
+        whMap.get(cleanR);
+
+      const effectiveWarehouse = (whMatch?.warehouse || s.warehouse || cDoc?.warehouse || 'China Warehouse').trim();
+      const groupKey = `${effectiveWarehouse.toLowerCase()}___${cleanR}`;
+
       const sQty = parseInt(String(s.quantity || 0), 10) || 0;
       const sCbm = parseMetricNumber(s.volume);
       const sWeight = parseMetricNumber(s.weight);
 
       if (!groupedMap.has(groupKey)) {
         groupedMap.set(groupKey, {
-          container: cAlias,
-          receipt: rNum,
-          warehouse: s.warehouse || cDoc?.warehouse || 'China Warehouse',
-          party: s.party || '',
-          mainMarka: s.mainMarka || '',
-          subMarka: s.subMarka || '',
-          commodity: s.english || s.commodity || '',
-          loadingDate: s.loadingDate || cDoc?.loadingDate || s.date || '',
+          groupKey,
+          receipt: whMatch?.receipt || rNum,
+          warehouse: effectiveWarehouse,
+          party: s.party || whMatch?.party || '',
+          mainMarka: s.mainMarka || whMatch?.mainMarka || '',
+          subMarka: s.subMarka || whMatch?.subMarka || '',
+          commodity: s.english || s.commodity || whMatch?.english || whMatch?.commodity || '',
+          loadingDate: s.loadingDate || cDoc?.loadingDate || s.date || whMatch?.date || '',
           loadedQty: sQty,
-          loadedCbm: sCbm,
-          loadedWeight: sWeight,
-          containerNumber: cDoc?.containerNumber || s.containerNumber || '',
-          shippingLine: cDoc?.shippingLine || s.shippingLine || 'MSC',
-          shipmentCount: 1,
+          loadedCbm: Number(sCbm.toFixed(3)),
+          loadedWeight: Number(sWeight.toFixed(2)),
+          containers: cAlias !== 'UNASSIGNED' ? [cAlias] : [],
+          containerNumbers: (cDoc?.containerNumber || s.containerNumber) ? [cDoc?.containerNumber || s.containerNumber] : [],
+          shippingLines: [cDoc?.shippingLine || s.shippingLine || 'MSC'],
           rates: s.rate ? [s.rate] : [],
           remarks: s.remarks ? [s.remarks] : [],
+          whDoc: whMatch,
         });
       } else {
         const existing = groupedMap.get(groupKey)!;
         existing.loadedQty += sQty;
         existing.loadedCbm = Number((existing.loadedCbm + sCbm).toFixed(3));
         existing.loadedWeight = Number((existing.loadedWeight + sWeight).toFixed(2));
-        existing.shipmentCount += 1;
+        if (cAlias !== 'UNASSIGNED' && !existing.containers.includes(cAlias)) {
+          existing.containers.push(cAlias);
+        }
+        const cn = cDoc?.containerNumber || s.containerNumber;
+        if (cn && !existing.containerNumbers.includes(cn)) existing.containerNumbers.push(cn);
+        const sl = cDoc?.shippingLine || s.shippingLine;
+        if (sl && !existing.shippingLines.includes(sl)) existing.shippingLines.push(sl);
         if (!existing.party && s.party) existing.party = s.party;
         if (!existing.mainMarka && s.mainMarka) existing.mainMarka = s.mainMarka;
         if (!existing.subMarka && s.subMarka) existing.subMarka = s.subMarka;
@@ -174,7 +152,42 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // 6. Evaluate discrepancies for every grouped shipment against Warehouse Receipt
+    // Also include unloaded WarehouseReceipts (0 loaded) when viewing ALL containers so partial-zero WH entries are caught
+    if (selectedContainer === 'ALL') {
+      for (const wh of whReceipts) {
+        const rNum = (wh.receipt || '').trim();
+        if (!rNum) continue;
+        const cleanR = rNum.toUpperCase();
+        const effectiveWarehouse = (wh.warehouse || 'China Warehouse').trim();
+        const groupKey = `${effectiveWarehouse.toLowerCase()}___${cleanR}`;
+        if (!groupedMap.has(groupKey)) {
+          groupedMap.set(groupKey, {
+            groupKey,
+            receipt: rNum,
+            warehouse: effectiveWarehouse,
+            party: wh.party || '',
+            mainMarka: wh.mainMarka || '',
+            subMarka: wh.subMarka || '',
+            commodity: wh.english || wh.commodity || '',
+            loadingDate: wh.date || '',
+            loadedQty: 0,
+            loadedCbm: 0,
+            loadedWeight: 0,
+            containers: [],
+            containerNumbers: [],
+            shippingLines: [],
+            rates: [],
+            remarks: [],
+            whDoc: wh,
+          });
+        }
+      }
+    }
+
+    // 5. Evaluate Balance Exceptions:
+    //    r-cbm - lcbm = b cbm
+    //    r-ctn - ctn = b ctn
+    //    r-weight - weight = b weight
     const allEvaluatedItems: any[] = [];
     const containerStatsMap = new Map<string, {
       totalItems: number;
@@ -182,37 +195,36 @@ export async function GET(req: NextRequest) {
       matchedCount: number;
       receivedCartons: number;
       loadedCartons: number;
+      balanceCartons: number;
       receivedCbm: number;
       loadedCbm: number;
+      balanceCbm: number;
       receivedWeight: number;
       loadedWeight: number;
+      balanceWeight: number;
       categories: Record<string, number>;
     }>();
 
-    let totalExcessCartons = 0;
-    let totalShortageCartons = 0;
-    let totalExcessCbm = 0;
-    let totalShortageCbm = 0;
-    let totalExcessWeight = 0;
-    let totalShortageWeight = 0;
     let overallLoadedCartons = 0;
     let overallReceivedCartons = 0;
+    let overallBalanceCartons = 0;
     let overallLoadedCbm = 0;
     let overallReceivedCbm = 0;
+    let overallBalanceCbm = 0;
     let overallLoadedWeight = 0;
     let overallReceivedWeight = 0;
+    let overallBalanceWeight = 0;
     const globalCategoryCounts: Record<string, number> = {};
 
-    for (const [groupKey, item] of groupedMap.entries()) {
-      const cleanR = item.receipt.toUpperCase().trim();
-      const compoundKey = `${item.warehouse.toLowerCase().trim()}___${cleanR}`;
-      const wh = whMap.get(compoundKey) || whMap.get(cleanR);
+    const selectedContainerUpper = selectedContainer !== 'ALL' ? selectedContainer.toUpperCase().trim() : '';
 
+    for (const [groupKey, item] of groupedMap.entries()) {
+      const wh = item.whDoc;
       const receivedQty = wh ? parseInt(String(wh.quantity || 0), 10) || 0 : 0;
       const receivedCbm = wh ? parseMetricNumber(wh.volume) : 0;
       const receivedWeight = wh ? parseMetricNumber(wh.weight) : 0;
 
-      const evalResult: IExceptionEvaluation = evaluateMetricsMismatch(
+      const evalResult: IBalanceExceptionEvaluation = evaluateBalanceException(
         receivedQty,
         item.loadedQty,
         receivedCbm,
@@ -221,85 +233,86 @@ export async function GET(req: NextRequest) {
         item.loadedWeight
       );
 
-      // Track container stats
-      if (!containerStatsMap.has(item.container)) {
-        containerStatsMap.set(item.container, {
-          totalItems: 0,
-          mismatchCount: 0,
-          matchedCount: 0,
-          receivedCartons: 0,
-          loadedCartons: 0,
-          receivedCbm: 0,
-          loadedCbm: 0,
-          receivedWeight: 0,
-          loadedWeight: 0,
-          categories: {},
-        });
+      // Determine containers associated with this receipt
+      const itemContainers = item.containers.length > 0 ? item.containers : ['IN WAREHOUSE'];
+
+      // Check container filter if a specific container is selected
+      const matchesContainerFilter =
+        !selectedContainerUpper ||
+        itemContainers.some((c) => c.toUpperCase().trim() === selectedContainerUpper);
+
+      // Update per-container stats for all real containers carrying this receipt
+      for (const cAlias of item.containers) {
+        if (!containerStatsMap.has(cAlias)) {
+          containerStatsMap.set(cAlias, {
+            totalItems: 0,
+            mismatchCount: 0,
+            matchedCount: 0,
+            receivedCartons: 0,
+            loadedCartons: 0,
+            balanceCartons: 0,
+            receivedCbm: 0,
+            loadedCbm: 0,
+            balanceCbm: 0,
+            receivedWeight: 0,
+            loadedWeight: 0,
+            balanceWeight: 0,
+            categories: {},
+          });
+        }
+        const cStats = containerStatsMap.get(cAlias)!;
+        cStats.totalItems += 1;
+        cStats.receivedCartons += evalResult.ctn.received;
+        cStats.loadedCartons += evalResult.ctn.loaded;
+        cStats.balanceCartons += evalResult.ctn.balance;
+        cStats.receivedCbm = Number((cStats.receivedCbm + evalResult.cbm.received).toFixed(3));
+        cStats.loadedCbm = Number((cStats.loadedCbm + evalResult.cbm.loaded).toFixed(3));
+        cStats.balanceCbm = Number((cStats.balanceCbm + evalResult.cbm.balance).toFixed(3));
+        cStats.receivedWeight = Number((cStats.receivedWeight + evalResult.weight.received).toFixed(2));
+        cStats.loadedWeight = Number((cStats.loadedWeight + evalResult.weight.loaded).toFixed(2));
+        cStats.balanceWeight = Number((cStats.balanceWeight + evalResult.weight.balance).toFixed(2));
+
+        if (evalResult.hasException) {
+          cStats.mismatchCount += 1;
+          cStats.categories[evalResult.category] = (cStats.categories[evalResult.category] || 0) + 1;
+        } else {
+          cStats.matchedCount += 1;
+        }
       }
 
-      const cStats = containerStatsMap.get(item.container)!;
-      cStats.totalItems += 1;
-      cStats.receivedCartons += receivedQty;
-      cStats.loadedCartons += item.loadedQty;
-      cStats.receivedCbm = Number((cStats.receivedCbm + receivedCbm).toFixed(3));
-      cStats.loadedCbm = Number((cStats.loadedCbm + item.loadedCbm).toFixed(3));
-      cStats.receivedWeight = Number((cStats.receivedWeight + receivedWeight).toFixed(2));
-      cStats.loadedWeight = Number((cStats.loadedWeight + item.loadedWeight).toFixed(2));
+      if (!matchesContainerFilter) continue;
 
-      overallReceivedCartons += receivedQty;
-      overallLoadedCartons += item.loadedQty;
-      overallReceivedCbm = Number((overallReceivedCbm + receivedCbm).toFixed(3));
-      overallLoadedCbm = Number((overallLoadedCbm + item.loadedCbm).toFixed(3));
-      overallReceivedWeight = Number((overallReceivedWeight + receivedWeight).toFixed(2));
-      overallLoadedWeight = Number((overallLoadedWeight + item.loadedWeight).toFixed(2));
+      overallReceivedCartons += evalResult.ctn.received;
+      overallLoadedCartons += evalResult.ctn.loaded;
+      overallBalanceCartons += evalResult.ctn.balance;
+      overallReceivedCbm = Number((overallReceivedCbm + evalResult.cbm.received).toFixed(3));
+      overallLoadedCbm = Number((overallLoadedCbm + evalResult.cbm.loaded).toFixed(3));
+      overallBalanceCbm = Number((overallBalanceCbm + evalResult.cbm.balance).toFixed(3));
+      overallReceivedWeight = Number((overallReceivedWeight + evalResult.weight.received).toFixed(2));
+      overallLoadedWeight = Number((overallLoadedWeight + evalResult.weight.loaded).toFixed(2));
+      overallBalanceWeight = Number((overallBalanceWeight + evalResult.weight.balance).toFixed(2));
 
-      // EXCEPTION REPORT RULES — ALL 6 PERMUTATIONS (Carton, CBM, Weight):
-      //
-      //  EXCEPTIONS (at least 1 zero AND at least 1 non-zero):
-      //   1. CTN=0,    CBM>0,   Weight>0  → ZERO_CTN_EXCEPTION
-      //   2. CBM=0,    CTN>0,   Weight>0  → ZERO_CBM_EXCEPTION
-      //   3. Weight=0, CTN>0,   CBM>0     → ZERO_WEIGHT_EXCEPTION
-      //   4. CTN=0,    Weight=0, CBM>0    → ZERO_CTN_WEIGHT_EXCEPTION
-      //   5. CTN=0,    CBM=0,   Weight>0  → ZERO_CTN_CBM_EXCEPTION
-      //   6. CBM=0,    Weight=0, CTN>0    → ZERO_CBM_WEIGHT_EXCEPTION
-      //
-      //  NOT EXCEPTIONS:
-      //   - All three ZERO  (0, 0, 0)       → empty entry, skip
-      //   - All three > 0   (>0, >0, >0)    → fully matched, skip
-      //   - ALL_METRICS_MISMATCH            → excluded from this report
-
-      if (!evalResult.hasZeroException || evalResult.category === 'ALL_METRICS_MISMATCH') {
-        cStats.matchedCount += 1;
+      if (!evalResult.hasException) {
         continue;
       }
 
-      // Mismatch detected!
-      cStats.mismatchCount += 1;
-      const catKey = evalResult.categoryGroup || 'Zero Metric Discrepancy';
-      cStats.categories[catKey] = (cStats.categories[catKey] || 0) + 1;
-      globalCategoryCounts[catKey] = (globalCategoryCounts[catKey] || 0) + 1;
-      if (evalResult.category && evalResult.category !== catKey) {
-        cStats.categories[evalResult.category] = (cStats.categories[evalResult.category] || 0) + 1;
-        globalCategoryCounts[evalResult.category] = (globalCategoryCounts[evalResult.category] || 0) + 1;
-      }
+      // Count category globally for matched filter scope
+      globalCategoryCounts[evalResult.category] = (globalCategoryCounts[evalResult.category] || 0) + 1;
+      globalCategoryCounts[evalResult.categoryGroup] = (globalCategoryCounts[evalResult.categoryGroup] || 0) + 1;
 
-      // Track aggregate diffs
-      if (evalResult.carton.diff > 0) totalExcessCartons += evalResult.carton.diff;
-      if (evalResult.carton.diff < 0) totalShortageCartons += Math.abs(evalResult.carton.diff);
-
-      if (evalResult.cbm.diff > 0) totalExcessCbm = Number((totalExcessCbm + evalResult.cbm.diff).toFixed(3));
-      if (evalResult.cbm.diff < 0) totalShortageCbm = Number((totalShortageCbm + Math.abs(evalResult.cbm.diff)).toFixed(3));
-
-      if (evalResult.weight.diff > 0) totalExcessWeight = Number((totalExcessWeight + evalResult.weight.diff).toFixed(2));
-      if (evalResult.weight.diff < 0) totalShortageWeight = Number((totalShortageWeight + Math.abs(evalResult.weight.diff)).toFixed(2));
-
-      const cDoc = containerMap.get(item.container);
+      const primaryContainer =
+        selectedContainerUpper && itemContainers.includes(selectedContainerUpper)
+          ? selectedContainerUpper
+          : itemContainers[0];
+      const cDoc = containerMap.get(primaryContainer);
 
       allEvaluatedItems.push({
         id: groupKey,
-        container: item.container,
-        containerNumber: item.containerNumber || cDoc?.containerNumber || '',
-        shippingLine: item.shippingLine || cDoc?.shippingLine || 'MSC',
+        container: item.containers.length > 0 ? item.containers.join(', ') : 'IN WAREHOUSE',
+        primaryContainer,
+        containers: item.containers,
+        containerNumber: item.containerNumbers.join(', ') || cDoc?.containerNumber || '',
+        shippingLine: item.shippingLines[0] || cDoc?.shippingLine || 'MSC',
         isFinalized: Boolean(cDoc?.isFinalized),
         planStatus: cDoc?.planStatus || (cDoc?.containerNumber ? 'Finalized' : 'Planning'),
         receipt: item.receipt,
@@ -312,28 +325,32 @@ export async function GET(req: NextRequest) {
         salesPerson: wh?.salesPerson || '',
         salesRate: wh?.salesRate || (item.rates.length > 0 ? item.rates[0] : ''),
         salesRemarks: wh?.salesRemarks || (item.remarks.length > 0 ? item.remarks[0] : ''),
-        // Carton metric
-        receivedCartons: evalResult.carton.received,
-        loadedCartons: evalResult.carton.loaded,
-        cartonDiff: evalResult.carton.diff,
-        cartonStatus: evalResult.carton.status,
-        isCartonMatched: evalResult.carton.isMatched,
-        // CBM metric
+        // CTN (r-ctn - ctn = b ctn)
+        rCtn: evalResult.ctn.received,
+        lCtn: evalResult.ctn.loaded,
+        bCtn: evalResult.ctn.balance,
+        receivedCartons: evalResult.ctn.received,
+        loadedCartons: evalResult.ctn.loaded,
+        cartonDiff: evalResult.ctn.balance,
+        isCartonZero: evalResult.ctn.isZero,
+        // CBM (r-cbm - lcbm = b cbm)
+        rCbm: evalResult.cbm.received,
+        lCbm: evalResult.cbm.loaded,
+        bCbm: evalResult.cbm.balance,
         receivedCbm: evalResult.cbm.received,
         loadedCbm: evalResult.cbm.loaded,
-        cbmDiff: evalResult.cbm.diff,
-        cbmStatus: evalResult.cbm.status,
-        isCbmMatched: evalResult.cbm.isMatched,
-        // Weight metric
+        cbmDiff: evalResult.cbm.balance,
+        isCbmZero: evalResult.cbm.isZero,
+        // Weight (r-weight - weight = b weight)
+        rWeight: evalResult.weight.received,
+        lWeight: evalResult.weight.loaded,
+        bWeight: evalResult.weight.balance,
         receivedWeight: evalResult.weight.received,
         loadedWeight: evalResult.weight.loaded,
-        weightDiff: evalResult.weight.diff,
-        weightStatus: evalResult.weight.status,
-        isWeightMatched: evalResult.weight.isMatched,
-        // Zero Discrepancy details
-        hasZeroException: evalResult.hasZeroException,
-        zeroExceptionDetails: evalResult.zeroExceptionDetails,
-        // Category metadata
+        weightDiff: evalResult.weight.balance,
+        isWeightZero: evalResult.weight.isZero,
+        // Exception details
+        hasZeroException: true,
         category: evalResult.category,
         categoryLabel: evalResult.categoryLabel,
         categoryGroup: evalResult.categoryGroup,
@@ -342,7 +359,7 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 7. Filter mismatch items by Category (supports single OR comma-separated multi-select) and Search Query
+    // 6. Filter mismatch items by Category (supports single OR comma-separated multi-select) and Search Query
     let filteredItems = allEvaluatedItems;
 
     if (selectedCategory !== 'ALL') {
@@ -374,13 +391,9 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 8. Build container summary list
+    // 7. Build container summary list
     const containerSummaries = Array.from(containerStatsMap.entries()).map(([cAlias, stats]) => {
       const cDoc = containerMap.get(cAlias);
-      const netCtn = stats.loadedCartons - stats.receivedCartons;
-      const netCbm = Number((stats.loadedCbm - stats.receivedCbm).toFixed(3));
-      const netWeight = Number((stats.loadedWeight - stats.receivedWeight).toFixed(2));
-
       return {
         container: cAlias,
         containerNumber: cDoc?.containerNumber || '',
@@ -396,22 +409,20 @@ export async function GET(req: NextRequest) {
         matchedCount: stats.matchedCount,
         receivedCartons: stats.receivedCartons,
         loadedCartons: stats.loadedCartons,
-        netCartonDiff: netCtn,
+        netCartonDiff: stats.balanceCartons,
         receivedCbm: stats.receivedCbm,
         loadedCbm: stats.loadedCbm,
-        netCbmDiff: netCbm,
+        netCbmDiff: stats.balanceCbm,
         receivedWeight: stats.receivedWeight,
         loadedWeight: stats.loadedWeight,
-        netWeightDiff: netWeight,
+        netWeightDiff: stats.balanceWeight,
         hasDiscrepancies: stats.mismatchCount > 0,
         categories: stats.categories,
       };
     });
 
-    // Sort container summaries so containers with mismatches appear on top
     containerSummaries.sort((a, b) => b.mismatchCount - a.mismatchCount);
 
-    // List of available containers for dropdown
     const availableContainers = containerDocs.map((c) => {
       const stats = containerStatsMap.get(c.container.toUpperCase().trim());
       return {
@@ -426,19 +437,17 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    // Available warehouses
     const availableWarehouses = Array.from(
       new Set(
         [
           ...containerDocs.map((c) => c.warehouse).filter(Boolean),
           ...shipments.map((s) => s.warehouse).filter(Boolean),
+          ...whReceipts.map((w) => w.warehouse).filter(Boolean),
         ]
       )
     );
 
-    const netCartonDiff = overallLoadedCartons - overallReceivedCartons;
-    const netCbmDiff = Number((overallLoadedCbm - overallReceivedCbm).toFixed(3));
-    const netWeightDiff = Number((overallLoadedWeight - overallReceivedWeight).toFixed(2));
+    const matchedTotal = Math.max(0, groupedMap.size - allEvaluatedItems.length);
 
     return NextResponse.json({
       success: true,
@@ -446,24 +455,18 @@ export async function GET(req: NextRequest) {
         totalContainers: containerDocs.length,
         containersWithMismatches: containerSummaries.filter((c) => c.mismatchCount > 0).length,
         totalMismatches: allEvaluatedItems.length,
-        zeroExceptionsCount: allEvaluatedItems.filter((i) => i.hasZeroException).length,
+        zeroExceptionsCount: allEvaluatedItems.length,
         filteredMismatches: filteredItems.length,
-        totalMatched: Array.from(containerStatsMap.values()).reduce((sum, s) => sum + s.matchedCount, 0),
+        totalMatched: matchedTotal,
         overallLoadedCartons,
         overallReceivedCartons,
-        netCartonDiff,
+        netCartonDiff: overallBalanceCartons,
         overallLoadedCbm,
         overallReceivedCbm,
-        netCbmDiff,
+        netCbmDiff: overallBalanceCbm,
         overallLoadedWeight,
         overallReceivedWeight,
-        netWeightDiff,
-        excessCartons: totalExcessCartons,
-        shortageCartons: totalShortageCartons,
-        excessCbm: totalExcessCbm,
-        shortageCbm: totalShortageCbm,
-        excessWeight: totalExcessWeight,
-        shortageWeight: totalShortageWeight,
+        netWeightDiff: overallBalanceWeight,
         categoryCounts: globalCategoryCounts,
       },
       containerSummaries,
