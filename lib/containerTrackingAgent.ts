@@ -346,6 +346,24 @@ function computeReconciledMilestoneDates(params: {
 }
 
 /**
+ * Infer origin warehouse & China-to-Delhi route indicator from GZ (Guangzhou) or YW/AS14 (Yiwu) receipts/warehouse fields
+ */
+export function resolveOriginWarehouseRoute(c: any): { originWarehouse: string; shippedFrom: string; routeHint: string } {
+  const txt = `${c.warehouse || ''} ${c.shippedFrom || ''} ${c.container || ''} ${c.blNumber || ''}`.toUpperCase();
+  if (/\bYW\b|AS[-\s]*14|YIWU/i.test(txt)) {
+    return { originWarehouse: 'Yiwu', shippedFrom: 'Yiwu / Ningbo, China', routeHint: 'Yiwu (YW/AS14) -> Delhi NCR' };
+  }
+  if (/\bGZ\b|GUANGZHOU/i.test(txt)) {
+    return { originWarehouse: 'Guangzhou', shippedFrom: 'Guangzhou / Nansha, China', routeHint: 'Guangzhou (GZ) -> Delhi NCR' };
+  }
+  return {
+    originWarehouse: c.warehouse || 'China Warehouse',
+    shippedFrom: c.shippedFrom || 'China Port',
+    routeHint: `${c.warehouse || 'China'} -> Delhi NCR`,
+  };
+}
+
+/**
  * Resolve sea port and dry port locations from container data, routing info, and LDB live track
  */
 function resolvePorts(c: any, ldbData?: ILdbTrackResult): { seaPort: string; dryPort: string; fullRoute: string } {
@@ -365,7 +383,7 @@ function resolvePorts(c: any, ldbData?: ILdbTrackResult): { seaPort: string; dry
     seaPort = 'Nhava Sheva Port (JNPT, Mumbai)';
   }
 
-  // Dry Port / Final Clearance Location
+  // Dry Port / Final Clearance Location (Default Delhi NCR corridor for GZ/YW routes)
   let dryPort = '';
   if (allText.includes('KATHUWAS') || allText.includes('NEEMRANA') || allText.includes('KHATUWAS')) {
     dryPort = 'ICD Kathuwas / Neemrana (PFT CONCOR, RJ)';
@@ -394,7 +412,7 @@ function resolvePorts(c: any, ldbData?: ILdbTrackResult): { seaPort: string; dry
   } else if (shippedTo && !shippedTo.toUpperCase().includes('PORT') && !shippedTo.toUpperCase().includes('INDIA')) {
     dryPort = `Dry Port (${shippedTo})`;
   } else {
-    dryPort = 'Dry Port Destination Pending (Track on Rail LDB)';
+    dryPort = 'ICD Delhi / NCR (Dry Port Destination)';
   }
 
   const fullRoute = `${seaPort} ➔ Rail Out (CONCOR) ➔ ${dryPort}`;
@@ -556,9 +574,10 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
       // Date-wise Milestone Remarks
       const timelineRemarks: Array<{ date: string; remark: string }> = [];
       if (agentLoadDate) {
+        const originMeta = resolveOriginWarehouseRoute(c);
         timelineRemarks.push({
           date: agentLoadDate,
-          remark: `[${agentCarrier}] Maal loaded & container departed origin port (China). Tracking activated.`,
+          remark: `[${agentCarrier}] Maal loaded at ${originMeta.routeHint} & container departed origin port (China). Tracking activated.`,
         });
       }
       if (resolvedPortDate) {
@@ -866,9 +885,10 @@ export async function trackSingleContainer(targetContainerNo: string): Promise<I
 
   const timelineRemarks: Array<{ date: string; remark: string }> = [];
   if (agentLoadDate) {
+    const originMeta = resolveOriginWarehouseRoute(c);
     timelineRemarks.push({
       date: agentLoadDate,
-      remark: `[${agentCarrier}] Maal loaded & container departed origin port (China). Tracking activated.`,
+      remark: `[${agentCarrier}] Maal loaded at ${originMeta.routeHint} & container departed origin port (China). Tracking activated.`,
     });
   }
   if (resolvedPortDate) {

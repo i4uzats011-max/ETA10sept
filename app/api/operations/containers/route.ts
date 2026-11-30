@@ -233,13 +233,28 @@ export async function GET(req: NextRequest) {
           : '';
       const rawEtaForTaking = effectiveEta || c.rawEta || '';
       let totalTakingDays: number | null = null;
-      if (rawLoadStr && rawEtaForTaking) {
+      let elapsedDays: number | null = null;
+      const nowObj = new Date();
+      const todayUtc = Date.UTC(nowObj.getUTCFullYear(), nowObj.getUTCMonth(), nowObj.getUTCDate());
+      const delDt = c.deliveryDate && !/pending|n\/a|—/i.test(c.deliveryDate) ? parseReceiptDate(c.deliveryDate) : null;
+
+      if (rawLoadStr) {
         const loadDt = parseReceiptDate(rawLoadStr);
-        const etaDt = parseReceiptDate(rawEtaForTaking);
-        if (loadDt && etaDt) {
+        if (loadDt) {
           const loadUtc = Date.UTC(loadDt.getUTCFullYear(), loadDt.getUTCMonth(), loadDt.getUTCDate());
-          const etaUtc = Date.UTC(etaDt.getUTCFullYear(), etaDt.getUTCMonth(), etaDt.getUTCDate());
-          totalTakingDays = Math.round((etaUtc - loadUtc) / 86400000);
+          const endUtcForElapsed =
+            isDelivered && delDt
+              ? Date.UTC(delDt.getUTCFullYear(), delDt.getUTCMonth(), delDt.getUTCDate())
+              : todayUtc;
+          elapsedDays = Math.max(0, Math.round((endUtcForElapsed - loadUtc) / 86400000));
+
+          if (rawEtaForTaking) {
+            const etaDt = parseReceiptDate(rawEtaForTaking);
+            if (etaDt) {
+              const etaUtc = Date.UTC(etaDt.getUTCFullYear(), etaDt.getUTCMonth(), etaDt.getUTCDate());
+              totalTakingDays = Math.round((etaUtc - loadUtc) / 86400000);
+            }
+          }
         }
       }
 
@@ -329,6 +344,7 @@ export async function GET(req: NextRequest) {
         rawEta: c.rawEta || '',
         loadingDate: c.loadingDate || c.startDate || '—',
         totalTakingDays,
+        elapsedDays,
         deliveryDate: c.deliveryDate || '',
         isDelivered,
         daysRemaining,

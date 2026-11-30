@@ -1528,10 +1528,24 @@ export default function OperationsPortalPage() {
                               </span>
                             </div>
                           </div>
-                          {c.totalTakingDays !== null && c.totalTakingDays !== undefined && (
-                            <div className="flex items-center justify-between px-2.5 py-1 bg-indigo-50 border border-indigo-200 rounded-lg text-[10.5px]">
-                              <span className="font-bold text-indigo-900">Total Taking Time (Load → ETA):</span>
-                              <span className="font-mono font-black text-indigo-700">{c.totalTakingDays} Days</span>
+                          {((c.elapsedDays !== null && c.elapsedDays !== undefined) ||
+                            (c.daysRemaining !== null && c.daysRemaining !== undefined) ||
+                            (c.totalTakingDays !== null && c.totalTakingDays !== undefined)) && (
+                            <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                              <div className="px-2 py-1 bg-slate-100 border border-slate-200 rounded-lg text-center">
+                                <span className="text-[9px] font-bold text-slate-500 block uppercase">Days Spent</span>
+                                <span className="font-mono font-black text-slate-800">{c.elapsedDays ?? '—'}d</span>
+                              </div>
+                              <div className="px-2 py-1 bg-emerald-50 border border-emerald-200 rounded-lg text-center">
+                                <span className="text-[9px] font-bold text-emerald-700 block uppercase">Remaining</span>
+                                <span className="font-mono font-black text-emerald-800">
+                                  {isDelivered ? '0d' : c.daysRemaining !== null && c.daysRemaining !== undefined ? (c.daysRemaining <= 0 ? 'Due' : `${c.daysRemaining}d`) : '—'}
+                                </span>
+                              </div>
+                              <div className="px-2 py-1 bg-indigo-50 border border-indigo-200 rounded-lg text-center">
+                                <span className="text-[9px] font-bold text-indigo-800 block uppercase">Total Time</span>
+                                <span className="font-mono font-black text-indigo-700">{c.totalTakingDays ?? '—'}d</span>
+                              </div>
                             </div>
                           )}
                         </div>
@@ -1620,11 +1634,17 @@ export default function OperationsPortalPage() {
                       <th className="py-2.5 px-2.5 border-r border-slate-800 whitespace-nowrap text-slate-200 text-[11px] font-bold max-w-[155px]">
                         PORT & ROUTE ⚓
                       </th>
-                      <th className="py-2.5 px-2.5 border-r border-slate-800 whitespace-nowrap bg-orange-950/90 text-orange-200 font-black text-xs tracking-wide max-w-[185px]">
-                        DATES (ETA • PORT • LOAD • TIME) 📅
+                      <th className="py-2 px-2.5 border-r border-slate-800 bg-orange-950/90 text-orange-200 font-black tracking-wide min-w-[185px] max-w-[205px] align-middle">
+                        <div className="leading-tight text-[11px] uppercase">DATES &amp; TIME 📅</div>
+                        <div className="text-[9.5px] font-bold text-orange-300/85 mt-0.5 tracking-normal">
+                          (ETA • PORT • LOAD • DAYS)
+                        </div>
                       </th>
-                      <th className="py-2.5 px-2.5 border-r border-slate-800 text-right whitespace-nowrap bg-slate-950 text-slate-200 text-[11px] font-bold max-w-[115px]">
-                        CARGO (CTN • CBM • WT) 📦
+                      <th className="py-2 px-2.5 border-r border-slate-800 text-right bg-slate-950 text-slate-200 font-bold max-w-[120px] align-middle">
+                        <div className="leading-tight text-[11px] uppercase">CARGO 📦</div>
+                        <div className="text-[9.5px] font-semibold text-slate-400 mt-0.5">
+                          (CTN • CBM • WT)
+                        </div>
                       </th>
                       <th className="py-3 px-3 text-center whitespace-nowrap bg-slate-950">
                         ACTION
@@ -1823,8 +1843,8 @@ export default function OperationsPortalPage() {
                               </div>
                             </td>
 
-                            {/* 4. DATES (ETA • PORT • LOAD • TOTAL TAKING TIME) */}
-                            <td className="py-2 px-2.5 border-r border-slate-200 font-mono bg-orange-50/20 max-w-[185px]">
+                            {/* 4. DATES & TIME (ETA • PORT • LOAD • ELAPSED / LEFT / TOTAL DAYS) */}
+                            <td className="py-2 px-2.5 border-r border-slate-200 font-mono bg-orange-50/20 min-w-[185px] max-w-[205px]">
                               <div className="space-y-1">
                                 {/* ETA Date (Top) */}
                                 <div className="flex items-center justify-between gap-1">
@@ -1832,19 +1852,6 @@ export default function OperationsPortalPage() {
                                     <span className="text-[10px] font-black uppercase text-orange-800 bg-orange-100/90 px-1 py-0.2 rounded shrink-0">ETA:</span>
                                     <span className="text-orange-950 font-black text-xs truncate" title={c.eta}>{c.eta}</span>
                                   </div>
-                                  {c.daysRemaining !== null && !isDelivered && (
-                                    <span
-                                      className={`text-[9px] font-bold px-1.5 py-0.2 rounded shrink-0 ${
-                                        c.daysRemaining <= 0
-                                          ? 'bg-rose-100 text-rose-700 border border-rose-300'
-                                          : c.daysRemaining <= 3
-                                          ? 'bg-amber-100 text-amber-800 border border-amber-300'
-                                          : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                                      }`}
-                                    >
-                                      {c.daysRemaining <= 0 ? 'Arrived' : `${c.daysRemaining}d`}
-                                    </span>
-                                  )}
                                 </div>
                                 {/* Port Date (Middle) */}
                                 <div className="flex items-center space-x-1 text-[10px] text-slate-600 truncate">
@@ -1856,13 +1863,64 @@ export default function OperationsPortalPage() {
                                   <span className="text-[9.5px] font-bold text-slate-500 uppercase shrink-0">Load:</span>
                                   <span className="font-medium text-slate-700 truncate" title={c.loadingDate}>{c.loadingDate || '—'}</span>
                                 </div>
-                                {/* Total Taking Time (Load Date -> ETA Date) */}
-                                {c.totalTakingDays !== null && c.totalTakingDays !== undefined && (
-                                  <div className="flex items-center justify-between bg-indigo-50 border border-indigo-200 rounded px-1.5 py-0.5 text-[10px]">
-                                    <span className="font-sans font-bold text-indigo-900">Taking Time:</span>
-                                    <span className="font-black text-indigo-700">{c.totalTakingDays} Days</span>
+                                {/* All 3 Day Metrics: Elapsed | Left | Total */}
+                                {(c.elapsedDays !== null && c.elapsedDays !== undefined) ||
+                                (c.daysRemaining !== null && c.daysRemaining !== undefined) ||
+                                (c.totalTakingDays !== null && c.totalTakingDays !== undefined) ? (
+                                  <div className="grid grid-cols-3 gap-1 pt-0.5 text-[9.5px] font-sans">
+                                    <div
+                                      className="bg-slate-100 border border-slate-200 rounded px-1 py-0.5 text-center"
+                                      title="Days already spent since loading"
+                                    >
+                                      <div className="text-[8.5px] font-bold text-slate-500 uppercase leading-none">Spent</div>
+                                      <div className="font-mono font-black text-slate-800 leading-tight mt-0.5">
+                                        {c.elapsedDays !== null && c.elapsedDays !== undefined ? `${c.elapsedDays}d` : '—'}
+                                      </div>
+                                    </div>
+                                    <div
+                                      className={`border rounded px-1 py-0.5 text-center ${
+                                        isDelivered
+                                          ? 'bg-emerald-50 border-emerald-200'
+                                          : c.daysRemaining !== null && c.daysRemaining <= 0
+                                          ? 'bg-rose-50 border-rose-200'
+                                          : c.daysRemaining !== null && c.daysRemaining <= 3
+                                          ? 'bg-amber-50 border-amber-200'
+                                          : 'bg-emerald-50 border-emerald-200'
+                                      }`}
+                                      title="Days remaining to reach ETA"
+                                    >
+                                      <div className="text-[8.5px] font-bold text-slate-500 uppercase leading-none">Left</div>
+                                      <div
+                                        className={`font-mono font-black leading-tight mt-0.5 ${
+                                          isDelivered
+                                            ? 'text-emerald-700'
+                                            : c.daysRemaining !== null && c.daysRemaining <= 0
+                                            ? 'text-rose-700'
+                                            : c.daysRemaining !== null && c.daysRemaining <= 3
+                                            ? 'text-amber-700'
+                                            : 'text-emerald-700'
+                                        }`}
+                                      >
+                                        {isDelivered
+                                          ? '0d'
+                                          : c.daysRemaining === null || c.daysRemaining === undefined
+                                          ? '—'
+                                          : c.daysRemaining <= 0
+                                          ? 'Due'
+                                          : `${c.daysRemaining}d`}
+                                      </div>
+                                    </div>
+                                    <div
+                                      className="bg-indigo-50 border border-indigo-200 rounded px-1 py-0.5 text-center"
+                                      title="Total taking time (Load Date -> ETA)"
+                                    >
+                                      <div className="text-[8.5px] font-bold text-indigo-700 uppercase leading-none">Total</div>
+                                      <div className="font-mono font-black text-indigo-800 leading-tight mt-0.5">
+                                        {c.totalTakingDays !== null && c.totalTakingDays !== undefined ? `${c.totalTakingDays}d` : '—'}
+                                      </div>
+                                    </div>
                                   </div>
-                                )}
+                                ) : null}
                               </div>
                             </td>
 
