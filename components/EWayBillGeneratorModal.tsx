@@ -133,12 +133,68 @@ export default function EWayBillGeneratorModal({
   const [isSettingSchedule, setIsSettingSchedule] = useState<boolean>(false);
   const [scheduleSuccessMsg, setScheduleSuccessMsg] = useState<string | null>(null);
 
-  // Filter bills with E-Way Bill Number
+  // Filter & Distance Management State
+  const [filterEwbDate, setFilterEwbDate] = useState<string>('');
+  const [isUserManualDistance, setIsUserManualDistance] = useState<boolean>(false);
+
+  // Active Billing Company Profile
+  const activeProfile = useMemo(() => {
+    return savedProfiles.find((p) => p.id === selectedProfileId) || savedProfiles[0] || null;
+  }, [savedProfiles, selectedProfileId]);
+
+  // Filter bills with E-Way Bill Number, filtered by selected Billing Company and selected Date
+  const filteredEwayBillsList = useMemo(() => {
+    return (allBills || []).filter((b) => {
+      if (!b || !b.eWayBillNo) return false;
+
+      // 1. Filter by Billing Company / Seller (if specific profile selected)
+      if (activeProfile?.gstin) {
+        const profileGstin = activeProfile.gstin.trim().toUpperCase();
+        const billSellerGstin = String(b.sellerGstin || b.sellerGst || '').trim().toUpperCase();
+        const profileName = (activeProfile.name || activeProfile.label || '').trim().toLowerCase();
+        const billSellerName = String(b.sellerName || '').trim().toLowerCase();
+
+        if (billSellerGstin && billSellerGstin !== profileGstin) {
+          return false;
+        }
+        if (!billSellerGstin && billSellerName && profileName && !billSellerName.includes(profileName) && !profileName.includes(billSellerName)) {
+          return false;
+        }
+      }
+
+      // 2. Filter by Date if selected
+      if (filterEwbDate) {
+        const rawDate = b.eWayBillDate || b.createdAt || '';
+        if (rawDate) {
+          let billDatePart = '';
+          const ddmmyyyy = rawDate.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+          if (ddmmyyyy) {
+            const [, d, m, y] = ddmmyyyy;
+            billDatePart = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+          } else {
+            try {
+              const d = new Date(rawDate);
+              if (!isNaN(d.getTime())) {
+                billDatePart = d.toISOString().slice(0, 10);
+              }
+            } catch {}
+          }
+          if (billDatePart && billDatePart !== filterEwbDate) {
+            return false;
+          }
+        }
+      }
+
+      return true;
+    });
+  }, [allBills, activeProfile, filterEwbDate]);
+
+  // All E-Way bills fallback
   const ewayBillsList = useMemo(() => {
     return (allBills || []).filter((b) => Boolean(b && b.eWayBillNo));
   }, [allBills]);
 
-  // Active Bill for Manage view
+  // Active Bill for Manage view (auto-binds to first filtered bill so fields are NEVER blank)
   const selectedManageBill = useMemo(() => {
     if (selectedManageBillId) {
       const found = (allBills || []).find((b) => b._id === selectedManageBillId);
@@ -148,10 +204,89 @@ export default function EWayBillGeneratorModal({
       const found = (allBills || []).find((b) => String(b.eWayBillNo).trim() === manageEwbNo.trim());
       if (found) return found;
     }
-    return billData || null;
-  }, [selectedManageBillId, manageEwbNo, allBills, billData]);
+    if (filteredEwayBillsList.length > 0) {
+      return filteredEwayBillsList[0];
+    }
+    if (ewayBillsList.length > 0) {
+      return ewayBillsList[0];
+    }
+    if (billData?.eWayBillNo) return billData;
+    return null;
+  }, [selectedManageBillId, manageEwbNo, filteredEwayBillsList, ewayBillsList, allBills, billData]);
 
-  // Helpers for copy, formatting and selection
+  // Robust Date and Time Parser (guarantees both Date AND Time are displayed cleanly)
+  const parseAndFormatDateTime = (dateStr?: string | null, fallbackDate?: string | null) => {
+    if (!dateStr && !fallbackDate) return '—';
+    const raw = (dateStr || fallbackDate || '').trim();
+    if (!raw) return '—';
+
+    // 1. Try DD/MM/YYYY with optional time
+    const ddmmyyyyMatch = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?/i);
+    if (ddmmyyyyMatch) {
+      const [, d, m, y, h, min, , ampm] = ddmmyyyyMatch;
+      let hour = h ? parseInt(h, 10) : 0;
+      let minute = min ? parseInt(min, 10) : 0;
+      if (ampm) {
+        if (ampm.toUpperCase() === 'PM' && hour < 12) hour += 12;
+        if (ampm.toUpperCase() === 'AM' && hour === 12) hour = 0;
+      }
+      // If time was not in dateStr but fallback has time, get time from fallback
+      if (!h && fallbackDate) {
+        try {
+          const fb = new Date(fallbackDate);
+          if (!isNaN(fb.getTime())) {
+            hour = fb.getHours();
+            minute = fb.getMinutes();
+          }
+        } catch {}
+      }
+      const dObj = new Date(parseInt(y, 10), parseInt(m, 10) - 1, parseInt(d, 10), hour, minute);
+      return dObj.toLocaleString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      });
+    }
+
+    // 2. Try parsing ISO string
+    try {
+      const d = new Date(raw);
+      if (!isNaN(d.getTime())) {
+        return d.toLocaleString('en-IN', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: true,
+        });
+      }
+    } catch {}
+
+    // 3. Fallback to fallbackDate if valid
+    if (fallbackDate && fallbackDate !== dateStr) {
+      try {
+        const fb = new Date(fallbackDate);
+        if (!isNaN(fb.getTime())) {
+          return fb.toLocaleString('en-IN', {
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: true,
+          });
+        }
+      } catch {}
+    }
+
+    return raw;
+  };
+
+  // Helpers for copy and formatting
   const handleCopyEwb = () => {
     const num = manageEwbNo || selectedManageBill?.eWayBillNo || generatedEwb?.ewaybill_no;
     if (!num) return;
@@ -160,29 +295,20 @@ export default function EWayBillGeneratorModal({
     setTimeout(() => setCopiedEwb(false), 2000);
   };
 
-  const formatDateTime = (val?: string | null) => {
-    if (!val) return '—';
-    try {
-      const d = new Date(val);
-      if (isNaN(d.getTime())) return String(val);
-      return d.toLocaleString('en-IN', {
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: true,
-      });
-    } catch {
-      return String(val);
-    }
-  };
-
   const formatCurrency = (amt?: number | string) => {
     const n = Number(amt) || 0;
     return `₹${n.toLocaleString('en-IN')}`;
   };
 
+  // Apply Remaining Distance Preset (70% or 40% - Never Zero!)
+  const applyDistancePreset = (percentage: number) => {
+    const totalDist = Number(selectedManageBill?.distance || transDistance || 100);
+    const calculated = Math.max(10, Math.round(totalDist * (percentage / 100)));
+    setExtendRemainingDistance(calculated);
+    setIsUserManualDistance(true);
+  };
+
+  // Explicit selection handler
   const handleSelectManageBill = (billId: string) => {
     setSelectedManageBillId(billId);
     const b = (allBills || []).find((item) => item._id === billId);
@@ -212,11 +338,111 @@ export default function EWayBillGeneratorModal({
       } else {
         setScheduledExtendAt(null);
       }
-      if (b.distance) {
-        setExtendRemainingDistance(b.distance);
+
+      // Auto-compute remaining distance (70% of total distance, never 0) unless user entered manually
+      if (!isUserManualDistance) {
+        const totalDist = Number(b.distance || transDistance || 100);
+        setExtendRemainingDistance(Math.max(10, Math.round(totalDist * 0.70)));
       }
     }
   };
+
+  // Auto-synchronize active bill to inputs and remaining distance (never leaves fields blank!)
+  useEffect(() => {
+    if (!selectedManageBill) return;
+
+    if (selectedManageBill._id && selectedManageBill._id !== selectedManageBillId) {
+      setSelectedManageBillId(selectedManageBill._id);
+    }
+    if (selectedManageBill.eWayBillNo && selectedManageBill.eWayBillNo !== manageEwbNo) {
+      setManageEwbNo(selectedManageBill.eWayBillNo);
+    }
+    if (selectedManageBill.vehicleNumber && !extendVehicleNo) {
+      setExtendVehicleNo(selectedManageBill.vehicleNumber);
+      setNewVehicleNo(selectedManageBill.vehicleNumber);
+    }
+
+    // Auto-calculate Remaining Distance: default to 70% of total distance (never zero!)
+    if (!isUserManualDistance) {
+      const totalDist = Number(selectedManageBill.distance || transDistance || 100);
+      const calc70 = Math.max(10, Math.round(totalDist * 0.70));
+      setExtendRemainingDistance(calc70);
+    }
+
+    if (selectedManageBill.autoCancelScheduledAt) {
+      setScheduledCancelAt(selectedManageBill.autoCancelScheduledAt);
+      const dt = new Date(selectedManageBill.autoCancelScheduledAt);
+      if (!isNaN(dt.getTime())) {
+        const tzOffset = dt.getTimezoneOffset() * 60000;
+        setAutoCancelDateTime(new Date(dt.getTime() - tzOffset).toISOString().slice(0, 16));
+      }
+    } else {
+      setScheduledCancelAt(null);
+    }
+
+    if (selectedManageBill.autoExtendScheduledAt) {
+      setScheduledExtendAt(selectedManageBill.autoExtendScheduledAt);
+      const dt = new Date(selectedManageBill.autoExtendScheduledAt);
+      if (!isNaN(dt.getTime())) {
+        const tzOffset = dt.getTimezoneOffset() * 60000;
+        setAutoExtendDateTime(new Date(dt.getTime() - tzOffset).toISOString().slice(0, 16));
+      }
+    } else {
+      setScheduledExtendAt(null);
+    }
+  }, [selectedManageBill, isUserManualDistance]);
+
+  // Statutory 24-Hour Cancellation Limit (Under GST Rule 138(9))
+  const selectedBillGenTimestamp = useMemo(() => {
+    const b = selectedManageBill || billData;
+    if (!b) return 0;
+    const raw = (b.eWayBillDate || b.createdAt || '').trim();
+    if (!raw) return 0;
+    const match = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?/i);
+    if (match) {
+      const [, d, m, y, h, min, , ampm] = match;
+      let hour = h ? parseInt(h, 10) : 0;
+      let minute = min ? parseInt(min, 10) : 0;
+      if (ampm) {
+        if (ampm.toUpperCase() === 'PM' && hour < 12) hour += 12;
+        if (ampm.toUpperCase() === 'AM' && hour === 12) hour = 0;
+      }
+      return new Date(parseInt(y, 10), parseInt(m, 10) - 1, parseInt(d, 10), hour, minute).getTime();
+    }
+    const parsed = new Date(raw).getTime();
+    if (!isNaN(parsed)) return parsed;
+    if (b.createdAt) {
+      const c = new Date(b.createdAt).getTime();
+      if (!isNaN(c)) return c;
+    }
+    return 0;
+  }, [selectedManageBill, billData]);
+
+  const maxCancelTimestamp = useMemo(() => {
+    return selectedBillGenTimestamp > 0 ? selectedBillGenTimestamp + 24 * 3600 * 1000 : 0;
+  }, [selectedBillGenTimestamp]);
+
+  const safeMaxCancelTimestamp = useMemo(() => {
+    return selectedBillGenTimestamp > 0 ? selectedBillGenTimestamp + 23.5 * 3600 * 1000 : 0;
+  }, [selectedBillGenTimestamp]);
+
+  const cancelValidation = useMemo(() => {
+    if (!autoCancelDateTime) return { isInvalid: false, isPast: false, isExceeded24h: false };
+    const cancelTime = new Date(autoCancelDateTime).getTime();
+    if (isNaN(cancelTime)) return { isInvalid: false, isPast: false, isExceeded24h: false };
+    const isPast = cancelTime <= Date.now();
+    const isExceeded24h = maxCancelTimestamp > 0 && cancelTime > maxCancelTimestamp;
+    return {
+      isInvalid: isPast || isExceeded24h,
+      isPast,
+      isExceeded24h,
+    };
+  }, [autoCancelDateTime, maxCancelTimestamp]);
+
+  // Distance calculations (70% and 40%, never zero)
+  const currentTransitDistance = Number(selectedManageBill?.distance || transDistance || 100);
+  const calc70Km = Math.max(10, Math.round(currentTransitDistance * 0.70));
+  const calc40Km = Math.max(10, Math.round(currentTransitDistance * 0.40));
 
   // ---------------------------------------------------------------------------
   // Status, Telemetry & Download
@@ -1288,40 +1514,96 @@ export default function EWayBillGeneratorModal({
           {/* ========================================================================= */}
           {activeTab === 'manage_ewb' && (
             <div className="space-y-4 animate-fadeIn">
-              {/* E-Way Bill Selector from All Generated Bills */}
-              {ewayBillsList.length > 0 && (
-                <div className="p-3.5 bg-slate-950/80 border border-slate-800 rounded-2xl space-y-2">
+              {/* Universal Billing Company & Date Filter Bar */}
+              <div className="p-3.5 bg-slate-950/80 border border-slate-800 rounded-2xl space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800/80 pb-2">
+                  <div className="flex items-center space-x-2">
+                    <Building className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span className="text-[11px] font-bold text-white">
+                      Active Company: <strong className="text-amber-300">{activeProfile?.name || activeProfile?.label || 'All Companies'}</strong>
+                      {activeProfile?.gstin && <span className="text-slate-400 font-mono ml-1.5">({activeProfile.gstin})</span>}
+                    </span>
+                  </div>
+
+                  {/* Filter by Date Selector */}
+                  <div className="flex items-center space-x-1.5 flex-wrap">
+                    <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span className="text-[10px] font-bold text-slate-300">Select Date (दिनांक):</span>
+                    <input
+                      type="date"
+                      value={filterEwbDate}
+                      onChange={(e) => setFilterEwbDate(e.target.value)}
+                      className="px-2 py-1 bg-slate-900 border border-slate-700 rounded-lg text-[11px] text-white font-mono outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setFilterEwbDate(new Date().toISOString().slice(0, 10))}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-bold transition border ${
+                        filterEwbDate === new Date().toISOString().slice(0, 10)
+                          ? 'bg-amber-500 text-slate-950 border-amber-400 font-black'
+                          : 'bg-slate-800 text-slate-300 hover:text-white border-slate-700'
+                      }`}
+                    >
+                      Today
+                    </button>
+                    {filterEwbDate && (
+                      <button
+                        type="button"
+                        onClick={() => setFilterEwbDate('')}
+                        className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white rounded-lg text-[10px] font-bold"
+                      >
+                        All Dates
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* E-Way Bill Selector Dropdown */}
+                <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <label className="text-[11px] font-bold text-amber-300 flex items-center gap-1.5">
                       <Search className="w-3.5 h-3.5" />
                       <span>Select E-Way Bill to Manage (ई-वे बिल चुनें) *</span>
                     </label>
                     <span className="text-[10px] text-slate-400 font-mono">
-                      {ewayBillsList.length} Active E-Way Bills
+                      {filteredEwayBillsList.length} Matching E-Way Bills
                     </span>
                   </div>
 
-                  <select
-                    value={selectedManageBillId || selectedManageBill?._id || ''}
-                    onChange={(e) => handleSelectManageBill(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl text-xs text-white font-mono font-bold outline-none cursor-pointer"
-                  >
-                    {ewayBillsList.map((b) => (
-                      <option key={b._id} value={b._id}>
-                        EWB #{b.eWayBillNo} | Inv: {b.billNumber || b.receipt || '—'} | Party: {b.purchaserName || b.customerName || b.party || 'General'} | {formatCurrency(b.totalAmount)} {b.autoCancelScheduledAt ? '· 🤖 Cancel Scheduled' : ''} {b.autoExtendScheduledAt ? '· 🤖 Extend Scheduled' : ''}
-                      </option>
-                    ))}
-                  </select>
+                  {filteredEwayBillsList.length > 0 ? (
+                    <select
+                      value={selectedManageBill?._id || selectedManageBillId || ''}
+                      onChange={(e) => handleSelectManageBill(e.target.value)}
+                      className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl text-xs text-white font-mono font-bold outline-none cursor-pointer"
+                    >
+                      {filteredEwayBillsList.map((b) => (
+                        <option key={b._id} value={b._id}>
+                          EWB #{b.eWayBillNo} | Inv: {b.billNumber || b.receipt || '—'} | Party: {b.purchaserName || b.customerName || b.party || 'General'} | {formatCurrency(b.totalAmount)} {b.autoCancelScheduledAt ? '· 🤖 Cancel Scheduled' : ''} {b.autoExtendScheduledAt ? '· 🤖 Extend Scheduled' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="p-2.5 bg-amber-950/30 border border-amber-500/30 rounded-xl text-[11px] text-amber-200 flex items-center justify-between gap-2">
+                      <span>No E-Way bills found for this company on {filterEwbDate || 'selected date'}.</span>
+                      <button
+                        type="button"
+                        onClick={() => setFilterEwbDate('')}
+                        className="px-2 py-1 bg-amber-500 text-slate-950 font-bold rounded-lg text-[10px]"
+                      >
+                        Show All Dates
+                      </button>
+                    </div>
+                  )}
                 </div>
-              )}
+              </div>
 
-              {/* Or manual input for E-Way Bill Target Number */}
+              {/* E-Way Bill Target Number Input (Always populated with selected bill) */}
               <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-2xl">
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-[11px] font-bold text-slate-300">
                     E-Way Bill Number (ई-वे बिल नंबर) *
                   </label>
-                  {manageEwbNo && (
+                  {(manageEwbNo || selectedManageBill?.eWayBillNo) && (
                     <button
                       type="button"
                       onClick={handleCopyEwb}
@@ -1334,9 +1616,14 @@ export default function EWayBillGeneratorModal({
                 </div>
                 <input
                   type="text"
-                  value={manageEwbNo}
-                  onChange={(e) => setManageEwbNo(e.target.value.trim())}
-                  placeholder="e.g. 751656900676"
+                  value={manageEwbNo || selectedManageBill?.eWayBillNo || ''}
+                  onChange={(e) => {
+                    const val = e.target.value.trim();
+                    setManageEwbNo(val);
+                    const match = (allBills || []).find((b) => String(b.eWayBillNo).trim() === val);
+                    if (match) setSelectedManageBillId(match._id);
+                  }}
+                  placeholder="e.g. 771694590170"
                   className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs font-mono font-bold text-white tracking-wider focus:outline-none focus:ring-2 focus:ring-amber-500"
                 />
               </div>
@@ -1405,13 +1692,13 @@ export default function EWayBillGeneratorModal({
                         <div>
                           <span className="text-slate-400 block text-[10px]">Generation Date &amp; Time:</span>
                           <span className="font-semibold text-slate-200">
-                            {formatDateTime(selectedManageBill.eWayBillDate || selectedManageBill.createdAt)}
+                            {parseAndFormatDateTime(selectedManageBill.eWayBillDate, selectedManageBill.createdAt)}
                           </span>
                         </div>
                         <div>
                           <span className="text-slate-400 block text-[10px]">Valid Upto (समाप्ति समय):</span>
                           <span className="font-semibold text-emerald-300">
-                            {formatDateTime(selectedManageBill.eWayBillValidUpto)}
+                            {parseAndFormatDateTime(selectedManageBill.eWayBillValidUpto, null)}
                           </span>
                         </div>
                       </div>
@@ -1648,16 +1935,46 @@ export default function EWayBillGeneratorModal({
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                     <div>
-                      <label className="text-[11px] font-bold text-slate-300 block mb-1">Remaining Distance (KM) *</label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[11px] font-bold text-slate-300 block">Remaining Distance (KM) *</label>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => applyDistancePreset(70)}
+                            className="px-2 py-0.5 bg-emerald-950 border border-emerald-500/40 text-emerald-300 rounded text-[10px] font-bold hover:bg-emerald-900"
+                          >
+                            70% ({calc70Km} KM)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => applyDistancePreset(40)}
+                            className="px-2 py-0.5 bg-cyan-950 border border-cyan-500/40 text-cyan-300 rounded text-[10px] font-bold hover:bg-cyan-900"
+                          >
+                            40% ({calc40Km} KM)
+                          </button>
+                        </div>
+                      </div>
                       <input
                         type="number"
-                        min="1"
+                        min="10"
                         value={extendRemainingDistance}
-                        onChange={(e) => setExtendRemainingDistance(Number(e.target.value) || 100)}
+                        onChange={(e) => {
+                          const v = parseInt(e.target.value, 10);
+                          setExtendRemainingDistance(isNaN(v) ? 10 : Math.max(10, v));
+                          setIsUserManualDistance(true);
+                        }}
+                        onBlur={() => {
+                          if (!extendRemainingDistance || Number(extendRemainingDistance) < 10) {
+                            setExtendRemainingDistance(Math.max(10, calc70Km));
+                          }
+                        }}
                         placeholder="e.g. 150"
                         className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-mono font-bold"
                         required
                       />
+                      <span className="text-[10px] text-slate-400 mt-0.5 block">
+                        Transit: {currentTransitDistance} KM · Default 70% (Never 0 KM)
+                      </span>
                     </div>
                     <div>
                       <label className="text-[11px] font-bold text-slate-300 block mb-1">Current Location Place *</label>
@@ -1843,27 +2160,87 @@ export default function EWayBillGeneratorModal({
                           >
                             +12 Hours
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => applyCancelPreset(23)}
-                            className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-emerald-300 rounded-lg text-[10px] font-bold transition border border-emerald-500/30"
-                          >
-                            +23 Hours (Before 24h Expiry)
-                          </button>
+                          {safeMaxCancelTimestamp > 0 && safeMaxCancelTimestamp > Date.now() ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const dt = new Date(safeMaxCancelTimestamp);
+                                const tzOffset = dt.getTimezoneOffset() * 60000;
+                                setAutoCancelDateTime(new Date(dt.getTime() - tzOffset).toISOString().slice(0, 16));
+                              }}
+                              className="px-2.5 py-1 bg-gradient-to-r from-red-600 via-rose-600 to-amber-600 hover:from-red-500 hover:to-amber-500 text-white rounded-lg text-[10px] font-black transition shadow flex items-center space-x-1"
+                              title="Set safe maximum cancellation time (30 minutes before 24h statutory limit)"
+                            >
+                              <Zap className="w-3 h-3 text-yellow-300 fill-current" />
+                              <span>⚡ Set Safe Max Time (23.5 Hours)</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => applyCancelPreset(23)}
+                              className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-emerald-300 rounded-lg text-[10px] font-bold transition border border-emerald-500/30"
+                            >
+                              +23 Hours (Before 24h Expiry)
+                            </button>
+                          )}
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
-                            <label className="text-[11px] font-bold text-slate-300 block mb-1">
-                              Exact Cancellation Date &amp; Time *
-                            </label>
+                            <div className="flex items-center justify-between mb-1">
+                              <label className="text-[11px] font-bold text-slate-300 block">
+                                Exact Cancellation Date &amp; Time *
+                              </label>
+                              {maxCancelTimestamp > 0 && (
+                                <span className="text-[10px] text-amber-400 font-mono">
+                                  Max: {new Date(maxCancelTimestamp).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })}
+                                </span>
+                              )}
+                            </div>
                             <input
                               type="datetime-local"
                               value={autoCancelDateTime}
                               onChange={(e) => setAutoCancelDateTime(e.target.value)}
-                              className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-mono font-bold focus:ring-2 focus:ring-amber-500 outline-none"
+                              className={`w-full px-3 py-2 bg-slate-900 border rounded-xl text-xs font-mono font-bold outline-none transition ${
+                                cancelValidation.isInvalid
+                                  ? 'border-2 border-red-500 bg-red-950/40 text-red-200 ring-2 ring-red-500/50'
+                                  : 'border-slate-700 text-white focus:ring-2 focus:ring-amber-500'
+                              }`}
                               required
                             />
+                            {/* Statutory Violation Warning Box */}
+                            {cancelValidation.isExceeded24h && (
+                              <div className="mt-2 p-2.5 bg-red-950/90 border-2 border-red-500 rounded-xl text-red-200 text-[11px] space-y-1.5 animate-shake">
+                                <div className="flex items-center space-x-1.5 font-black text-red-300">
+                                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+                                  <span>Statutory 24-Hour Limit Violation (समय सीमा समाप्त)</span>
+                                </div>
+                                <p className="text-[10px] text-slate-200 leading-relaxed">
+                                  Under GST Rule 138(9), an E-Way Bill <strong>cannot be cancelled after 24 hours</strong> of generation.
+                                  Maximum allowed deadline: <strong className="text-white font-mono underline">{new Date(maxCancelTimestamp).toLocaleString('en-IN')}</strong>.
+                                </p>
+                                {safeMaxCancelTimestamp > 0 && safeMaxCancelTimestamp > Date.now() && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const dt = new Date(safeMaxCancelTimestamp);
+                                      const tzOffset = dt.getTimezoneOffset() * 60000;
+                                      setAutoCancelDateTime(new Date(dt.getTime() - tzOffset).toISOString().slice(0, 16));
+                                    }}
+                                    className="px-2.5 py-1 bg-red-600 hover:bg-red-500 text-white rounded-lg text-[10px] font-black transition flex items-center space-x-1 shadow"
+                                  >
+                                    <Zap className="w-3 h-3 text-yellow-300 fill-current" />
+                                    <span>⚡ Auto-Correct to Safe Max (23.5 Hours)</span>
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                            {cancelValidation.isPast && !cancelValidation.isExceeded24h && (
+                              <div className="mt-2 p-2 bg-red-950/80 border border-red-500/50 rounded-xl text-red-300 text-[11px] flex items-center space-x-1.5">
+                                <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                                <span>Cancellation date &amp; time must be in the future.</span>
+                              </div>
+                            )}
                           </div>
                           <div>
                             <label className="text-[11px] font-bold text-slate-300 block mb-1">Cancellation Reason *</label>
@@ -1905,8 +2282,12 @@ export default function EWayBillGeneratorModal({
 
                         <button
                           type="submit"
-                          disabled={isSettingSchedule}
-                          className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 text-xs font-black transition flex items-center justify-center space-x-1.5 shadow-lg shadow-amber-500/20"
+                          disabled={isSettingSchedule || cancelValidation.isInvalid}
+                          className={`w-full sm:w-auto px-6 py-2.5 rounded-xl text-xs font-black transition flex items-center justify-center space-x-1.5 shadow-lg ${
+                            cancelValidation.isInvalid
+                              ? 'bg-slate-800 text-slate-500 cursor-not-allowed opacity-60'
+                              : 'bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 shadow-amber-500/20'
+                          }`}
                         >
                           <Timer className="w-4 h-4 text-slate-950" />
                           <span>{isSettingSchedule ? 'Saving Schedule...' : '🤖 Set Auto-Cancel Schedule (AI Agent ऑटो-कैंसल लगाएं)'}</span>
@@ -2004,15 +2385,45 @@ export default function EWayBillGeneratorModal({
                           </div>
 
                           <div>
-                            <label className="text-[11px] font-bold text-slate-300 block mb-1">Remaining Distance (KM) *</label>
+                            <div className="flex items-center justify-between mb-1">
+                              <label className="text-[11px] font-bold text-slate-300 block">Remaining Distance (KM) *</label>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => applyDistancePreset(70)}
+                                  className="px-2 py-0.5 bg-emerald-950 border border-emerald-500/40 text-emerald-300 rounded text-[10px] font-bold hover:bg-emerald-900"
+                                >
+                                  70% ({calc70Km} KM)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => applyDistancePreset(40)}
+                                  className="px-2 py-0.5 bg-cyan-950 border border-cyan-500/40 text-cyan-300 rounded text-[10px] font-bold hover:bg-cyan-900"
+                                >
+                                  40% ({calc40Km} KM)
+                                </button>
+                              </div>
+                            </div>
                             <input
                               type="number"
-                              min="1"
+                              min="10"
                               value={extendRemainingDistance}
-                              onChange={(e) => setExtendRemainingDistance(Number(e.target.value) || 100)}
+                              onChange={(e) => {
+                                const v = parseInt(e.target.value, 10);
+                                setExtendRemainingDistance(isNaN(v) ? 10 : Math.max(10, v));
+                                setIsUserManualDistance(true);
+                              }}
+                              onBlur={() => {
+                                if (!extendRemainingDistance || Number(extendRemainingDistance) < 10) {
+                                  setExtendRemainingDistance(Math.max(10, calc70Km));
+                                }
+                              }}
                               className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-mono font-bold"
                               required
                             />
+                            <span className="text-[10px] text-slate-400 mt-0.5 block">
+                              Transit: {currentTransitDistance} KM · Default 70% (Never 0 KM)
+                            </span>
                           </div>
 
                           <div>

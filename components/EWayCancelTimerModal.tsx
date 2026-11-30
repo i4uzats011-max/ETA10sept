@@ -22,6 +22,7 @@ import {
   ChevronDown,
   Search,
   ExternalLink,
+  Zap,
 } from 'lucide-react';
 
 interface EWayCancelTimerModalProps {
@@ -45,6 +46,9 @@ export default function EWayCancelTimerModal({
   const [selectedBillId, setSelectedBillId] = useState<string>('');
   const [activeTab, setActiveTab] = useState<'cancel' | 'extend'>(initialMode);
   const [searchFilter, setSearchFilter] = useState<string>('');
+  const [filterSellerGstin, setFilterSellerGstin] = useState<string>('');
+  const [filterDate, setFilterDate] = useState<string>('');
+  const [isUserManualDistance, setIsUserManualDistance] = useState<boolean>(false);
   const [copiedEwb, setCopiedEwb] = useState<boolean>(false);
 
   // Cancellation State
@@ -67,21 +71,176 @@ export default function EWayCancelTimerModal({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Filter bills that have an E-Way Bill Number
+  // Unique Sellers List for Company Filter
+  const sellerOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    (allBills || []).forEach((b) => {
+      const gstin = (b.sellerGstin || b.sellerGst || '').trim();
+      const name = (b.sellerName || 'Nordex International').trim();
+      if (gstin) map.set(gstin, name);
+    });
+    return Array.from(map.entries()).map(([gstin, name]) => ({ gstin, name }));
+  }, [allBills]);
+
+  // Robust Date and Time Parser (guarantees both Date AND Time are displayed cleanly)
+  const parseAndFormatDateTime = (dateStr?: string | null, fallbackDate?: string | null) => {
+    if (!dateStr && !fallbackDate) return '—';
+    const raw = (dateStr || fallbackDate || '').trim();
+    if (!raw) return '—';
+
+    const ddmmyyyyMatch = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?/i);
+    if (ddmmyyyyMatch) {
+      const [, d, m, y, h, min, , ampm] = ddmmyyyyMatch;
+      let hour = h ? parseInt(h, 10) : 0;
+      let minute = min ? parseInt(min, 10) : 0;
+      if (ampm) {
+        if (ampm.toUpperCase() === 'PM' && hour < 12) hour += 12;
+        if (ampm.toUpperCase() === 'AM' && hour === 12) hour = 0;
+      }
+      if (!h && fallbackDate) {
+        try {
+          const fb = new Date(fallbackDate);
+          if (!isNaN(fb.getTime())) {
+            hour = fb.getHours();
+            minute = fb.getMinutes();
+          }
+        } catch {}
+      }
+      const dObj = new Date(parseInt(y, 10), parseInt(m, 10) - 1, parseInt(d, 10), hour, minute);
+      return dObj.toLocaleString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      });
+    }
+
+    try {
+      const d = new Date(raw);
+      if (!isNaN(d.getTime())) {
+        return d.toLocaleString('en-IN', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: true,
+        });
+      }
+    } catch {}
+
+    return raw;
+  };
+
+  // Filter bills that have an E-Way Bill Number, filtered by Seller Company and Date
+  const filteredEwayBills = useMemo(() => {
+    return (allBills || []).filter((b) => {
+      if (!b || !b.eWayBillNo) return false;
+
+      // Filter by Seller Company
+      if (filterSellerGstin) {
+        const bGst = String(b.sellerGstin || b.sellerGst || '').trim().toUpperCase();
+        if (bGst && bGst !== filterSellerGstin.trim().toUpperCase()) return false;
+      }
+
+      // Filter by Date
+      if (filterDate) {
+        const rawDate = b.eWayBillDate || b.createdAt || '';
+        if (rawDate) {
+          let billDatePart = '';
+          const match = rawDate.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+          if (match) {
+            const [, d, m, y] = match;
+            billDatePart = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+          } else {
+            try {
+              const d = new Date(rawDate);
+              if (!isNaN(d.getTime())) billDatePart = d.toISOString().slice(0, 10);
+            } catch {}
+          }
+          if (billDatePart && billDatePart !== filterDate) return false;
+        }
+      }
+
+      return true;
+    });
+  }, [allBills, filterSellerGstin, filterDate]);
+
+  // Fallback list of all active eway bills
   const ewayBillsList = useMemo(() => {
     return (allBills || []).filter((b) => Boolean(b && b.eWayBillNo));
   }, [allBills]);
 
-  // Resolve currently active bill
+  // Resolve currently active bill (defaults to first filtered bill so fields are NEVER blank!)
   const currentBill = useMemo(() => {
     if (selectedBillId) {
       const found = (allBills || []).find((b) => b._id === selectedBillId);
       if (found) return found;
     }
+    if (filteredEwayBills.length > 0) return filteredEwayBills[0];
     if (propBill) return propBill;
     if (ewayBillsList.length > 0) return ewayBillsList[0];
     return null;
-  }, [selectedBillId, propBill, allBills, ewayBillsList]);
+  }, [selectedBillId, filteredEwayBills, propBill, allBills, ewayBillsList]);
+
+  // Distance calculations (70% and 40%, never zero)
+  const transitDist = Number(currentBill?.distance || 100);
+  const calc70 = Math.max(10, Math.round(transitDist * 0.70));
+  const calc40 = Math.max(10, Math.round(transitDist * 0.40));
+
+  const applyDistancePreset = (pct: number) => {
+    const val = Math.max(10, Math.round(transitDist * (pct / 100)));
+    setExtendRemainingDistance(val);
+    setIsUserManualDistance(true);
+  };
+
+  // Statutory 24-Hour Cancellation Limit Check
+  const billGenTimestamp = useMemo(() => {
+    if (!currentBill) return 0;
+    const raw = (currentBill.eWayBillDate || currentBill.createdAt || '').trim();
+    if (!raw) return 0;
+    const match = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?/i);
+    if (match) {
+      const [, d, m, y, h, min, , ampm] = match;
+      let hour = h ? parseInt(h, 10) : 0;
+      let minute = min ? parseInt(min, 10) : 0;
+      if (ampm) {
+        if (ampm.toUpperCase() === 'PM' && hour < 12) hour += 12;
+        if (ampm.toUpperCase() === 'AM' && hour === 12) hour = 0;
+      }
+      return new Date(parseInt(y, 10), parseInt(m, 10) - 1, parseInt(d, 10), hour, minute).getTime();
+    }
+    const parsed = new Date(raw).getTime();
+    if (!isNaN(parsed)) return parsed;
+    if (currentBill.createdAt) {
+      const c = new Date(currentBill.createdAt).getTime();
+      if (!isNaN(c)) return c;
+    }
+    return 0;
+  }, [currentBill]);
+
+  const maxCancelTimestamp = useMemo(() => {
+    return billGenTimestamp > 0 ? billGenTimestamp + 24 * 3600 * 1000 : 0;
+  }, [billGenTimestamp]);
+
+  const safeMaxCancelTimestamp = useMemo(() => {
+    return billGenTimestamp > 0 ? billGenTimestamp + 23.5 * 3600 * 1000 : 0;
+  }, [billGenTimestamp]);
+
+  const cancelValidation = useMemo(() => {
+    if (!cancelDateTime) return { isInvalid: false, isPast: false, isExceeded24h: false };
+    const cancelTime = new Date(cancelDateTime).getTime();
+    if (isNaN(cancelTime)) return { isInvalid: false, isPast: false, isExceeded24h: false };
+    const isPast = cancelTime <= Date.now();
+    const isExceeded24h = maxCancelTimestamp > 0 && cancelTime > maxCancelTimestamp;
+    return {
+      isInvalid: isPast || isExceeded24h,
+      isPast,
+      isExceeded24h,
+    };
+  }, [cancelDateTime, maxCancelTimestamp]);
 
   // Synchronize when modal opens or bill changes
   useEffect(() => {
@@ -140,7 +299,9 @@ export default function EWayCancelTimerModal({
       } else {
         applyPresetExtendHours(12);
       }
-      setExtendRemainingDistance(Number(currentBill.distance) || 100);
+      if (!isUserManualDistance) {
+        setExtendRemainingDistance(Math.max(10, Math.round((Number(currentBill.distance) || 100) * 0.70)));
+      }
       setExtendReasonCode(4);
       setExtendRemarks('Validity auto-extended by AI Agent due to transit progress');
     }
@@ -524,32 +685,102 @@ export default function EWayCancelTimerModal({
         {/* MODAL BODY (SCROLLABLE)                                                   */}
         {/* ========================================================================= */}
         <div className="p-4 sm:p-5 overflow-y-auto space-y-4 text-xs">
-          {/* STEP 1: SELECT E-WAY BILL NUMBER (Dropdown / Search) */}
-          {ewayBillsList.length > 0 && (
-            <div className="p-3.5 bg-slate-950/80 border border-slate-800 rounded-2xl space-y-2">
+          {/* STEP 1: BILLING COMPANY & DATE FILTER TOOLBAR */}
+          <div className="p-3 bg-slate-950/80 border border-slate-800 rounded-2xl space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800/80 pb-2">
+              <div className="flex items-center space-x-2">
+                <Building2 className="w-4 h-4 text-amber-400 shrink-0" />
+                <span className="text-[11px] font-bold text-white">Filter by Billing Company:</span>
+              </div>
+              <select
+                value={filterSellerGstin}
+                onChange={(e) => setFilterSellerGstin(e.target.value)}
+                className="px-2.5 py-1 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-bold outline-none cursor-pointer"
+              >
+                <option value="">All Billing Companies (सभी कंपनियां)</option>
+                {sellerOptions.map((s) => (
+                  <option key={s.gstin} value={s.gstin}>
+                    {s.name} ({s.gstin})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center space-x-2">
+                <Calendar className="w-4 h-4 text-cyan-400 shrink-0" />
+                <span className="text-[11px] font-bold text-white">Select Date (दिनांक चुनें):</span>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <input
+                  type="date"
+                  value={filterDate}
+                  onChange={(e) => setFilterDate(e.target.value)}
+                  className="px-2.5 py-1 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-mono outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setFilterDate(new Date().toISOString().slice(0, 10))}
+                  className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-amber-300 rounded-lg text-[10px] font-bold"
+                >
+                  Today
+                </button>
+                {filterDate && (
+                  <button
+                    type="button"
+                    onClick={() => setFilterDate('')}
+                    className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white rounded-lg text-[10px] font-bold"
+                  >
+                    All Dates
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* E-Way Bill Dropdown Selector */}
+            <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
               <div className="flex items-center justify-between">
                 <label className="text-[11px] font-bold text-amber-300 flex items-center gap-1.5">
                   <Search className="w-3.5 h-3.5" />
                   <span>Select E-Way Bill to Cancel / Extend (ई-वे बिल नंबर चुनें) *</span>
                 </label>
                 <span className="text-[10px] text-slate-400 font-mono">
-                  {ewayBillsList.length} Active E-Way Bills
+                  {filteredEwayBills.length} Matching E-Way Bills
                 </span>
               </div>
 
-              <select
-                value={selectedBillId}
-                onChange={(e) => setSelectedBillId(e.target.value)}
-                className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl text-xs text-white font-mono font-bold outline-none cursor-pointer"
-              >
-                {ewayBillsList.map((b) => (
-                  <option key={b._id} value={b._id}>
-                    EWB #{b.eWayBillNo} | Inv: {b.billNumber || b.receipt} | Party: {b.purchaserName || b.party || 'General'} | {formatCurrency(b.totalAmount)} {b.autoCancelScheduledAt ? '· 🤖 Cancel Scheduled' : ''} {b.autoExtendScheduledAt ? '· 🤖 Extend Scheduled' : ''}
-                  </option>
-                ))}
-              </select>
+              {filteredEwayBills.length > 0 ? (
+                <select
+                  value={currentBill?._id || selectedBillId || ''}
+                  onChange={(e) => {
+                    setSelectedBillId(e.target.value);
+                    setIsUserManualDistance(false);
+                  }}
+                  className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 focus:border-amber-400 rounded-xl text-xs text-white font-mono font-bold outline-none cursor-pointer"
+                >
+                  {filteredEwayBills.map((b) => (
+                    <option key={b._id} value={b._id}>
+                      EWB #{b.eWayBillNo} | Inv: {b.billNumber || b.receipt} | Party: {b.purchaserName || b.party || 'General'} | {formatCurrency(b.totalAmount)} {b.autoCancelScheduledAt ? '· 🤖 Cancel Scheduled' : ''} {b.autoExtendScheduledAt ? '· 🤖 Extend Scheduled' : ''}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="p-2.5 bg-amber-950/30 border border-amber-500/30 rounded-xl text-[11px] text-amber-200 flex items-center justify-between gap-2">
+                  <span>No E-Way bills found for selected filters.</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilterDate('');
+                      setFilterSellerGstin('');
+                    }}
+                    className="px-2 py-1 bg-amber-500 text-slate-950 font-bold rounded-lg text-[10px]"
+                  >
+                    Clear Filters
+                  </button>
+                </div>
+              )}
             </div>
-          )}
+          </div>
 
           {/* If No E-Way Bill exists */}
           {!currentBill && (
@@ -621,13 +852,13 @@ export default function EWayCancelTimerModal({
                     <div>
                       <span className="text-slate-400 block text-[10px]">Generation Date &amp; Time:</span>
                       <span className="font-semibold text-slate-200">
-                        {formatDateTime(currentBill.eWayBillDate || currentBill.createdAt)}
+                        {parseAndFormatDateTime(currentBill.eWayBillDate, currentBill.createdAt)}
                       </span>
                     </div>
                     <div>
                       <span className="text-slate-400 block text-[10px]">Valid Upto (समाप्ति समय):</span>
                       <span className="font-semibold text-emerald-300">
-                        {formatDateTime(currentBill.eWayBillValidUpto)}
+                        {parseAndFormatDateTime(currentBill.eWayBillValidUpto, null)}
                       </span>
                     </div>
                   </div>
@@ -807,7 +1038,7 @@ export default function EWayCancelTimerModal({
                   <Sparkles className="w-3.5 h-3.5 text-amber-400" />
                   <span>Select Time Limit (Quick Presets - समय सीमा तुरंत चुनें):</span>
                 </label>
-                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   {[
                     { label: '+30 Mins', fn: () => applyPresetCancelMinutes(30) },
                     { label: '+1 Hour', fn: () => applyPresetCancelHours(1) },
@@ -815,7 +1046,6 @@ export default function EWayCancelTimerModal({
                     { label: '+4 Hours', fn: () => applyPresetCancelHours(4) },
                     { label: '+6 Hours', fn: () => applyPresetCancelHours(6) },
                     { label: '+12 Hours', fn: () => applyPresetCancelHours(12) },
-                    { label: '+23 Hours (Max)', fn: () => applyPresetCancelHours(23) },
                   ].map((p, idx) => (
                     <button
                       key={idx}
@@ -826,24 +1056,91 @@ export default function EWayCancelTimerModal({
                       {p.label}
                     </button>
                   ))}
+                  {safeMaxCancelTimestamp > 0 && safeMaxCancelTimestamp > Date.now() ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const dt = new Date(safeMaxCancelTimestamp);
+                        const tzOffset = dt.getTimezoneOffset() * 60000;
+                        setCancelDateTime(new Date(dt.getTime() - tzOffset).toISOString().slice(0, 16));
+                      }}
+                      className="px-3 py-1.5 bg-gradient-to-r from-red-600 via-rose-600 to-amber-600 hover:from-red-500 hover:to-amber-500 text-white rounded-xl text-[10px] font-black transition shadow flex items-center space-x-1"
+                      title="Set safe maximum cancellation time (30 minutes before 24h statutory limit)"
+                    >
+                      <Zap className="w-3 h-3 text-yellow-300 fill-current" />
+                      <span>⚡ Set Safe Max Time (23.5 Hours)</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => applyPresetCancelHours(23)}
+                      className="px-2.5 py-1.5 bg-slate-800 hover:bg-emerald-500/30 border border-emerald-500/40 rounded-xl text-[10px] font-bold text-emerald-300 transition text-center"
+                    >
+                      +23 Hours (Max)
+                    </button>
+                  )}
                 </div>
               </div>
 
               {/* Exact Date & Time Picker */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="text-[11px] font-bold text-slate-300 block mb-1">
-                    Exact Cancellation Date &amp; Time (कैंसल करने का सटीक समय) *
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-bold text-slate-300 block">
+                      Exact Cancellation Date &amp; Time (कैंसल करने का सटीक समय) *
+                    </label>
+                    {maxCancelTimestamp > 0 && (
+                      <span className="text-[10px] text-amber-400 font-mono">
+                        Max: {new Date(maxCancelTimestamp).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })}
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="datetime-local"
                     value={cancelDateTime}
                     onChange={(e) => setCancelDateTime(e.target.value)}
-                    className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 focus:border-amber-400 rounded-xl text-xs text-white font-mono font-bold outline-none"
+                    className={`w-full px-3.5 py-2.5 bg-slate-950 border rounded-xl text-xs font-mono font-bold outline-none transition ${
+                      cancelValidation.isInvalid
+                        ? 'border-2 border-red-500 bg-red-950/40 text-red-200 ring-2 ring-red-500/50'
+                        : 'border-slate-700 text-white focus:border-amber-400'
+                    }`}
                     required
                   />
+                  {/* Statutory Violation Alert Card */}
+                  {cancelValidation.isExceeded24h && (
+                    <div className="mt-2 p-2.5 bg-red-950/90 border-2 border-red-500 rounded-xl text-red-200 text-[11px] space-y-1.5 animate-shake">
+                      <div className="flex items-center space-x-1.5 font-black text-red-300">
+                        <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+                        <span>Statutory 24-Hour Limit Violation (समय सीमा समाप्त)</span>
+                      </div>
+                      <p className="text-[10px] text-slate-200 leading-relaxed">
+                        Under GST Rule 138(9), an E-Way Bill <strong>cannot be cancelled after 24 hours</strong> of generation.
+                        Maximum allowed deadline: <strong className="text-white font-mono underline">{new Date(maxCancelTimestamp).toLocaleString('en-IN')}</strong>.
+                      </p>
+                      {safeMaxCancelTimestamp > 0 && safeMaxCancelTimestamp > Date.now() && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const dt = new Date(safeMaxCancelTimestamp);
+                            const tzOffset = dt.getTimezoneOffset() * 60000;
+                            setCancelDateTime(new Date(dt.getTime() - tzOffset).toISOString().slice(0, 16));
+                          }}
+                          className="px-2.5 py-1 bg-red-600 hover:bg-red-500 text-white rounded-lg text-[10px] font-black transition flex items-center space-x-1 shadow"
+                        >
+                          <Zap className="w-3 h-3 text-yellow-300 fill-current" />
+                          <span>⚡ Auto-Correct to Safe Max (23.5 Hours)</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {cancelValidation.isPast && !cancelValidation.isExceeded24h && (
+                    <div className="mt-2 p-2 bg-red-950/80 border border-red-500/50 rounded-xl text-red-300 text-[11px] flex items-center space-x-1.5">
+                      <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                      <span>Cancellation date &amp; time must be in the future.</span>
+                    </div>
+                  )}
                   <span className="text-[10px] text-slate-400 mt-1 block">
-                    Government Rule: E-Way Bills can be cancelled within 24 hours of generation.
+                    Government Rule: E-Way Bills can only be cancelled within 24 hours of generation.
                   </span>
                 </div>
 
@@ -901,8 +1198,12 @@ export default function EWayCancelTimerModal({
 
                   <button
                     type="submit"
-                    disabled={isSubmitting || !currentBill?.eWayBillNo}
-                    className="px-5 py-2.5 bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 rounded-xl text-xs font-black transition flex items-center justify-center space-x-1.5 shadow-xl shadow-amber-500/25 active:scale-95 disabled:opacity-50 flex-1 sm:flex-initial"
+                    disabled={isSubmitting || !currentBill?.eWayBillNo || cancelValidation.isInvalid}
+                    className={`px-5 py-2.5 rounded-xl text-xs font-black transition flex items-center justify-center space-x-1.5 shadow-xl flex-1 sm:flex-initial ${
+                      cancelValidation.isInvalid || !currentBill?.eWayBillNo
+                        ? 'bg-slate-800 text-slate-500 cursor-not-allowed opacity-60'
+                        : 'bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 shadow-amber-500/25 active:scale-95'
+                    }`}
                   >
                     <Clock className="w-4 h-4 stroke-[2.5]" />
                     <span>{isSubmitting ? 'Scheduling Agent...' : isCancelScheduled ? 'Update Auto-Cancel Schedule' : '🤖 Schedule AI Agent to Cancel (एजेंट ऑटो-कैंसल लगाएं)'}</span>
@@ -972,18 +1273,48 @@ export default function EWayCancelTimerModal({
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-bold text-slate-300 block mb-1">
-                    Remaining Distance (बची दूरी KM) *
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-bold text-slate-300 block">
+                      Remaining Distance (बची दूरी KM) *
+                    </label>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => applyDistancePreset(70)}
+                        className="px-2 py-0.5 bg-emerald-950 border border-emerald-500/40 text-emerald-300 rounded text-[10px] font-bold hover:bg-emerald-900"
+                      >
+                        70% ({calc70} KM)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyDistancePreset(40)}
+                        className="px-2 py-0.5 bg-cyan-950 border border-cyan-500/40 text-cyan-300 rounded text-[10px] font-bold hover:bg-cyan-900"
+                      >
+                        40% ({calc40} KM)
+                      </button>
+                    </div>
+                  </div>
                   <input
                     type="number"
-                    min="1"
+                    min="10"
                     value={extendRemainingDistance}
-                    onChange={(e) => setExtendRemainingDistance(Number(e.target.value) || 100)}
+                    onChange={(e) => {
+                      const v = parseInt(e.target.value, 10);
+                      setExtendRemainingDistance(isNaN(v) ? 10 : Math.max(10, v));
+                      setIsUserManualDistance(true);
+                    }}
+                    onBlur={() => {
+                      if (!extendRemainingDistance || Number(extendRemainingDistance) < 10) {
+                        setExtendRemainingDistance(Math.max(10, calc70));
+                      }
+                    }}
                     placeholder="e.g. 150"
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 focus:border-emerald-400 rounded-xl text-xs text-white font-mono font-bold outline-none"
                     required
                   />
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">
+                    Transit: {transitDist} KM · Default 70% (Never 0 KM)
+                  </span>
                 </div>
 
                 <div>

@@ -375,19 +375,58 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      // 5. Update Bill Document in Database
-      if (billDoc && genResult.ewaybill_no) {
-        billDoc.eWayBillNo = genResult.ewaybill_no;
-        if (genResult.ewaybill_date) billDoc.eWayBillDate = genResult.ewaybill_date;
-        if (genResult.valid_upto) billDoc.eWayBillValidUpto = genResult.valid_upto;
-        if (payload.transDistance) billDoc.distance = Number(payload.transDistance);
-        if (payload.vehicleNo && !billDoc.vehicleNumber) {
-          billDoc.vehicleNumber = payload.vehicleNo;
-        }
-        billDoc.lastModifiedBy = authUser.username;
-        billDoc.lastModifiedByRole = authUser.role;
+      // 5. Update or Create Bill Document in Database (Save ALL E-Way Bill data in DB)
+      let targetBill = billDoc;
+      if (!targetBill && payload?.docNo) {
+        targetBill = await Bill.findOne({
+          $or: [{ billNumber: payload.docNo }, { receipt: payload.docNo }],
+        });
+      }
 
-        // Auto-fetch official PDF and cache inside Bill
+      if (!targetBill && genResult.ewaybill_no) {
+        // Create new Bill entry in DB so ALL generated E-Way bills are saved in DB
+        targetBill = new Bill({
+          billNumber: payload?.docNo || genResult.doc_no || `EWB-${genResult.ewaybill_no}`,
+          receipt: payload?.docNo || '',
+          sellerName: payload?.fromTrdName || (creds as any).sellerName || (creds as any).fromTrdName || 'NORDEX INTERNATIONAL',
+          sellerGstin: payload?.fromGstin || creds.gstin || '',
+          sellerAddress: payload?.fromAddr1 || '',
+          sellerPincode: String(payload?.fromPincode || 110006),
+          sellerCity: payload?.fromPlace || 'Delhi',
+          sellerStateCode: String(payload?.fromStateCode || '07'),
+          customerName: payload?.toTrdName || 'Consignee',
+          customerGst: payload?.toGstin || 'URP',
+          destination: payload?.toPlace || payload?.toAddr1 || '',
+          taxableValue: Number(payload?.totalValue || 0),
+          cgstAmount: Number(payload?.cgstValue || 0),
+          sgstAmount: Number(payload?.sgstValue || 0),
+          igstAmount: Number(payload?.igstValue || 0),
+          totalAmount: Number(payload?.totInvValue || 0),
+          distance: Number(payload?.transDistance || 50),
+          vehicleNumber: payload?.vehicleNo || '',
+          isDispatched: false,
+          dispatchStatus: 'pending',
+          status: 'generated',
+        });
+      }
+
+      if (targetBill && genResult.ewaybill_no) {
+        targetBill.eWayBillNo = genResult.ewaybill_no;
+        if (genResult.ewaybill_date) targetBill.eWayBillDate = genResult.ewaybill_date;
+        if (genResult.valid_upto) targetBill.eWayBillValidUpto = genResult.valid_upto;
+        targetBill.eWayBillStatus = 'ACTIVE';
+        if (payload?.transDistance) targetBill.distance = Number(payload.transDistance);
+        if (payload?.vehicleNo && !targetBill.vehicleNumber) {
+          targetBill.vehicleNumber = payload.vehicleNo;
+        }
+        targetBill.lastModifiedBy = authUser.username;
+        targetBill.lastModifiedByRole = authUser.role;
+        targetBill.eWayBillDetails = {
+          ...genResult,
+          payload,
+        };
+
+        // Auto-fetch official PDF and save inside Bill in DB so downloading/printing uses 0 extra tokens
         try {
           const pdfFetch = await fetchEwayBillPdf({
             gstin,
@@ -397,22 +436,22 @@ export async function POST(req: NextRequest) {
             test_mode: Boolean(test_mode),
           });
           if (pdfFetch.success && pdfFetch.pdf_base64) {
-            billDoc.eWayBillPdfBase64 = pdfFetch.pdf_base64;
+            targetBill.eWayBillPdfBase64 = pdfFetch.pdf_base64;
           }
         } catch {
           // quiet fallback
         }
 
-        await billDoc.save();
+        await targetBill.save();
 
         await recordEditLog(req, {
           action: 'UPDATE',
           entityType: 'Bill',
-          entityId: String(billDoc._id),
-          description: `Generated E-Way Bill ${genResult.ewaybill_no} (Doc: ${payload.docNo})`,
+          entityId: String(targetBill._id),
+          description: `Generated E-Way Bill ${genResult.ewaybill_no} (Doc: ${payload?.docNo})`,
           details: {
             ewaybill_no: genResult.ewaybill_no,
-            billNumber: billDoc.billNumber,
+            billNumber: targetBill.billNumber,
             test_mode: genResult.test_mode,
             credits_remaining: genResult.credits_remaining,
           },

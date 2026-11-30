@@ -158,7 +158,10 @@ export async function runPendingEwayAutomations(): Promise<{
           from_place: fromPlace,
           from_state: fromState,
           from_pincode: fromPincode,
-          remaining_distance: Number(bill.autoExtendRemainingDistance || 100),
+          remaining_distance: Math.max(
+            10,
+            Number(bill.autoExtendRemainingDistance) || Math.max(10, Math.round((bill.distance || 100) * 0.7))
+          ),
           extension_reason_code: Number(bill.autoExtendReasonCode || 4),
           extension_remark: bill.autoExtendRemarks || 'Validity auto-extended by AI Agent timer due to transit progress',
           consignment_status: 'M',
@@ -244,7 +247,10 @@ export async function scheduleAutoExtend(params: IScheduleExtendParams) {
   if (!bill) throw new Error('Bill not found.');
 
   bill.autoExtendScheduledAt = extendDate;
-  bill.autoExtendRemainingDistance = Number(params.remainingDistance || 100);
+  bill.autoExtendRemainingDistance = Math.max(
+    10,
+    Number(params.remainingDistance) || Math.max(10, Math.round((bill.distance || 100) * 0.7))
+  );
   bill.autoExtendReasonCode = Number(params.reasonCode || 4);
   bill.autoExtendRemarks = (params.remarks || 'Validity auto-extension scheduled by user').trim();
   bill.autoExtendExecuted = false;

@@ -980,6 +980,23 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: 'Bill ID is required' }, { status: 400 });
     }
 
+    // Rule: Cannot delete bill if it has an active Government E-Way Bill. Must cancel E-Way Bill first!
+    const billToDelete = await Bill.findById(id);
+    if (!billToDelete) {
+      return NextResponse.json({ error: 'Bill not found' }, { status: 404 });
+    }
+
+    if (billToDelete.eWayBillNo && billToDelete.eWayBillStatus !== 'CANCELLED') {
+      return NextResponse.json(
+        {
+          error: `Cannot delete bill #${billToDelete.billNumber || billToDelete.receipt}: Active Government E-Way Bill #${billToDelete.eWayBillNo} is attached. Please officially cancel the E-Way Bill first before deleting this bill.`,
+          code: 'ACTIVE_EWAY_BILL_EXISTS',
+          eWayBillNo: billToDelete.eWayBillNo,
+        },
+        { status: 400 }
+      );
+    }
+
     const deletedBill = await Bill.findByIdAndDelete(id);
     await recordEditLog(req, {
       action: 'DELETE',

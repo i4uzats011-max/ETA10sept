@@ -3909,17 +3909,29 @@ export default function BillerPortalPage() {
     }
   };
 
-  // Delete Bill
+  // Delete Bill (Strict Rule: Cannot delete if bill has an active E-Way Bill. Cancel E-Way Bill first!)
   const handleDeleteBill = async (id: string, rNo: string) => {
+    const target = bills.find((b) => b._id === id);
+    if (target && target.eWayBillNo && target.eWayBillStatus !== 'CANCELLED') {
+      alert(
+        `❌ CANNOT DELETE BILL #${target.billNumber || rNo}!\n\nThis bill has an active Government E-Way Bill (#${target.eWayBillNo}).\n\nUnder government rules, you cannot delete a bill while its E-Way Bill is active.\n\nPlease officially CANCEL the E-Way Bill first (using the AGENT / CANCEL button), then you will be able to delete this bill.`
+      );
+      return;
+    }
+
     if (!confirm(`Are you sure you want to delete bill for Receipt #${rNo}?`)) return;
 
     try {
       const res = await fetch(`/api/billing?id=${id}`, { method: 'DELETE' });
-      if (res.ok) {
-        setBills((prev) => prev.filter((b) => b._id !== id));
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || 'Failed to delete bill');
+        return;
       }
-    } catch (err) {
+      setBills((prev) => prev.filter((b) => b._id !== id));
+    } catch (err: any) {
       console.error('Failed to delete:', err);
+      alert(err?.message || 'Network error while deleting bill');
     }
   };
 
@@ -7144,12 +7156,20 @@ export default function BillerPortalPage() {
                             <span className="hidden xl:inline text-[9px] font-bold text-emerald-300">JSON</span>
                           </button>
 
-                          {/* Delete Bill */}
+                          {/* Delete Bill - Protected: Blocked if Active E-Way Bill is attached */}
                           <button
                             type="button"
                             onClick={() => handleDeleteBill(b._id, b.receipt)}
-                            title="Delete Bill"
-                            className="p-1.5 bg-slate-800 hover:bg-red-500/20 hover:text-red-400 text-slate-400 rounded-lg transition"
+                            title={
+                              b.eWayBillNo && b.eWayBillStatus !== 'CANCELLED'
+                                ? `Cannot delete: Active E-Way Bill #${b.eWayBillNo} is attached. Cancel E-Way Bill first.`
+                                : 'Delete Bill'
+                            }
+                            className={`p-1.5 rounded-lg transition ${
+                              b.eWayBillNo && b.eWayBillStatus !== 'CANCELLED'
+                                ? 'bg-slate-900/60 text-slate-600 hover:text-amber-400 hover:bg-slate-800'
+                                : 'bg-slate-800 hover:bg-red-500/20 hover:text-red-400 text-slate-400'
+                            }`}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -7369,12 +7389,20 @@ export default function BillerPortalPage() {
                       <Edit3 className="w-3.5 h-3.5" />
                     </button>
 
-                    {/* Delete Bill */}
+                    {/* Delete Bill - Protected: Blocked if Active E-Way Bill is attached */}
                     <button
                       type="button"
                       onClick={() => handleDeleteBill(b._id, b.receipt)}
-                      className="p-2 rounded-xl bg-slate-800 hover:bg-red-500/20 border border-slate-700 text-red-400 transition"
-                      title="Delete Bill"
+                      className={`p-2 rounded-xl border transition ${
+                        b.eWayBillNo && b.eWayBillStatus !== 'CANCELLED'
+                          ? 'bg-slate-900/60 border-slate-800 text-slate-600 hover:text-amber-400'
+                          : 'bg-slate-800 hover:bg-red-500/20 border-slate-700 text-red-400'
+                      }`}
+                      title={
+                        b.eWayBillNo && b.eWayBillStatus !== 'CANCELLED'
+                          ? `Cannot delete: Active E-Way Bill #${b.eWayBillNo} is attached. Cancel E-Way Bill first.`
+                          : 'Delete Bill'
+                      }
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
