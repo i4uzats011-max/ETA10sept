@@ -120,7 +120,7 @@ export async function GET(req: NextRequest) {
           container: s.container || (cDoc ? cDoc.container : ''),
           containerNumber: s.containerNumber || (cDoc ? cDoc.containerNumber : ''),
           loadingDate: s.loadingDate || (cDoc ? cDoc.loadingDate : ''),
-          eta: s.destinationDate || s.eta || (cDoc ? (cDoc.destinationDate || cDoc.eta) : '') || '',
+          eta: (cDoc && (cDoc.eta || cDoc.destinationDate)) || s.eta || s.destinationDate || '',
           mainMarka: s.mainMarka || wh.mainMarka || '',
           subMarka: s.subMarka || wh.subMarka || '',
           commodity: s.english || s.commodity || wh.english || wh.commodity || '',
@@ -196,7 +196,7 @@ export async function GET(req: NextRequest) {
             container: s.container || '',
             containerNumber: s.containerNumber || cd?.containerNumber || '',
             loadingDate: s.loadingDate || cd?.loadingDate || '',
-            eta: s.destinationDate || s.eta || cd?.destinationDate || cd?.eta || '',
+            eta: cd?.eta || s.eta || cd?.destinationDate || s.destinationDate || '',
           });
         }
       });

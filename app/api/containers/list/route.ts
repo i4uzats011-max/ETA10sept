@@ -108,7 +108,7 @@ export async function GET(req: NextRequest) {
           currentLocation: sc.currentLocation || sc.status || 'In Transit',
           startDate: sc.startDate || '',
           destinationDate: sc.destinationDate || sc.eta || '',
-          eta: sc.eta || 'N/A',
+          eta: sc.eta || sc.destinationDate || 'N/A',
           rawEta: sc.rawEta || '',
           status: sc.status || 'Pending',
           vesselName: sc.vesselName || '',

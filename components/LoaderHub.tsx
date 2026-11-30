@@ -2083,7 +2083,7 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
         'Weight (KG)': it.weight || '',
         'Volume (CBM)': it.volume || '',
         'Port / Destination': planToExport.shippedTo || 'India Port',
-        'ETA': planToExport.destinationDate || planToExport.eta || '',
+        'ETA': planToExport.eta || planToExport.destinationDate || '',
         'Status': it.status || planToExport.status || 'Planned',
         'Remarks': it.remarks || '',
       }));
@@ -2105,7 +2105,7 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
           'Weight (KG)': '',
           'Volume (CBM)': '',
           'Port / Destination': planToExport.shippedTo || '',
-          'ETA': planToExport.destinationDate || planToExport.eta || '',
+          'ETA': planToExport.eta || planToExport.destinationDate || '',
           'Status': planToExport.status || 'Planned',
           'Remarks': '',
         });
@@ -2136,7 +2136,7 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
               'Warehouse': plan.warehouse || '',
               'Plan Status': plan.planStatus || (plan.isDelivered ? 'Delivered' : plan.isFinalized ? 'Finalized' : 'Planning'),
               'Destination': plan.shippedTo || '',
-              'ETA': plan.destinationDate || plan.eta || '',
+              'ETA': plan.eta || plan.destinationDate || '',
               'Receipt No': it.receipt || '',
               'Main Mark': it.mainMarka || '',
               'Sub Mark': it.subMarka || '',
@@ -2156,7 +2156,7 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
             'Warehouse': plan.warehouse || '',
             'Plan Status': plan.planStatus || 'Empty Plan',
             'Destination': plan.shippedTo || '',
-            'ETA': plan.destinationDate || plan.eta || '',
+            'ETA': plan.eta || plan.destinationDate || '',
             'Receipt No': '(Empty Plan)',
             'Main Mark': '',
             'Sub Mark': '',
@@ -4955,7 +4955,7 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
                     </span>
                     <span className="text-slate-300 hidden sm:inline">•</span>
                     <span className="text-slate-500">
-                      Clearance Delivery ETA (+{activePlan.etaBufferDays !== undefined ? activePlan.etaBufferDays : 10}d): <strong className="text-emerald-700 font-mono font-bold">{activePlan.destinationDate ? (formatGlobalDate(activePlan.destinationDate) || activePlan.destinationDate) : activePlan.eta ? (formatGlobalDate(activePlan.eta) || activePlan.eta) : 'Pending'}</strong>
+                      Customer Delivery ETA (+{activePlan.etaBufferDays !== undefined ? activePlan.etaBufferDays : 10}d): <strong className="text-emerald-700 font-mono font-bold">{activePlan.eta ? (formatGlobalDate(activePlan.eta) || activePlan.eta) : activePlan.destinationDate ? (formatGlobalDate(activePlan.destinationDate) || activePlan.destinationDate) : 'Pending'}</strong>
                     </span>
                     <span className="text-slate-300 hidden sm:inline">•</span>
                     <span className="text-slate-500">

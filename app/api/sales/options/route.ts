@@ -65,7 +65,7 @@ export async function GET(req: NextRequest) {
         totalQuantity: c.totalQuantity || 0,
         totalVolume: c.totalVolume || '',
         totalWeight: c.totalWeight || '',
-        eta: c.destinationDate || c.eta || '',
+        eta: (c.eta && c.eta !== 'N/A' && c.eta !== 'Pending') ? c.eta : (c.destinationDate || ''),
         portName: c.shippedTo || c.shippedFrom || '',
         portDate: c.portDate || c.rawEta || '',
         lastUpdate: c.etaUpdatedAt

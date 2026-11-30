@@ -206,7 +206,7 @@ export async function GET(req: NextRequest) {
 
     const containerEtaMap = new Map<string, string>();
     containerDocs.forEach((c: any) => {
-      const eta = (c.destinationDate && c.destinationDate !== 'N/A') ? c.destinationDate : c.eta;
+      const eta = (c.eta && c.eta !== 'N/A' && c.eta !== 'Pending' && c.eta !== '—') ? c.eta : c.destinationDate;
       if (eta && eta !== 'N/A' && eta !== 'Pending') {
         containerEtaMap.set(c.container.toLowerCase().trim(), eta);
       }
@@ -221,7 +221,7 @@ export async function GET(req: NextRequest) {
       const fallbackDoc = containerDocs.find((cd: any) =>
         cd.container.toLowerCase().replace(/[-\s]/g, '') === cClean.replace(/[-\s]/g, '')
       );
-      const containerEta = directEta || fallbackDoc?.destinationDate || fallbackDoc?.eta || '';
+      const containerEta = directEta || (fallbackDoc?.eta && fallbackDoc.eta !== 'N/A' && fallbackDoc.eta !== 'Pending' ? fallbackDoc.eta : fallbackDoc?.destinationDate) || '';
       const rawCarrierEta = shipment.rawEta || fallbackDoc?.rawEta;
 
       const receiptDate = shipment.date || whItem?.date || shipment.createdAt || whItem?.createdAt;
@@ -238,11 +238,13 @@ export async function GET(req: NextRequest) {
           : '';
 
       const rawActualEta =
-        (fallbackDoc?.destinationDate && fallbackDoc.destinationDate !== 'N/A' && fallbackDoc.destinationDate !== 'Pending')
-          ? fallbackDoc.destinationDate
-          : (resolvedEta && resolvedEta !== 'N/A' && resolvedEta !== 'Pending')
+        (fallbackDoc?.eta && fallbackDoc.eta !== 'N/A' && fallbackDoc.eta !== 'Pending' && fallbackDoc.eta !== '—')
+          ? fallbackDoc.eta
+          : (resolvedEta && resolvedEta !== 'N/A' && resolvedEta !== 'Pending' && resolvedEta !== '—')
           ? resolvedEta
-          : (shipment.destinationDate && shipment.destinationDate !== 'N/A' && shipment.destinationDate !== 'Pending')
+          : (fallbackDoc?.destinationDate && fallbackDoc.destinationDate !== 'N/A' && fallbackDoc.destinationDate !== 'Pending' && fallbackDoc.destinationDate !== '—')
+          ? fallbackDoc.destinationDate
+          : (shipment.destinationDate && shipment.destinationDate !== 'N/A' && shipment.destinationDate !== 'Pending' && shipment.destinationDate !== '—')
           ? shipment.destinationDate
           : (rawPortDate && rawPortDate !== 'N/A' && rawPortDate !== 'Pending')
           ? rawPortDate

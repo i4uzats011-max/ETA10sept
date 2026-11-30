@@ -40,11 +40,17 @@ interface SalesExceptionReportProps {
 }
 
 export default function SalesExceptionReport({ currentUser }: SalesExceptionReportProps) {
-  // Filters & State
+  // Filters & State (supports selecting ONE OR MORE parameters simultaneously)
   const [selectedContainer, setSelectedContainer] = useState('ALL');
   const [selectedWarehouse, setSelectedWarehouse] = useState('ALL');
-  const [selectedCategory, setSelectedCategory] = useState('ALL');
+  const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+
+  const toggleCategory = (cat: string) => {
+    setSelectedCategories((prev) =>
+      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+    );
+  };
 
   // Data State
   const [loading, setLoading] = useState(true);
@@ -132,9 +138,9 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
     setCorrectionError(null);
   };
 
-  // Form zero-exception validation according to user rules:
-  // Valid: All 3 zero, all 3 non-zero, CTN=0 with CBM & Weight > 0, CBM=0 with CTN & Weight > 0
-  // Exception: Weight is 0 with CTN & CBM > 0, OR any two parameters are 0 while one is > 0
+  // Form zero-exception validation according to user rules (all 6 permutations):
+  // Valid: All 3 zero (0,0,0) OR All 3 non-zero (>0,>0,>0)
+  // Exception: Any 1 or 2 parameters are zero while the remaining 1 or 2 are non-zero
   const parsedFormCtn = Math.max(0, parseInt(String(editCtn || 0), 10) || 0);
   const parsedFormCbm = Math.max(0, parseFloat(String(editCbm || 0)) || 0);
   const parsedFormWeight = Math.max(0, parseFloat(String(editWeight || 0)) || 0);
@@ -142,16 +148,12 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
   const isFormCbmZ = parsedFormCbm <= 0.0001;
   const isFormWtZ = parsedFormWeight <= 0.001;
   const formZeroCount = (isFormCtnZ ? 1 : 0) + (isFormCbmZ ? 1 : 0) + (isFormWtZ ? 1 : 0);
-  const hasFormZeroException = formZeroCount === 2 || (isFormWtZ && !isFormCtnZ && !isFormCbmZ);
+  const hasFormZeroException = formZeroCount === 1 || formZeroCount === 2;
 
   const handleSaveCorrection = async () => {
     if (!correctModalItem) return;
     if (hasFormZeroException) {
-      if (formZeroCount === 2) {
-        setCorrectionError('Exception rule violation: Any two parameters cannot be 0 while one is non-zero.');
-      } else {
-        setCorrectionError('Exception rule violation: Weight cannot be 0 when Cartons and CBM are present.');
-      }
+      setCorrectionError('Exception rule violation: Any mix of zero and non-zero values across CTN, CBM, and Weight is an exception. Enter all 3 values or all 0.');
       return;
     }
 
@@ -199,7 +201,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
       const params = new URLSearchParams();
       if (selectedContainer !== 'ALL') params.set('container', selectedContainer);
       if (selectedWarehouse !== 'ALL') params.set('warehouse', selectedWarehouse);
-      if (selectedCategory !== 'ALL') params.set('category', selectedCategory);
+      if (selectedCategories.length > 0) params.set('category', selectedCategories.join(','));
       if (searchQuery.trim()) params.set('search', searchQuery.trim());
 
       const res = await fetch(`/api/sales/exception-report?${params.toString()}`);
@@ -217,7 +219,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
 
   useEffect(() => {
     fetchReport();
-  }, [selectedContainer, selectedWarehouse, selectedCategory]);
+  }, [selectedContainer, selectedWarehouse, selectedCategories]);
 
   // Debounced search
   useEffect(() => {
@@ -505,12 +507,21 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
         </div>
       </div>
 
-      {/* ─── 3. CATEGORY FILTER PILLS (Direct match for User Scenarios) ─── */}
-      <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-xs space-y-2">
-        <div className="text-xs font-bold text-slate-700 flex items-center justify-between">
+      {/* ─── 3. CATEGORY FILTER PILLS (Multi-Select across ALL 6 Parameter Permutations) ─── */}
+      <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs space-y-2.5">
+        <div className="text-xs font-bold text-slate-700 flex items-center justify-between flex-wrap gap-2">
           <span className="flex items-center space-x-1.5">
             <Filter className="w-3.5 h-3.5 text-indigo-600" />
-            <span>Exception Category Filters:</span>
+            <span>Exception Parameter Filters (Select 1 or More):</span>
+            {selectedCategories.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedCategories([])}
+                className="ml-2 px-2 py-0.5 text-[10px] font-bold bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-full transition"
+              >
+                Clear ({selectedCategories.length})
+              </button>
+            )}
           </span>
           <span className="text-[11px] text-slate-500 font-normal">
             {displayItems.length} mismatches shown
@@ -519,9 +530,10 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
 
         <div className="flex flex-wrap gap-1.5 text-xs">
           <button
-            onClick={() => setSelectedCategory('ALL')}
+            type="button"
+            onClick={() => setSelectedCategories([])}
             className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-              selectedCategory === 'ALL'
+              selectedCategories.length === 0
                 ? 'bg-slate-900 text-white shadow-xs'
                 : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'
             }`}
@@ -532,132 +544,90 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
             </span>
           </button>
 
-          {/* Zero Metric Discrepancy Tab */}
-          <button
-            onClick={() => setSelectedCategory('Zero Metric Discrepancy')}
-            className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-              selectedCategory === 'Zero Metric Discrepancy'
-                ? 'bg-amber-600 text-white shadow-xs'
-                : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300'
-            }`}
-          >
-            <span className="flex items-center space-x-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse inline-block mr-1"></span>
-              <span>All Zero-Metric Exceptions</span>
-            </span>
-            <span className="ml-1 px-1.5 py-0.2 bg-amber-200/80 rounded-full text-[10px] font-bold text-amber-950">
-              {summary.zeroExceptionsCount ?? categoryCounts['Zero Metric Discrepancy'] ?? 0}
-            </span>
-          </button>
-
-          {/* Zero Weight (CTN & CBM > 0) */}
-          {(categoryCounts['ZERO_WEIGHT_EXCEPTION'] ?? 0) > 0 && (
-            <button
-              onClick={() => setSelectedCategory('ZERO_WEIGHT_EXCEPTION')}
-              className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-                selectedCategory === 'ZERO_WEIGHT_EXCEPTION'
-                  ? 'bg-rose-600 text-white shadow-xs'
-                  : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200'
-              }`}
-            >
-              <span>Zero Weight (CTN & CBM &gt; 0)</span>
-              <span className="ml-1 px-1.5 py-0.2 bg-rose-200/60 rounded-full text-[10px]">
-                {categoryCounts['ZERO_WEIGHT_EXCEPTION']}
-              </span>
-            </button>
-          )}
-
-          {/* Only CTN > 0 (Zero CBM & Weight) */}
-          {(categoryCounts['ZERO_CBM_WEIGHT_EXCEPTION'] ?? 0) > 0 && (
-            <button
-              onClick={() => setSelectedCategory('ZERO_CBM_WEIGHT_EXCEPTION')}
-              className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-                selectedCategory === 'ZERO_CBM_WEIGHT_EXCEPTION'
-                  ? 'bg-amber-600 text-white shadow-xs'
-                  : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300'
-              }`}
-            >
-              <span>Only CTN &gt; 0 (Zero CBM &amp; Wt)</span>
-              <span className="ml-1 px-1.5 py-0.2 bg-amber-200/60 rounded-full text-[10px]">
-                {categoryCounts['ZERO_CBM_WEIGHT_EXCEPTION']}
-              </span>
-            </button>
-          )}
-
-          {/* Only CBM > 0 (Zero CTN & Weight) */}
-          {(categoryCounts['ZERO_CTN_WEIGHT_EXCEPTION'] ?? 0) > 0 && (
-            <button
-              onClick={() => setSelectedCategory('ZERO_CTN_WEIGHT_EXCEPTION')}
-              className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-                selectedCategory === 'ZERO_CTN_WEIGHT_EXCEPTION'
-                  ? 'bg-purple-600 text-white shadow-xs'
-                  : 'bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200'
-              }`}
-            >
-              <span>Only CBM &gt; 0 (Zero CTN &amp; Wt)</span>
-              <span className="ml-1 px-1.5 py-0.2 bg-purple-200/60 rounded-full text-[10px]">
-                {categoryCounts['ZERO_CTN_WEIGHT_EXCEPTION']}
-              </span>
-            </button>
-          )}
-
-          {/* Only Weight > 0 (Zero CTN & CBM) */}
-          {(categoryCounts['ZERO_CTN_CBM_EXCEPTION'] ?? 0) > 0 && (
-            <button
-              onClick={() => setSelectedCategory('ZERO_CTN_CBM_EXCEPTION')}
-              className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-                selectedCategory === 'ZERO_CTN_CBM_EXCEPTION'
-                  ? 'bg-teal-600 text-white shadow-xs'
-                  : 'bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200'
-              }`}
-            >
-              <span>Only Weight &gt; 0 (Zero CTN &amp; CBM)</span>
-              <span className="ml-1 px-1.5 py-0.2 bg-teal-200/60 rounded-full text-[10px]">
-                {categoryCounts['ZERO_CTN_CBM_EXCEPTION']}
-              </span>
-            </button>
-          )}
-
-          {/* Zero CTN (CTN=0, CBM & Weight > 0) */}
-          {(categoryCounts['ZERO_CTN_EXCEPTION'] ?? 0) > 0 && (
-            <button
-              onClick={() => setSelectedCategory('ZERO_CTN_EXCEPTION')}
-              className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-                selectedCategory === 'ZERO_CTN_EXCEPTION'
-                  ? 'bg-orange-600 text-white shadow-xs'
-                  : 'bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200'
-              }`}
-            >
-              <span>Zero CTN (CBM &amp; Wt &gt; 0)</span>
-              <span className="ml-1 px-1.5 py-0.2 bg-orange-200/60 rounded-full text-[10px]">
-                {categoryCounts['ZERO_CTN_EXCEPTION']}
-              </span>
-            </button>
-          )}
-
-          {/* Zero CBM (CBM=0, CTN & Weight > 0) */}
-          {(categoryCounts['ZERO_CBM_EXCEPTION'] ?? 0) > 0 && (
-            <button
-              onClick={() => setSelectedCategory('ZERO_CBM_EXCEPTION')}
-              className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-                selectedCategory === 'ZERO_CBM_EXCEPTION'
-                  ? 'bg-cyan-600 text-white shadow-xs'
-                  : 'bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-200'
-              }`}
-            >
-              <span>Zero CBM (CTN &amp; Wt &gt; 0)</span>
-              <span className="ml-1 px-1.5 py-0.2 bg-cyan-200/60 rounded-full text-[10px]">
-                {categoryCounts['ZERO_CBM_EXCEPTION']}
-              </span>
-            </button>
-          )}
+          {[
+            {
+              key: 'ZERO_CTN_EXCEPTION',
+              label: 'CTN = 0 (CBM & Wt > 0)',
+              active: 'bg-orange-600 text-white border-orange-600 shadow-xs',
+              idle: 'bg-orange-50 hover:bg-orange-100 text-orange-900 border-orange-200',
+              badge: 'bg-orange-200/70 text-orange-950',
+            },
+            {
+              key: 'ZERO_CBM_EXCEPTION',
+              label: 'CBM = 0 (CTN & Wt > 0)',
+              active: 'bg-cyan-600 text-white border-cyan-600 shadow-xs',
+              idle: 'bg-cyan-50 hover:bg-cyan-100 text-cyan-900 border-cyan-200',
+              badge: 'bg-cyan-200/70 text-cyan-950',
+            },
+            {
+              key: 'ZERO_WEIGHT_EXCEPTION',
+              label: 'Weight = 0 (CTN & CBM > 0)',
+              active: 'bg-rose-600 text-white border-rose-600 shadow-xs',
+              idle: 'bg-rose-50 hover:bg-rose-100 text-rose-900 border-rose-200',
+              badge: 'bg-rose-200/70 text-rose-950',
+            },
+            {
+              key: 'ZERO_CTN_WEIGHT_EXCEPTION',
+              label: 'CTN & Wt = 0 (Only CBM > 0)',
+              active: 'bg-purple-600 text-white border-purple-600 shadow-xs',
+              idle: 'bg-purple-50 hover:bg-purple-100 text-purple-900 border-purple-200',
+              badge: 'bg-purple-200/70 text-purple-950',
+            },
+            {
+              key: 'ZERO_CTN_CBM_EXCEPTION',
+              label: 'CTN & CBM = 0 (Only Wt > 0)',
+              active: 'bg-teal-600 text-white border-teal-600 shadow-xs',
+              idle: 'bg-teal-50 hover:bg-teal-100 text-teal-900 border-teal-200',
+              badge: 'bg-teal-200/70 text-teal-950',
+            },
+            {
+              key: 'ZERO_CBM_WEIGHT_EXCEPTION',
+              label: 'CBM & Wt = 0 (Only CTN > 0)',
+              active: 'bg-amber-600 text-white border-amber-600 shadow-xs',
+              idle: 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300',
+              badge: 'bg-amber-200/70 text-amber-950',
+            },
+          ].map((pill) => {
+            const isSelected = selectedCategories.includes(pill.key);
+            const count = categoryCounts[pill.key] ?? 0;
+            return (
+              <button
+                key={pill.key}
+                type="button"
+                onClick={() => toggleCategory(pill.key)}
+                className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 border ${
+                  isSelected ? pill.active : pill.idle
+                }`}
+                title="Click to toggle filter (select one or more)"
+              >
+                <span
+                  className={`w-3.5 h-3.5 rounded flex items-center justify-center text-[10px] font-bold border ${
+                    isSelected
+                      ? 'bg-white text-slate-900 border-white'
+                      : 'bg-white/80 text-transparent border-slate-400'
+                  }`}
+                >
+                  ✓
+                </span>
+                <span>{pill.label}</span>
+                <span
+                  className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                    isSelected ? 'bg-white/25 text-white' : pill.badge
+                  }`}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
 
           {/* Conditional legacy mismatch categories (if any exist) */}
           {(categoryCounts['Carton Matched, CBM/Weight Mismatch'] ?? 0) > 0 && (
             <button
-              onClick={() => setSelectedCategory('Carton Matched, CBM/Weight Mismatch')}
+              type="button"
+              onClick={() => toggleCategory('Carton Matched, CBM/Weight Mismatch')}
               className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-                selectedCategory === 'Carton Matched, CBM/Weight Mismatch'
+                selectedCategories.includes('Carton Matched, CBM/Weight Mismatch')
                   ? 'bg-indigo-600 text-white shadow-xs'
                   : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200'
               }`}
@@ -671,9 +641,10 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
 
           {(categoryCounts['Carton & Weight Matched, CBM Mismatch'] ?? 0) > 0 && (
             <button
-              onClick={() => setSelectedCategory('Carton & Weight Matched, CBM Mismatch')}
+              type="button"
+              onClick={() => toggleCategory('Carton & Weight Matched, CBM Mismatch')}
               className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-                selectedCategory === 'Carton & Weight Matched, CBM Mismatch'
+                selectedCategories.includes('Carton & Weight Matched, CBM Mismatch')
                   ? 'bg-blue-600 text-white shadow-xs'
                   : 'bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200'
               }`}
@@ -687,9 +658,10 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
 
           {(categoryCounts['Carton & CBM Matched, Weight Mismatch'] ?? 0) > 0 && (
             <button
-              onClick={() => setSelectedCategory('Carton & CBM Matched, Weight Mismatch')}
+              type="button"
+              onClick={() => toggleCategory('Carton & CBM Matched, Weight Mismatch')}
               className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-                selectedCategory === 'Carton & CBM Matched, Weight Mismatch'
+                selectedCategories.includes('Carton & CBM Matched, Weight Mismatch')
                   ? 'bg-sky-600 text-white shadow-xs'
                   : 'bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200'
               }`}

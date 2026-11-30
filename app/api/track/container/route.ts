@@ -31,7 +31,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Container parameter is required' }, { status: 400 });
   }
 
-  const cacheKey = `public:track:container:${containerQuery.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+  const cacheKey = `public:track:container:v2:${containerQuery.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
 
   try {
     const cachedData = await getCache<any>(cacheKey);
@@ -64,7 +64,7 @@ export async function GET(req: NextRequest) {
 
     if (foundContainer) {
       containerAlias = foundContainer.container;
-      etaStr = foundContainer.destinationDate || foundContainer.eta || 'Pending';
+      etaStr = foundContainer.eta || foundContainer.destinationDate || 'Pending';
     } else {
       // 2. Fallback to Shipment records
       foundShipment = await Shipment.findOne({ $or: orConditions }).sort({ uploadedAt: -1 }).lean();
@@ -88,14 +88,13 @@ export async function GET(req: NextRequest) {
         ? (formatGlobalDate(rawPortDate) || rawPortDate)
         : '';
 
-    // Two arrival dates: Port Date (vessel arrival at port) and ETA Date (destination ETA).
-    // DO NOT add three days or any buffer: show the actual ETA date directly.
+    // Always show the confirmed Customer Delivery ETA (`eta`) consistently everywhere, falling back to `destinationDate` or `portDate` only if `eta` is unavailable.
     const rawActualEta =
-      target.destinationDate && target.destinationDate !== 'N/A' && target.destinationDate !== 'Pending'
-        ? target.destinationDate
-        : target.eta && target.eta !== 'N/A' && target.eta !== 'Pending'
+      target.eta && target.eta !== 'N/A' && target.eta !== 'Pending' && target.eta !== '—'
         ? target.eta
-        : rawPortDate && rawPortDate !== 'N/A' && rawPortDate !== 'Pending'
+        : target.destinationDate && target.destinationDate !== 'N/A' && target.destinationDate !== 'Pending' && target.destinationDate !== '—'
+        ? target.destinationDate
+        : rawPortDate && rawPortDate !== 'N/A' && rawPortDate !== 'Pending' && rawPortDate !== '—'
         ? rawPortDate
         : 'Pending';
 
@@ -156,12 +155,12 @@ export async function GET(req: NextRequest) {
     // 1. If any container is marked delivered, remove from cache memory
     // 2. If (ETA + 5 days) < today, strictly do NOT save in cache memory
     // 3. If (ETA + 5 days) >= today, save in cache memory with TTL = (ETA + 7 days)
-    const etaForTTL = rawActualEta !== 'Pending' ? rawActualEta : (target.destinationDate || target.eta || target.rawEta);
+    const etaForTTL = rawActualEta !== 'Pending' ? rawActualEta : (target.eta || target.destinationDate || target.rawEta);
     const evalResult = evaluateContainerEtaTTL(etaForTTL);
 
     const cleanQueryKey = cacheKey;
-    const aliasKey = target.container ? `public:track:container:${String(target.container).toLowerCase().replace(/[^a-z0-9]/g, '')}` : null;
-    const carrierKey = target.containerNumber ? `public:track:container:${String(target.containerNumber).toLowerCase().replace(/[^a-z0-9]/g, '')}` : null;
+    const aliasKey = target.container ? `public:track:container:v2:${String(target.container).toLowerCase().replace(/[^a-z0-9]/g, '')}` : null;
+    const carrierKey = target.containerNumber ? `public:track:container:v2:${String(target.containerNumber).toLowerCase().replace(/[^a-z0-9]/g, '')}` : null;
 
     if (isDelivered || !evalResult.shouldCache) {
       await deleteCache(cleanQueryKey);

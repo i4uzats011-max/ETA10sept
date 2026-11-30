@@ -433,24 +433,41 @@ export function isRailOutDestination(destinationStr?: string, remarks?: any[], l
 }
 
 /**
- * Calculates Destination Arrival Date (reaching ICD) and Customer Delivery ETA (customs clearance)
+ * Calculates Destination Arrival Date (reaching Dry Port / ICD) and Customer Delivery ETA
  * based on user logistics rules:
- * 1. Sea Port Final Destination => portDate + 12 days.
- * 2. Rail Out Destination (Inland ICD) =>
- *    Reaching Final ICD (destinationDate) = portDate + 10 days.
- *    Customs clearance delivery ETA (eta) = destinationDate + 10 days (= portDate + 20 days).
+ * 1. Sea Port Final Destination (rail out NOT required) =>
+ *    destinationDate = portDate, eta = portDate + 15 days.
+ * 2. Rail Out Destination (Sea Port to Dry Port / ICD for final destination) =>
+ *    Reaching Final Dry Port / ICD (destinationDate) = portDate + 10 days (or explicitDryPortDate if provided).
+ *    Customer Delivery ETA (eta) = Dry Port Date + 10 days (= portDate + 20 days).
  */
-export function calculateContainerEtaDates(portDate: string, isRailOut: boolean): { destinationDate: string; eta: string } {
+export function calculateContainerEtaDates(
+  portDate: string,
+  isRailOut: boolean,
+  explicitDryPortDate?: string
+): { destinationDate: string; eta: string } {
+  const cleanExplicitDry =
+    explicitDryPortDate &&
+    explicitDryPortDate !== 'Pending' &&
+    explicitDryPortDate !== 'N/A' &&
+    explicitDryPortDate !== '—'
+      ? explicitDryPortDate.slice(0, 10)
+      : '';
+
   if (!portDate || portDate === 'Pending' || portDate === 'N/A' || portDate === '—') {
+    if (isRailOut && cleanExplicitDry) {
+      const eta = addFilingBufferDays(cleanExplicitDry, 10);
+      return { destinationDate: cleanExplicitDry, eta };
+    }
     return { destinationDate: 'Pending', eta: 'Pending' };
   }
   const cleanPort = portDate.slice(0, 10);
   if (isRailOut) {
-    const destDate = addFilingBufferDays(cleanPort, 10);
+    const destDate = cleanExplicitDry || addFilingBufferDays(cleanPort, 10);
     const eta = addFilingBufferDays(destDate, 10);
     return { destinationDate: destDate, eta };
   } else {
-    const eta = addFilingBufferDays(cleanPort, 12);
+    const eta = addFilingBufferDays(cleanPort, 15);
     return { destinationDate: cleanPort, eta };
   }
 }

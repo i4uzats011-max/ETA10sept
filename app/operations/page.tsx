@@ -830,8 +830,8 @@ export default function OperationsPortalPage() {
         const d = new Date(dStr);
         return isNaN(d.getTime()) ? 0 : d.getTime();
       };
-      const dateA = parseDateSafe(a.destinationDate || a.eta || a.rawEta);
-      const dateB = parseDateSafe(b.destinationDate || b.eta || b.rawEta);
+      const dateA = parseDateSafe(a.eta || a.destinationDate || a.rawEta);
+      const dateB = parseDateSafe(b.eta || b.destinationDate || b.rawEta);
       if (dateA && dateB) return dateA - dateB;
       if (dateA && !dateB) return -1;
       if (!dateA && dateB) return 1;
@@ -1450,13 +1450,6 @@ export default function OperationsPortalPage() {
                                 <p className="font-bold text-blue-950 text-xs leading-snug">
                                   This is the final destination ({portInfo.finalDest}). Reaching by {milestones.predictedDate}.
                                 </p>
-                                {c.eta && c.eta !== milestones.predictedDate && (
-                                  <div className="text-[11px] font-semibold text-blue-900 mt-1 flex items-center gap-1 bg-white/70 px-2 py-0.5 rounded border border-blue-200/60">
-                                    <span>📦</span>
-                                    <span>Customs Clearance (+10d):</span>
-                                    <strong className="text-orange-700 font-bold font-mono">{c.eta}</strong>
-                                  </div>
-                                )}
                               </div>
                             ) : (
                               <div className="bg-amber-50/90 border border-amber-300 rounded-xl p-2.5 text-xs space-y-1.5 shadow-2xs">
@@ -1774,13 +1767,6 @@ export default function OperationsPortalPage() {
                                       <p className="font-bold text-blue-950 text-xs leading-snug">
                                         This is the final destination ({portInfo.finalDest}). Reaching by {milestones.predictedDate}.
                                       </p>
-                                      {c.eta && c.eta !== milestones.predictedDate && (
-                                        <div className="text-[11px] font-semibold text-blue-900 mt-1 flex items-center gap-1 bg-white/70 px-2 py-0.5 rounded border border-blue-200/60">
-                                          <span>📦</span>
-                                          <span>Customs Clearance (+10d):</span>
-                                          <strong className="text-orange-700 font-bold font-mono">{c.eta}</strong>
-                                        </div>
-                                      )}
                                     </div>
                                   ) : (
                                     <div className="bg-amber-50/90 border border-amber-300 rounded-lg p-2 text-xs shadow-2xs space-y-1">

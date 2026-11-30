@@ -552,12 +552,12 @@ export async function resolveLiveReceiptsForTrackingDoc(
 
         const receiptDate = s.date || whDoc?.date || s.createdAt || whDoc?.createdAt;
 
-        // Live ETA resolution: Container ETA -> Shipment ETA -> Entry ETA
+        // Live ETA resolution: prioritize Container ETA -> Shipment ETA -> Destination Date -> Entry ETA
         let liveEta =
-          cDoc?.destinationDate ||
           cDoc?.eta ||
-          s.destinationDate ||
+          cDoc?.destinationDate ||
           s.eta ||
+          s.destinationDate ||
           entry.eta ||
           null;
 

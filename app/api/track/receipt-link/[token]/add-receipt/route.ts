@@ -133,7 +133,7 @@ export async function POST(
         cbm: String(w.volume || primaryShipment?.volume || '0').trim(),
         weight: String(w.weight || primaryShipment?.weight || '-').trim(),
         containerNo: String(primaryShipment?.container || 'In Warehouse (Not Loaded)').trim(),
-        eta: String(primaryShipment?.destinationDate || primaryShipment?.eta || '').trim(),
+        eta: String(primaryShipment?.eta || primaryShipment?.destinationDate || '').trim(),
         status: String(primaryShipment?.status || 'Received in Warehouse').trim()
       });
     }
@@ -172,7 +172,7 @@ export async function POST(
           cbm: String(first.volume || '0').trim(),
           weight: String(first.weight || '-').trim(),
           containerNo: String(first.container || 'In Warehouse (Not Loaded)').trim(),
-          eta: String(first.destinationDate || first.eta || '').trim(),
+          eta: String(first.eta || first.destinationDate || '').trim(),
           status: String(first.status || 'In Transit').trim()
         });
       }

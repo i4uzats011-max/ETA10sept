@@ -342,13 +342,21 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 7. Filter mismatch items by Category and Search Query
+    // 7. Filter mismatch items by Category (supports single OR comma-separated multi-select) and Search Query
     let filteredItems = allEvaluatedItems;
 
     if (selectedCategory !== 'ALL') {
-      filteredItems = filteredItems.filter(
-        (i) => i.categoryGroup === selectedCategory || i.category === selectedCategory
-      );
+      const selectedList = selectedCategory
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s && s !== 'ALL');
+
+      if (selectedList.length > 0) {
+        const selectedSet = new Set(selectedList);
+        filteredItems = filteredItems.filter(
+          (i) => selectedSet.has(i.categoryGroup) || selectedSet.has(i.category)
+        );
+      }
     }
 
     if (searchQuery) {

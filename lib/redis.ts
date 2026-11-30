@@ -290,7 +290,9 @@ export async function deleteCache(key: string): Promise<boolean> {
 export async function invalidateContainerCache(container: string): Promise<boolean> {
   if (!container) return false;
   const clean = String(container).toLowerCase().replace(/[^a-z0-9]/g, '');
-  return await deleteCache(`public:track:container:${clean}`);
+  const r1 = await deleteCache(`public:track:container:${clean}`);
+  const r2 = await deleteCache(`public:track:container:v2:${clean}`);
+  return r1 && r2;
 }
 
 /**

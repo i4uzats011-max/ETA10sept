@@ -50,7 +50,7 @@ export async function GET(req: NextRequest) {
         if (!isNaN(q)) totalQty += q;
       }
 
-      const effectiveEta = c.destinationDate || c.eta || 'Pending';
+      const effectiveEta = (c.eta && c.eta !== 'N/A' && c.eta !== 'Pending') ? c.eta : (c.destinationDate || 'Pending');
       const hasValidEta = effectiveEta && effectiveEta !== 'Pending' && effectiveEta !== 'N/A';
       const rawEtaUpdated = c.etaUpdatedAt || c.lastApiSync || (hasValidEta ? c.updatedAt : null);
       const etaUpdatedAt = rawEtaUpdated ? new Date(rawEtaUpdated).toISOString() : null;
@@ -382,7 +382,7 @@ export async function POST(req: NextRequest) {
           : Array.isArray(whReceipt.goodsItems) && whReceipt.goodsItems.length > 0
           ? whReceipt.goodsItems
           : [],
-        eta: targetContainer.destinationDate || targetContainer.eta || 'Pending',
+        eta: targetContainer.eta || targetContainer.destinationDate || 'Pending',
         status: initialShipmentStatus,
         uploadedAt: new Date(),
       });
@@ -479,7 +479,7 @@ export async function POST(req: NextRequest) {
         quantity: qtyToLoad,
         warehouse: whReceipt.warehouse,
         itemName: loadedEnglish || whReceipt.english || whReceipt.commodity,
-        eta: targetContainer.destinationDate || targetContainer.eta,
+        eta: targetContainer.eta || targetContainer.destinationDate,
       }).catch((err) => console.error('[LoadingPlan] Web push loaded error:', err));
 
       notifyTelegramOfGoodsLoaded({
@@ -489,7 +489,7 @@ export async function POST(req: NextRequest) {
         quantity: qtyToLoad,
         warehouse: whReceipt.warehouse,
         itemName: loadedEnglish || whReceipt.english || whReceipt.commodity,
-        eta: targetContainer.destinationDate || targetContainer.eta,
+        eta: targetContainer.eta || targetContainer.destinationDate,
       }).catch((err) => console.error('[LoadingPlan] Telegram loaded error:', err));
 
       return NextResponse.json({

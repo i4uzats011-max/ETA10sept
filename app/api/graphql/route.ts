@@ -357,7 +357,7 @@ function createRootResolver(req: NextRequest) {
 
       const containerEtaMap = new Map<string, string>();
       containerDocs.forEach((c: any) => {
-        const eta = c.destinationDate && c.destinationDate !== 'N/A' ? c.destinationDate : c.eta;
+        const eta = c.eta && c.eta !== 'N/A' && c.eta !== 'Pending' && c.eta !== '—' ? c.eta : c.destinationDate;
         if (eta && eta !== 'N/A' && eta !== 'Pending') {
           containerEtaMap.set(c.container.toLowerCase().trim(), eta);
         }
@@ -370,7 +370,7 @@ function createRootResolver(req: NextRequest) {
         const fallbackDoc = containerDocs.find(
           (cd: any) => cd.container.toLowerCase().replace(/[-\s]/g, '') === cClean.replace(/[-\s]/g, '')
         );
-        const containerEta = directEta || fallbackDoc?.destinationDate || fallbackDoc?.eta || '';
+        const containerEta = directEta || (fallbackDoc?.eta && fallbackDoc.eta !== 'N/A' && fallbackDoc.eta !== 'Pending' ? fallbackDoc.eta : fallbackDoc?.destinationDate) || '';
 
         const resolvedEta =
           s.eta && s.eta !== 'N/A' && s.eta !== 'Pending'
@@ -402,10 +402,12 @@ function createRootResolver(req: NextRequest) {
             : null;
 
         const rawActualEta =
-          (fallbackDoc?.destinationDate && fallbackDoc.destinationDate !== 'N/A' && fallbackDoc.destinationDate !== 'Pending')
-            ? fallbackDoc.destinationDate
+          (fallbackDoc?.eta && fallbackDoc.eta !== 'N/A' && fallbackDoc.eta !== 'Pending')
+            ? fallbackDoc.eta
             : (resolvedEta && resolvedEta !== 'N/A' && resolvedEta !== 'Pending')
             ? resolvedEta
+            : (fallbackDoc?.destinationDate && fallbackDoc.destinationDate !== 'N/A' && fallbackDoc.destinationDate !== 'Pending')
+            ? fallbackDoc.destinationDate
             : (s.destinationDate && s.destinationDate !== 'N/A' && s.destinationDate !== 'Pending')
             ? s.destinationDate
             : (rawPortDate && rawPortDate !== 'N/A' && rawPortDate !== 'Pending')
@@ -543,10 +545,10 @@ function createRootResolver(req: NextRequest) {
           : null;
 
       const rawActualEta =
-        target.destinationDate && target.destinationDate !== 'N/A' && target.destinationDate !== 'Pending'
-          ? target.destinationDate
-          : target.eta && target.eta !== 'N/A' && target.eta !== 'Pending'
+        target.eta && target.eta !== 'N/A' && target.eta !== 'Pending'
           ? target.eta
+          : target.destinationDate && target.destinationDate !== 'N/A' && target.destinationDate !== 'Pending'
+          ? target.destinationDate
           : rawPortDate && rawPortDate !== 'N/A' && rawPortDate !== 'Pending'
           ? rawPortDate
           : 'Pending';
@@ -777,7 +779,7 @@ function createRootResolver(req: NextRequest) {
           isFinalized: Boolean(c.isFinalized || (c.containerNumber && c.containerNumber.trim().length > 0)),
           finalizedAt: c.finalizedAt ? new Date(c.finalizedAt).toISOString() : null,
           allottedActualAt: c.allottedActualAt ? new Date(c.allottedActualAt).toISOString() : null,
-          eta: c.destinationDate || c.eta || 'Pending',
+          eta: (c.eta && c.eta !== 'N/A' && c.eta !== 'Pending') ? c.eta : (c.destinationDate || 'Pending'),
           destinationDate: c.destinationDate || c.eta || 'N/A',
           status: c.status || 'Pending',
           totalQuantity: totalQ || c.totalQuantity || 0,
@@ -837,7 +839,7 @@ function createRootResolver(req: NextRequest) {
         isFinalized: Boolean(c.isFinalized || (c.containerNumber && c.containerNumber.trim().length > 0)),
         finalizedAt: c.finalizedAt ? new Date(c.finalizedAt).toISOString() : null,
         allottedActualAt: c.allottedActualAt ? new Date(c.allottedActualAt).toISOString() : null,
-        eta: c.destinationDate || c.eta || 'Pending',
+        eta: (c.eta && c.eta !== 'N/A' && c.eta !== 'Pending') ? c.eta : (c.destinationDate || 'Pending'),
         destinationDate: c.destinationDate || c.eta || 'N/A',
         status: c.status || 'Pending',
         totalQuantity: totalQ || c.totalQuantity || 0,
@@ -1132,7 +1134,7 @@ function createRootResolver(req: NextRequest) {
         warehouse: whReceipt.warehouse || targetContainer.warehouse || 'China Warehouse',
         warehouseEntry: whReceipt.warehouseEntry || '',
         date: whReceipt.date || '',
-        eta: targetContainer.destinationDate || targetContainer.eta || 'Pending',
+        eta: targetContainer.eta || targetContainer.destinationDate || 'Pending',
         etaUpdatedAt: targetContainer.etaUpdatedAt || targetContainer.lastApiSync || null,
         status: initialStatus,
         uploadedAt: new Date(),
@@ -1307,7 +1309,7 @@ export async function POST(req: NextRequest) {
     // "ony save in case of search by co memory public search by 'container': only"
     let publicCacheKey: string | null = null;
     if (isPublicContainerSearch && variables?.container) {
-      publicCacheKey = `public:track:container:${String(variables.container).toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+      publicCacheKey = `public:track:container:v2:${String(variables.container).toLowerCase().replace(/[^a-z0-9]/g, '')}`;
     }
 
     if (publicCacheKey) {
@@ -1350,8 +1352,8 @@ export async function POST(req: NextRequest) {
         const evalResult = evaluateContainerEtaTTL(etaForTTL);
 
         const cleanQueryKey = publicCacheKey;
-        const aliasKey = containerData.container ? `public:track:container:${String(containerData.container).toLowerCase().replace(/[^a-z0-9]/g, '')}` : null;
-        const carrierKey = containerData.containerNumber ? `public:track:container:${String(containerData.containerNumber).toLowerCase().replace(/[^a-z0-9]/g, '')}` : null;
+        const aliasKey = containerData.container ? `public:track:container:v2:${String(containerData.container).toLowerCase().replace(/[^a-z0-9]/g, '')}` : null;
+        const carrierKey = containerData.containerNumber ? `public:track:container:v2:${String(containerData.containerNumber).toLowerCase().replace(/[^a-z0-9]/g, '')}` : null;
 
         if (containerData?.isDelivered || !evalResult.shouldCache) {
           // If container is marked delivered OR (ETA + 5 days) < today, do not save in cache & remove if present

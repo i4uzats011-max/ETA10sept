@@ -85,7 +85,7 @@ export async function GET(req: NextRequest) {
       destinationDate: effectiveDestDate,
       eta: effectiveEta,
       isRailOut: isRail,
-      etaBufferDays: doc.etaBufferDays ?? (isRail ? 20 : 12),
+      etaBufferDays: doc.etaBufferDays ?? (isRail ? 20 : 15),
       etaUpdatedAt: rawEtaUpdated ? new Date(rawEtaUpdated).toISOString() : null,
       lastApiSync: doc.lastApiSync ? new Date(doc.lastApiSync).toISOString() : null,
       status: doc.status || 'In Transit',

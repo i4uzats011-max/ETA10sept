@@ -46,8 +46,8 @@ export interface IAgentTrackResult {
   ldbMessage?: string;
 
   // ETA Calculation:
-  // - Sea Port Final: Sea Port Date + 12d
-  // - Rail Out Required: Sea Port Date + 10d (reach ICD) + 10d (clearance) = +20d total
+  // - Sea Port Final (no rail out): Sea Port Date + 15d
+  // - Rail Out Required: Sea Port Date + 10d (reach Dry Port/ICD) + 10d = Dry Port Date + 10d (+20d total from Sea Port)
   dbEta: string;
   suggestedEta: string;
   suggestedDestinationDate?: string;
@@ -369,15 +369,14 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
       }
 
       // ETA Calculation Rules (User Directive):
-      // Rule 1: When Sea Port is the Final Destination => Sea Port Date + 12 Days.
-      // Rule 2: When Rail Out is required to Final Destination (Inland ICD) =>
-      //         Container reaches Final Destination (ICD) by rail: destinationDate = Sea Port Date + 10 Days.
-      //         After reaching Final Destination, add 10 days for customs clearance:
-      //         suggestedEta = destinationDate + 10 Days (= Sea Port Date + 20 Days).
+      // Rule 1: When Sea Port is Final Destination (not required rail out) => Sea Port Date + 15 Days.
+      // Rule 2: When Rail Out is required from Sea Port to Dry Port for Final Destination =>
+      //         Container reaches Dry Port (destinationDate = Sea Port Date + 10 Days).
+      //         ETA = Dry Port Date + 10 Days (= Sea Port Date + 20 Days).
       const isRailOutRequired = isRailOutDestination(c.shippedTo || fullRoute, c.remarks, ldbData);
       const railTransitBufferDays = isRailOutRequired ? 10 : 0;
-      const clearanceBufferDays = isRailOutRequired ? 10 : 12;
-      const totalBufferDays = railTransitBufferDays + clearanceBufferDays; // 20 days if railed out, 12 days if Sea Port final
+      const clearanceBufferDays = isRailOutRequired ? 10 : 15;
+      const totalBufferDays = railTransitBufferDays + clearanceBufferDays; // 20 days if railed out, 15 days if Sea Port final
 
       let suggestedDestDate = 'Pending';
       let suggestedEta = 'Pending';
@@ -673,15 +672,14 @@ export async function trackSingleContainer(targetContainerNo: string): Promise<I
   const lessorWarning = isLessor ? `Equipment Lessor Box (${c.shippingLine}): Ocean carrier operating on China-to-India lane requires B/L verification.` : undefined;
 
   // ETA Calculation Rules (User Directive):
-  // Rule 1: When Sea Port is the Final Destination => Sea Port Date + 12 Days.
-  // Rule 2: When Rail Out is required to Final Destination (Inland ICD) =>
-  //         Container reaches Final Destination (ICD) by rail: destinationDate = Sea Port Date + 10 Days.
-  //         After reaching Final Destination, add 10 days for customs clearance:
-  //         suggestedEta = destinationDate + 10 Days (= Sea Port Date + 20 Days).
+  // Rule 1: When Sea Port is Final Destination (not required rail out) => Sea Port Date + 15 Days.
+  // Rule 2: When Rail Out is required from Sea Port to Dry Port for Final Destination =>
+  //         Container reaches Dry Port (destinationDate = Sea Port Date + 10 Days).
+  //         ETA = Dry Port Date + 10 Days (= Sea Port Date + 20 Days).
   const isRailOutRequired = isRailOutDestination(c.shippedTo || fullRoute, c.remarks, ldbData);
   const railTransitBufferDays = isRailOutRequired ? 10 : 0;
-  const clearanceBufferDays = isRailOutRequired ? 10 : 12;
-  const totalBufferDays = railTransitBufferDays + clearanceBufferDays; // 20 days if railed out, 12 days if Sea Port final
+  const clearanceBufferDays = isRailOutRequired ? 10 : 15;
+  const totalBufferDays = railTransitBufferDays + clearanceBufferDays; // 20 days if railed out, 15 days if Sea Port final
 
   let suggestedDestDate = 'Pending';
   let suggestedEta = 'Pending';
@@ -816,10 +814,10 @@ export async function confirmAgentPortDate(
   c.rawEta = confirmedPortDate;
 
   // 2. Set ETA according to User Rules:
-  // - Sea Port Final Destination: Sea Port Date + 12 days clearance => ETA = Port Date + 12 days.
-  // - Rail Out to Final Destination (Inland ICD):
-  //     Container reaches Final Destination (ICD): destinationDate = Sea Port Date + 10 days.
-  //     Customs clearance after reaching Final Destination: ETA = destinationDate + 10 days (= Sea Port Date + 20 days).
+  // - Sea Port Final Destination (rail out not required): Sea Port Date + 15 days => ETA = Port Date + 15 days.
+  // - Rail Out to Final Destination (Dry Port / ICD):
+  //     Container reaches Dry Port (destinationDate): Sea Port Date + 10 days.
+  //     Customer Delivery ETA: ETA = Dry Port Date + 10 days (= Sea Port Date + 20 days).
   const isRailOutRequired = isRailOutDestination(c.shippedTo || updates?.destinationPort, c.remarks);
 
   let calculatedDestDate = c.destinationDate || 'Pending';
@@ -828,22 +826,22 @@ export async function confirmAgentPortDate(
   const pd = new Date(confirmedPortDate);
   if (!isNaN(pd.getTime())) {
     if (!isRailOutRequired) {
-      // Rule 1: Sea Port is Final Destination => Port Date + 12 Days
-      const etaDate = new Date(pd.getTime() + 12 * 86400000);
+      // Rule 1: Sea Port is Final Destination => Port Date + 15 Days
+      const etaDate = new Date(pd.getTime() + 15 * 86400000);
       calculatedDestDate = confirmedPortDate;
       calculatedEta = etaDate.toISOString().slice(0, 10);
-      c.etaChangeMessage = `ETA updated to ${calculatedEta} (Sea Port Final Destination: Port Date ${confirmedPortDate} + 12d clearance)`;
+      c.etaChangeMessage = `ETA updated to ${calculatedEta} (Sea Port Final Destination: Port Date ${confirmedPortDate} + 15d)`;
     } else {
-      // Rule 2: Rail Out Required to Final Destination (ICD)
-      // Reaches Final Destination (ICD) in 10 days from Sea Port discharge
+      // Rule 2: Rail Out Required to Final Destination (Dry Port / ICD)
+      // Reaches Dry Port (destinationDate) in 10 days from Sea Port discharge
       const reachDestDate = new Date(pd.getTime() + 10 * 86400000);
       calculatedDestDate = reachDestDate.toISOString().slice(0, 10);
 
-      // Customs clearance after reaching Final Destination (+10 days)
+      // Dry Port Date + 10 days = Customer Delivery ETA
       const etaDate = new Date(reachDestDate.getTime() + 10 * 86400000);
       calculatedEta = etaDate.toISOString().slice(0, 10);
 
-      c.etaChangeMessage = `ETA updated to ${calculatedEta} (Reaching Final Destination ${calculatedDestDate} + 10d clearance: total 20d from Sea Port Date ${confirmedPortDate})`;
+      c.etaChangeMessage = `ETA updated to ${calculatedEta} (Dry Port ${calculatedDestDate} + 10d: total 20d from Sea Port Date ${confirmedPortDate})`;
     }
 
     if (c.eta && c.eta !== 'Pending' && c.eta !== calculatedEta) {

@@ -89,8 +89,8 @@ export async function POST(req: NextRequest) {
     const isRail = isRailOutDestination(effectiveShippedTo, existingRemarks);
 
     // Calculate dates according to logistics rule:
-    // 1. Sea Port Final Destination => Sea Port Date + 12 days
-    // 2. Rail Out Destination (Inland ICD) => Reaching ICD = Port Date + 10d, Customs Clearance ETA = Reaching ICD + 10d (= Port Date + 20d)
+    // 1. Sea Port Final Destination (rail out not required) => Sea Port Date + 15 days
+    // 2. Rail Out Destination (Dry Port / ICD) => Dry Port Date = Port Date + 10d, ETA = Dry Port Date + 10d (= Port Date + 20d)
     let targetDestDate = inputDestDate;
     let targetEta = inputManualEta;
 
@@ -106,10 +106,10 @@ export async function POST(req: NextRequest) {
         targetDestDate = addFilingBufferDays(targetEta, -10);
       }
     } else {
-      // Direct Sea Port final destination
+      // Direct Sea Port final destination (not required rail out)
       if (inputActualEta) {
         if (!targetDestDate) targetDestDate = inputActualEta;
-        if (!targetEta) targetEta = addFilingBufferDays(inputActualEta, 12);
+        if (!targetEta) targetEta = addFilingBufferDays(inputActualEta, 15);
       } else if (targetEta && !targetDestDate) {
         targetDestDate = targetEta;
       }
@@ -151,7 +151,7 @@ export async function POST(req: NextRequest) {
       updateFields.eta = targetEta;
     }
     if (etaBufferDays !== undefined) {
-      updateFields.etaBufferDays = Number(etaBufferDays) || (isRail ? 20 : 12);
+      updateFields.etaBufferDays = Number(etaBufferDays) || (isRail ? 20 : 15);
     }
     if (status && status.trim()) {
       updateFields.status = status.trim();

@@ -96,7 +96,7 @@ export async function GET(req: NextRequest) {
       // Transaction is uniquely identified by: Receipt No. + Marka + Warehouse Name!
       shipments.forEach((s) => {
         const cDoc = containerMap.get((s.container || '').toLowerCase().trim());
-        const liveEta = cDoc?.destinationDate || cDoc?.eta || s.destinationDate || s.eta || '';
+        const liveEta = cDoc?.eta || cDoc?.destinationDate || s.eta || s.destinationDate || '';
         const liveStatus = cDoc?.isDelivered ? 'Delivered' : (s.isDelivered ? 'Delivered' : (cDoc?.status || s.status || 'In Transit'));
         const sWh = (s.warehouse || '').toUpperCase().trim();
         const sMarka = (s.mainMarka || s.subMarka || s.party || markaQuery).toUpperCase().trim();
@@ -266,7 +266,7 @@ export async function GET(req: NextRequest) {
 
       for (const s of shipments) {
         const cDoc = containerMap.get((s.container || '').toLowerCase().trim());
-        const liveEta = cDoc?.destinationDate || cDoc?.eta || s.destinationDate || s.eta || '';
+        const liveEta = cDoc?.eta || cDoc?.destinationDate || s.eta || s.destinationDate || '';
         const liveStatus = cDoc?.isDelivered ? 'Delivered' : (s.isDelivered ? 'Delivered' : (cDoc?.status || s.status || 'In Transit'));
 
         // Match corresponding warehouse receipt

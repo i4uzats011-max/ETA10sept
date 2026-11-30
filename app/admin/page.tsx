@@ -572,7 +572,7 @@ export default function AdminDashboardPage() {
         // Priority for Manual Grace Date (Customer Delivery ETA):
         // 1. data.eta (Customs clearance customer delivery ETA)
         // 2. data.destinationDate (if eta not present)
-        // 3. Auto-calculated based on user rules (Rail-out: Port + 20d; Sea Port: Port + 12d)
+        // 3. Auto-calculated based on user rules (Rail-out: Port + 20d; Sea Port: Port + 15d)
         let resolvedGraceDate = '';
         if (data.eta && data.eta !== 'Pending' && data.eta !== 'N/A' && data.eta !== '—') {
           resolvedGraceDate = data.eta;
@@ -2506,7 +2506,7 @@ export default function AdminDashboardPage() {
                       setManualActualEtaDate(val);
                       if (applyFilingBuffer && (!manualGraceEtaDate || manualGraceEtaDate === manualActualEtaDate)) {
                         const isRail = isRailOutDestination(manualShippedTo, containerRemarks);
-                        const autoDays = isRail ? 20 : 12;
+                        const autoDays = isRail ? 20 : 15;
                         setManualBufferDays(autoDays);
                         const calcEta = addFilingBufferDays(val, autoDays);
                         setManualGraceEtaDate(calcEta);
@@ -2563,16 +2563,16 @@ export default function AdminDashboardPage() {
                       type="button"
                       onClick={() => {
                         if (manualActualEtaDate) {
-                          setManualBufferDays(12);
-                          const dateWith12 = addFilingBufferDays(manualActualEtaDate, 12);
-                          setManualGraceEtaDate(dateWith12);
-                          setManualEtaDateInput(dateWith12);
+                          setManualBufferDays(15);
+                          const dateWith15 = addFilingBufferDays(manualActualEtaDate, 15);
+                          setManualGraceEtaDate(dateWith15);
+                          setManualEtaDateInput(dateWith15);
                         }
                       }}
                       className="px-2 py-0.5 rounded bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-300 text-[10px] font-bold transition shadow-2xs"
-                      title="Direct Sea Port Route: Port Arrival + 12 Days Clearance"
+                      title="Direct Sea Port Route: Sea Port Date + 15 Days"
                     >
-                      +12d (Sea Port: 12d Clearance)
+                      +15d (Sea Port: +15d ETA)
                     </button>
                     <button
                       type="button"
@@ -2629,7 +2629,7 @@ export default function AdminDashboardPage() {
                     <div className="p-2.5 bg-sky-50 border border-sky-200 rounded-xl text-[11px] text-sky-950 flex items-start sm:items-center gap-2 mt-2 shadow-2xs">
                       <Anchor className="w-4 h-4 text-sky-600 shrink-0 mt-0.5 sm:mt-0" />
                       <div>
-                        <span className="font-bold text-sky-900">Direct Sea Port Route:</span> Carrier Port ({manualActualEtaDate ? formatGlobalDate(manualActualEtaDate) : 'Port Date'}) + <strong>12 Days Customs Clearance</strong> ({manualActualEtaDate ? formatGlobalDate(addFilingBufferDays(manualActualEtaDate, 12)) : '+12d ETA'}).
+                        <span className="font-bold text-sky-900">Direct Sea Port Route:</span> Carrier Port ({manualActualEtaDate ? formatGlobalDate(manualActualEtaDate) : 'Port Date'}) + <strong>15 Days</strong> ({manualActualEtaDate ? formatGlobalDate(addFilingBufferDays(manualActualEtaDate, 15)) : '+15d ETA'}).
                       </div>
                     </div>
                   )}
