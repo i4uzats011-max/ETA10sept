@@ -181,6 +181,11 @@ interface BillItem {
   autoCancelReasonCode?: string;
   autoCancelRemarks?: string;
   autoCancelExecuted?: boolean;
+  autoExtendScheduledAt?: string | null;
+  autoExtendRemainingDistance?: number;
+  autoExtendReasonCode?: number;
+  autoExtendRemarks?: string;
+  autoExtendExecuted?: boolean;
   destination?: string;
   deliveryAddressTitle?: string;
 
@@ -6707,30 +6712,45 @@ export default function BillerPortalPage() {
                 </button>
               </div>
 
-              <div className="flex bg-slate-950 border border-slate-800 rounded-xl p-1 text-xs font-semibold">
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="flex bg-slate-950 border border-slate-800 rounded-xl p-1 text-xs font-semibold">
+                  <button
+                    onClick={() => setStatusFilter('all')}
+                    className={`px-3 py-1 rounded-lg transition ${
+                      statusFilter === 'all' ? 'bg-amber-500 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    All ({bills.length})
+                  </button>
+                  <button
+                    onClick={() => setStatusFilter('pending')}
+                    className={`px-3 py-1 rounded-lg transition ${
+                      statusFilter === 'pending' ? 'bg-amber-500 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Awaiting Dispatch ({metrics.pendingCount})
+                  </button>
+                  <button
+                    onClick={() => setStatusFilter('dispatched')}
+                    className={`px-3 py-1 rounded-lg transition ${
+                      statusFilter === 'dispatched' ? 'bg-amber-500 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Dispatched ({bills.length - metrics.pendingCount})
+                  </button>
+                </div>
+
                 <button
-                  onClick={() => setStatusFilter('all')}
-                  className={`px-3 py-1 rounded-lg transition ${
-                    statusFilter === 'all' ? 'bg-amber-500 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'
-                  }`}
+                  type="button"
+                  onClick={() => {
+                    setCancelTimerTargetBill(null);
+                    setShowCancelTimerModal(true);
+                  }}
+                  className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-amber-500/20 via-orange-500/20 to-emerald-500/20 hover:from-amber-500/30 hover:to-emerald-500/30 border border-amber-500/50 text-amber-300 text-xs font-black transition flex items-center space-x-1.5 shadow"
+                  title="Manage E-Way Bills: Select any bill to view details, auto-cancel or auto-extend"
                 >
-                  All ({bills.length})
-                </button>
-                <button
-                  onClick={() => setStatusFilter('pending')}
-                  className={`px-3 py-1 rounded-lg transition ${
-                    statusFilter === 'pending' ? 'bg-amber-500 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Awaiting Dispatch ({metrics.pendingCount})
-                </button>
-                <button
-                  onClick={() => setStatusFilter('dispatched')}
-                  className={`px-3 py-1 rounded-lg transition ${
-                    statusFilter === 'dispatched' ? 'bg-amber-500 text-slate-950 font-bold' : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Dispatched ({bills.length - metrics.pendingCount})
+                  <Clock className="w-3.5 h-3.5 text-amber-400 animate-pulse" />
+                  <span>🤖 E-Way AI Agent</span>
                 </button>
               </div>
             </div>
@@ -7063,21 +7083,35 @@ export default function BillerPortalPage() {
                             </button>
                           )}
 
-                          {/* Cancellation Time Limit Button */}
+                          {/* Cancellation & Extension Time Limit Button */}
                           {b.eWayBillNo && (
                             <button
                               type="button"
                               onClick={() => handleOpenCancelTimerModal(b)}
-                              title={b.autoCancelScheduledAt ? `Auto-cancel scheduled for ${formatScheduledDateTime(b.autoCancelScheduledAt)}` : 'Set E-Way Bill Cancellation Time Limit'}
+                              title={
+                                b.autoCancelScheduledAt
+                                  ? `Auto-cancel scheduled for ${formatScheduledDateTime(b.autoCancelScheduledAt)}`
+                                  : b.autoExtendScheduledAt
+                                  ? `Auto-extend scheduled for ${formatScheduledDateTime(b.autoExtendScheduledAt)}`
+                                  : 'Manage E-Way Bill: View Details, Auto-Cancel or Auto-Extend'
+                              }
                               className={`p-1.5 rounded-lg transition flex items-center space-x-1 border ${
                                 b.autoCancelScheduledAt && !b.autoCancelExecuted && b.eWayBillStatus !== 'CANCELLED'
                                   ? 'bg-amber-950/80 border-amber-500 text-amber-300'
+                                  : b.autoExtendScheduledAt && !b.autoExtendExecuted
+                                  ? 'bg-emerald-950/80 border-emerald-500 text-emerald-300'
                                   : 'bg-slate-800 hover:bg-amber-500/20 text-slate-300 hover:text-amber-400 border-slate-700'
                               }`}
                             >
-                              <Clock className={`w-3.5 h-3.5 ${b.autoCancelScheduledAt && !b.autoCancelExecuted && b.eWayBillStatus !== 'CANCELLED' ? 'text-amber-400 animate-pulse' : 'text-slate-400'}`} />
+                              <Clock className={`w-3.5 h-3.5 ${
+                                (b.autoCancelScheduledAt || b.autoExtendScheduledAt) && b.eWayBillStatus !== 'CANCELLED' ? 'text-amber-400 animate-pulse' : 'text-slate-400'
+                              }`} />
                               <span className="text-[9px] font-bold">
-                                {b.autoCancelScheduledAt && !b.autoCancelExecuted && b.eWayBillStatus !== 'CANCELLED' ? 'TIMER' : 'LIMIT'}
+                                {b.autoCancelScheduledAt && !b.autoCancelExecuted && b.eWayBillStatus !== 'CANCELLED'
+                                  ? 'CANCEL'
+                                  : b.autoExtendScheduledAt && !b.autoExtendExecuted
+                                  ? 'EXTEND'
+                                  : 'AGENT'}
                               </span>
                             </button>
                           )}
@@ -7255,19 +7289,36 @@ export default function BillerPortalPage() {
                       </button>
                     )}
 
-                    {/* Cancellation Limit Timer */}
+                    {/* Cancellation & Extension Limit Timer */}
                     {b.eWayBillNo && (
                       <button
                         type="button"
                         onClick={() => handleOpenCancelTimerModal(b)}
+                        title={
+                          b.autoCancelScheduledAt
+                            ? `Auto-cancel scheduled for ${formatScheduledDateTime(b.autoCancelScheduledAt)}`
+                            : b.autoExtendScheduledAt
+                            ? `Auto-extend scheduled for ${formatScheduledDateTime(b.autoExtendScheduledAt)}`
+                            : 'Manage E-Way Bill: View Details, Auto-Cancel or Auto-Extend'
+                        }
                         className={`py-2 px-2.5 rounded-xl border text-xs font-bold transition flex items-center justify-center space-x-1 active:scale-95 ${
                           b.autoCancelScheduledAt && !b.autoCancelExecuted && b.eWayBillStatus !== 'CANCELLED'
                             ? 'bg-amber-950/80 border-amber-500 text-amber-300'
+                            : b.autoExtendScheduledAt && !b.autoExtendExecuted
+                            ? 'bg-emerald-950/80 border-emerald-500 text-emerald-300'
                             : 'bg-slate-800 hover:bg-amber-500/20 text-slate-300 hover:text-amber-400 border-slate-700'
                         }`}
                       >
-                        <Clock className={`w-3.5 h-3.5 ${b.autoCancelScheduledAt && !b.autoCancelExecuted && b.eWayBillStatus !== 'CANCELLED' ? 'text-amber-400 animate-pulse' : 'text-slate-400'}`} />
-                        <span>{b.autoCancelScheduledAt && !b.autoCancelExecuted && b.eWayBillStatus !== 'CANCELLED' ? 'TIMER' : 'LIMIT'}</span>
+                        <Clock className={`w-3.5 h-3.5 ${
+                          (b.autoCancelScheduledAt || b.autoExtendScheduledAt) && b.eWayBillStatus !== 'CANCELLED' ? 'text-amber-400 animate-pulse' : 'text-slate-400'
+                        }`} />
+                        <span>
+                          {b.autoCancelScheduledAt && !b.autoCancelExecuted && b.eWayBillStatus !== 'CANCELLED'
+                            ? 'CANCEL'
+                            : b.autoExtendScheduledAt && !b.autoExtendExecuted
+                            ? 'EXTEND'
+                            : 'AGENT'}
+                        </span>
                       </button>
                     )}
 
@@ -9640,6 +9691,7 @@ export default function BillerPortalPage() {
         isOpen={showEWayGeneratorModal}
         initialTab={eWayModalTab}
         activeSellerId={selectedSellerId}
+        allBills={bills}
         onOpenSellerModal={(id) => {
           if (id) {
             const found = sellers.find((s) => s._id === id);
@@ -9665,7 +9717,7 @@ export default function BillerPortalPage() {
         }}
       />
 
-      {/* Official Government E-Way Bill Cancellation Time Limit Modal */}
+      {/* Official Government E-Way Bill Cancellation & Validity Extension Time Limit Modal */}
       <EWayCancelTimerModal
         isOpen={showCancelTimerModal}
         onClose={() => {
@@ -9673,17 +9725,24 @@ export default function BillerPortalPage() {
           setCancelTimerTargetBill(null);
         }}
         bill={cancelTimerTargetBill}
-        onSuccess={(billId, scheduledAt) => {
+        allBills={bills}
+        onSuccess={(billId, scheduledAt, actionType) => {
           setBills((prev) =>
-            prev.map((item) =>
-              item._id === billId
-                ? {
-                    ...item,
-                    autoCancelScheduledAt: scheduledAt || null,
-                    autoCancelExecuted: false,
-                  }
-                : item
-            )
+            prev.map((item) => {
+              if (item._id !== billId) return item;
+              if (actionType === 'extend') {
+                return {
+                  ...item,
+                  autoExtendScheduledAt: scheduledAt || null,
+                  autoExtendExecuted: false,
+                };
+              }
+              return {
+                ...item,
+                autoCancelScheduledAt: scheduledAt || null,
+                autoCancelExecuted: false,
+              };
+            })
           );
         }}
       />
