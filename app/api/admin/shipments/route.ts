@@ -6,8 +6,44 @@ import WarehouseReceipt from '@/models/WarehouseReceipt';
 import { isStaffOrAdminAuthenticated, isSuperAdminAuthenticated, getAuthenticatedUser } from '@/lib/auth';
 import { recordEditLog } from '@/lib/auditLog';
 import { translateToEnglish, hasChineseCharacters } from '@/lib/translate';
+import { computeContainerStatus } from '@/lib/containerStatus';
 
 export const dynamic = 'force-dynamic';
+
+async function enrichShipmentsWithContainerStatus(shipments: any[]) {
+  if (!Array.isArray(shipments) || shipments.length === 0) return shipments;
+  const aliases = Array.from(
+    new Set(shipments.map((s) => String(s.container || '').trim()).filter(Boolean))
+  );
+  const containers = aliases.length
+    ? await Container.find({ container: { $in: aliases } })
+        .select('container containerNumber isDelivered deliveryDate status destinationDate eta rawEta portDate shippedTo remarks')
+        .lean()
+    : [];
+  const cMap = new Map<string, any>();
+  for (const c of containers as any[]) {
+    cMap.set(String(c.container || '').toUpperCase().trim(), c);
+  }
+  return shipments.map((s: any) => {
+    const obj = typeof s.toObject === 'function' ? s.toObject() : { ...s };
+    const cDoc = cMap.get(String(obj.container || '').toUpperCase().trim());
+    const computed = computeContainerStatus({
+      container: obj.container || cDoc?.container,
+      containerNumber: obj.containerNumber || cDoc?.containerNumber,
+      isDelivered: Boolean(obj.isDelivered || cDoc?.isDelivered),
+      deliveryDate: obj.deliveryDate || cDoc?.deliveryDate,
+      status: obj.status || cDoc?.status,
+      destinationDate: obj.destinationDate || cDoc?.destinationDate,
+      eta: obj.eta || cDoc?.eta,
+      rawEta: obj.rawEta || cDoc?.rawEta,
+      portDate: obj.portDate || cDoc?.portDate,
+      shippedTo: obj.shippedTo || cDoc?.shippedTo,
+      remarks: cDoc?.remarks || obj.containerRemarks,
+    });
+    obj.status = computed.status;
+    return obj;
+  });
+}
 
 // GET: Returns data for Admin 1 and Admin 2 (Staff)
 export async function GET(req: NextRequest) {
@@ -25,7 +61,8 @@ export async function GET(req: NextRequest) {
 
     if (fetchAll) {
       const limit = limitParam ? Math.min(parseInt(limitParam, 10), 100000) : 25000;
-      const shipments = await Shipment.find({}).sort({ uploadedAt: -1 }).limit(limit);
+      const rawShipments = await Shipment.find({}).sort({ uploadedAt: -1 }).limit(limit).lean();
+      const shipments = await enrichShipmentsWithContainerStatus(rawShipments);
       return NextResponse.json({ shipments, count: shipments.length });
     }
 
@@ -36,7 +73,7 @@ export async function GET(req: NextRequest) {
 
     const regex = new RegExp(searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
 
-    const shipments = await Shipment.find({
+    const rawShipments = await Shipment.find({
       $or: [
         { receipt: regex },
         { container: regex },
@@ -53,8 +90,9 @@ export async function GET(req: NextRequest) {
         { subMarka: regex },
         { date: regex },
       ],
-    }).sort({ uploadedAt: -1 }).limit(limitParam ? Math.min(parseInt(limitParam, 10), 100000) : 5000);
+    }).sort({ uploadedAt: -1 }).limit(limitParam ? Math.min(parseInt(limitParam, 10), 100000) : 5000).lean();
 
+    const shipments = await enrichShipmentsWithContainerStatus(rawShipments);
     return NextResponse.json({ shipments, count: shipments.length });
   } catch (error: any) {
     return NextResponse.json({ error: error?.message || 'Failed to fetch shipments' }, { status: 500 });

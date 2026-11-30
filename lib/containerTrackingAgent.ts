@@ -7,10 +7,13 @@ import { notifyWebPushOfContainerUpdate } from '@/lib/webPushNotifier';
 import { notifySubscribersOfContainerUpdate } from '@/lib/telegramNotifier';
 import {
   addFilingBufferDays,
+  formatGlobalDate,
   isRailOutDestination as isRailOutDestinationUtil,
   calculateRailTransitInfo,
   calculateContainerEtaDates,
 } from '@/lib/dateUtils';
+import { computeContainerStatus, getTodayIstYmd } from '@/lib/containerStatus';
+import { recordEditLog } from '@/lib/auditLog';
 import { recordDailyEtaTrainingSnapshots, buildHistoricalCarrierStats, buildNewsFeatureContext, predictProperEta } from '@/lib/etaPredictionModel';
 
 export { isRailOutDestinationUtil as isRailOutDestination };
@@ -74,10 +77,39 @@ export interface IAgentTrackResult {
   varianceDays: number;
   remarksTimeline: Array<{ date: string; remark: string }>;
   status: 'SUCCESS' | 'FAILED' | 'PENDING';
+  containerStatus?: string;
   failureReason?: string;
   remarksAutoSynced?: boolean;
   lastScrapedAt: Date;
   isConfirmed?: boolean;
+  autoSavedToDb?: boolean;
+  prevDbPortDate?: string;
+  prevDbEta?: string;
+  dailyChange?: {
+    date: string;
+    changedToday: boolean;
+    portDateChanged: boolean;
+    etaChanged: boolean;
+    prevPortDate: string;
+    newPortDate: string;
+    prevEta: string;
+    newEta: string;
+    portDiffDays: number;
+    etaDiffDays: number;
+    note?: string;
+  } | null;
+  recentDailyChanges?: Array<{
+    date: string;
+    changedAt?: string | Date;
+    source?: string;
+    prevPortDate: string;
+    newPortDate: string;
+    prevDestDate?: string;
+    newDestDate?: string;
+    prevEta: string;
+    newEta: string;
+    note?: string;
+  }>;
   mlPredictedPortDate?: string;
   mlPredictedEta?: string;
   mlConfidence?: number;
@@ -434,6 +466,304 @@ function resolveOperatingCarrier(rawNumber: string, dbCarrier: string): string {
   return carrier || 'CMA CGM';
 }
 
+function diffCalendarDays(later?: string, earlier?: string): number {
+  if (!later || !earlier) return 0;
+  const d1 = new Date(later.slice(0, 10));
+  const d2 = new Date(earlier.slice(0, 10));
+  if (isNaN(d1.getTime()) || isNaN(d2.getTime())) return 0;
+  return Math.round((d1.getTime() - d2.getTime()) / 86400000);
+}
+
+/**
+ * Directly persists Agent-calculated Port Date, Dry Port Date, ETA, status,
+ * milestone remarks, daily change entry, and EditLog audit record into DB without confirmation.
+ */
+async function persistAgentUpdateToDb(params: {
+  containerDocLean: any;
+  resolvedPortDate: string;
+  suggestedDestDate: string;
+  suggestedEta: string;
+  reconciliationNote: string;
+  agentLoadDate: string;
+  agentCarrier: string;
+  timelineRemarks: Array<{ date: string; remark: string }>;
+  now: Date;
+}): Promise<{
+  autoSavedToDb: boolean;
+  computedStatus: string;
+  prevDbPortDate: string;
+  prevDbEta: string;
+  dailyChange: IAgentTrackResult['dailyChange'];
+  recentDailyChanges: IAgentTrackResult['recentDailyChanges'];
+}> {
+  const {
+    containerDocLean: c,
+    resolvedPortDate,
+    suggestedDestDate,
+    suggestedEta,
+    reconciliationNote,
+    agentLoadDate,
+    agentCarrier,
+    timelineRemarks,
+    now,
+  } = params;
+
+  const todayIst = getTodayIstYmd();
+  const isEmptyDate = (v?: string) => !v || /^(—|-|n\/a|pending)$/i.test(String(v).trim());
+
+  const prevPort = isEmptyDate(c.portDate) ? (isEmptyDate(c.rawEta) ? 'Pending' : String(c.rawEta).slice(0, 10)) : String(c.portDate).slice(0, 10);
+  const prevDest = isEmptyDate(c.destinationDate) ? 'Pending' : String(c.destinationDate).slice(0, 10);
+  const prevEta = isEmptyDate(c.eta) ? prevDest : String(c.eta).slice(0, 10);
+
+  const newPort = isEmptyDate(resolvedPortDate) ? prevPort : String(resolvedPortDate).slice(0, 10);
+  const newDest = isEmptyDate(suggestedDestDate) ? prevDest : String(suggestedDestDate).slice(0, 10);
+  const newEta = isEmptyDate(suggestedEta) ? prevEta : String(suggestedEta).slice(0, 10);
+
+  const portChanged = newPort !== 'Pending' && newPort !== prevPort;
+  const destChanged = newDest !== 'Pending' && newDest !== prevDest;
+  const etaChanged = newEta !== 'Pending' && newEta !== prevEta;
+  const anyDateChanged = portChanged || destChanged || etaChanged;
+
+  const computedStatus = computeContainerStatus({
+    container: c.container,
+    containerNumber: c.containerNumber,
+    isDelivered: c.isDelivered,
+    deliveryDate: c.deliveryDate,
+    status: c.status,
+    destinationDate: newDest !== 'Pending' ? newDest : c.destinationDate,
+    eta: newEta !== 'Pending' ? newEta : c.eta,
+    rawEta: newPort !== 'Pending' ? newPort : c.rawEta,
+    portDate: newPort !== 'Pending' ? newPort : c.portDate,
+    shippedTo: c.shippedTo,
+    remarks: c.remarks,
+  }).status;
+
+  let existingDailyChanges: any[] = Array.isArray(c.dailyChanges) ? [...c.dailyChanges] : [];
+  let prevDbPortForDisplay = prevPort;
+  let prevDbEtaForDisplay = prevEta;
+
+  try {
+    const containerDoc = await Container.findById(c._id);
+    if (containerDoc) {
+      if (!Array.isArray(containerDoc.remarks)) {
+        containerDoc.remarks = [];
+      }
+      if (!Array.isArray((containerDoc as any).dailyChanges)) {
+        (containerDoc as any).dailyChanges = [];
+      }
+
+      let modifiedDoc = false;
+
+      // 1. Append new milestone remarks
+      for (const r of timelineRemarks) {
+        const exists = containerDoc.remarks.some((existing: any) => existing.date === r.date && existing.remarks === r.remark);
+        if (!exists) {
+          containerDoc.remarks.push({
+            date: r.date,
+            remarks: r.remark,
+            createdAt: now,
+            createdBy: 'Tracking Agent (Timeline)',
+          });
+          modifiedDoc = true;
+        }
+      }
+
+      // 2. Direct DB save of Port Date, Dry Port Date, and ETA without confirmation
+      if (anyDateChanged) {
+        if (portChanged) {
+          containerDoc.portDate = newPort;
+          containerDoc.rawEta = newPort;
+        }
+        if (destChanged) {
+          containerDoc.destinationDate = newDest;
+        }
+        if (etaChanged) {
+          if (prevEta && prevEta !== 'Pending') {
+            containerDoc.previousEta = prevEta;
+          }
+          containerDoc.eta = newEta;
+        }
+        containerDoc.etaUpdatedAt = now;
+        containerDoc.etaChangeMessage = reconciliationNote || `Agent auto-updated Port: ${prevPort} -> ${newPort}, ETA: ${prevEta} -> ${newEta}`;
+        containerDoc.lastModifiedBy = 'Tracking Agent (Auto)';
+        containerDoc.lastModifiedByRole = 'agent';
+
+        // Log exact date change inside Container Remarks with old date -> new date & reason
+        const fmt = (d: string) => (d && d !== 'Pending' ? (formatGlobalDate(d) || d) : 'Pending');
+        const changeParts: string[] = [];
+        if (portChanged) changeParts.push(`Port Date: ${fmt(prevPort)} ➔ ${fmt(newPort)}`);
+        if (destChanged) changeParts.push(`Dry Port: ${fmt(prevDest)} ➔ ${fmt(newDest)}`);
+        if (etaChanged) changeParts.push(`ETA: ${fmt(prevEta)} ➔ ${fmt(newEta)}`);
+        const reasonStr = reconciliationNote || 'Carrier/LDB & Distance-based Route Recalibration';
+        const changeLogRemark = `[Tracking Agent Auto-Update] ${changeParts.join(' | ')} | Reason: ${reasonStr}`;
+
+        const alreadyLoggedSame = containerDoc.remarks.some(
+          (r: any) => r.date === todayIst && r.remarks === changeLogRemark
+        );
+        if (!alreadyLoggedSame) {
+          containerDoc.remarks.push({
+            date: todayIst,
+            remarks: changeLogRemark,
+            createdAt: now,
+            createdBy: 'Tracking Agent (Auto-Update)',
+          });
+        }
+
+        // Upsert today's dailyChanges entry (preserve first baseline of today so net daily delta stays visible)
+        const dailyList: any[] = (containerDoc as any).dailyChanges;
+        const todayIdx = dailyList.findIndex((d: any) => d.date === todayIst);
+        if (todayIdx >= 0) {
+          dailyList[todayIdx] = {
+            ...dailyList[todayIdx],
+            changedAt: now,
+            source: 'Tracking Agent (Auto)',
+            newPortDate: newPort,
+            newDestDate: newDest,
+            newEta: newEta,
+            note: changeParts.join(' | '),
+          };
+        } else {
+          dailyList.push({
+            date: todayIst,
+            changedAt: now,
+            source: 'Tracking Agent (Auto)',
+            prevPortDate: prevPort,
+            newPortDate: newPort,
+            prevDestDate: prevDest,
+            newDestDate: newDest,
+            prevEta: prevEta,
+            newEta: newEta,
+            note: changeParts.join(' | '),
+          });
+        }
+        // Keep last 30 daily change records
+        if (dailyList.length > 30) {
+          (containerDoc as any).dailyChanges = dailyList.slice(-30);
+        }
+        containerDoc.markModified('dailyChanges');
+        modifiedDoc = true;
+      }
+
+      if (containerDoc.status !== computedStatus) {
+        containerDoc.status = computedStatus;
+        modifiedDoc = true;
+      }
+
+      if (!containerDoc.loadingDate && agentLoadDate) {
+        containerDoc.loadingDate = agentLoadDate;
+        containerDoc.startDate = agentLoadDate;
+        modifiedDoc = true;
+      }
+
+      if ((!containerDoc.shippingLine || containerDoc.shippingLine === '—') && agentCarrier) {
+        containerDoc.shippingLine = agentCarrier;
+        modifiedDoc = true;
+      }
+
+      if (modifiedDoc) {
+        await containerDoc.save();
+      }
+      existingDailyChanges = Array.isArray((containerDoc as any).dailyChanges)
+        ? (containerDoc as any).dailyChanges
+        : existingDailyChanges;
+    }
+
+    // 3. Sync Shipment documents & EditLog when dates or status changed
+    if (anyDateChanged || c.status !== computedStatus) {
+      const shipmentUpdates: Record<string, any> = {
+        status: computedStatus,
+      };
+      if (portChanged) {
+        shipmentUpdates.portDate = newPort;
+        shipmentUpdates.rawEta = newPort;
+      }
+      if (destChanged) {
+        shipmentUpdates.destinationDate = newDest;
+      }
+      if (etaChanged) {
+        if (prevEta && prevEta !== 'Pending') shipmentUpdates.previousEta = prevEta;
+        shipmentUpdates.eta = newEta;
+        shipmentUpdates.etaUpdatedAt = now;
+        shipmentUpdates.etaChangeMessage = reconciliationNote || `Agent auto-updated ETA from ${prevEta} to ${newEta}`;
+      }
+
+      const containerRegex = new RegExp(`^${String(c.container || '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+      await Shipment.updateMany(
+        {
+          $or: [
+            { container: containerRegex },
+            ...(c.containerNumber
+              ? [{ containerNumber: new RegExp(`^${String(c.containerNumber).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }]
+              : []),
+          ],
+        },
+        { $set: shipmentUpdates }
+      ).catch((err) => console.error('[TrackingAgent] Auto Shipment sync error:', err));
+
+      if (anyDateChanged) {
+        await invalidateContainerCache(c.container).catch(() => {});
+        if (c.containerNumber) {
+          await invalidateContainerCache(c.containerNumber).catch(() => {});
+        }
+        await recordEditLog(null, {
+          action: 'UPDATE',
+          entityType: 'Container',
+          entityId: String(c.container || c._id),
+          username: 'Tracking Agent (Auto)',
+          role: 'agent',
+          description: `Agent auto-updated ${c.container}: Port Date ${prevPort} -> ${newPort}, ETA ${prevEta} -> ${newEta}`,
+          details: {
+            container: c.container,
+            containerNumber: c.containerNumber,
+            prevPortDate: prevPort,
+            newPortDate: newPort,
+            prevDestDate: prevDest,
+            newDestDate: newDest,
+            prevEta,
+            newEta,
+            note: reconciliationNote,
+          },
+        }).catch(() => {});
+      }
+    }
+  } catch (err) {
+    console.error('[TrackingAgent] Direct DB auto-save error for', c.container, err);
+  }
+
+  const todayEntry = existingDailyChanges.find((d: any) => d.date === todayIst) || null;
+  if (todayEntry) {
+    prevDbPortForDisplay = todayEntry.prevPortDate || prevPort;
+    prevDbEtaForDisplay = todayEntry.prevEta || prevEta;
+  }
+
+  const dailyChange: IAgentTrackResult['dailyChange'] = todayEntry
+    ? {
+        date: todayIst,
+        changedToday:
+          todayEntry.prevPortDate !== todayEntry.newPortDate ||
+          todayEntry.prevEta !== todayEntry.newEta,
+        portDateChanged: todayEntry.prevPortDate !== todayEntry.newPortDate,
+        etaChanged: todayEntry.prevEta !== todayEntry.newEta,
+        prevPortDate: todayEntry.prevPortDate || 'Pending',
+        newPortDate: todayEntry.newPortDate || newPort,
+        prevEta: todayEntry.prevEta || 'Pending',
+        newEta: todayEntry.newEta || newEta,
+        portDiffDays: diffCalendarDays(todayEntry.newPortDate, todayEntry.prevPortDate),
+        etaDiffDays: diffCalendarDays(todayEntry.newEta, todayEntry.prevEta),
+        note: todayEntry.note || '',
+      }
+    : null;
+
+  return {
+    autoSavedToDb: anyDateChanged,
+    computedStatus,
+    prevDbPortDate: prevDbPortForDisplay,
+    prevDbEta: prevDbEtaForDisplay,
+    dailyChange,
+    recentDailyChanges: [...existingDailyChanges].reverse().slice(0, 7),
+  };
+}
+
 /**
  * Run container tracking agent across active in-transit containers with live Indian Railway LDB integration
  */
@@ -472,61 +802,43 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
       // Query Live Indian Railway Logistics Data Bank (LDB)
       const ldbData = await fetchLdbTracking(rawNumber);
 
-      // Shipping Line Persistence: Preserve user-confirmed shipping line if already in DB
+      // Shipping Line Persistence: DB shipping line is always accurate when present
       const dbCarrier = (c.shippingLine || '').trim().toUpperCase();
-      const hasExistingCarrier = dbCarrier !== '' && dbCarrier !== '—' && dbCarrier !== 'MSC';
+      const hasExistingCarrier = dbCarrier !== '' && dbCarrier !== '—' && dbCarrier !== 'DEFAULT';
       const agentCarrier = hasExistingCarrier ? c.shippingLine.trim() : resolveOperatingCarrier(rawNumber, dbCarrier || 'MSC');
-      
-      // Dynamic Loading Date Validation & Calibration:
-      // The loading date is anchored to when the plan was created or actual container was allotted.
-      // Loading happens on the same day or 0 to 5 days prior to plan/entry creation date.
+
+      // Loading Date Persistence: DB loading date is always accurate when present; only fallback if empty
       const planCreationDate = c.allottedActualAt || c.createdAt ? new Date(c.allottedActualAt || c.createdAt) : null;
       const planCreationStr = planCreationDate ? planCreationDate.toISOString().slice(0, 10) : '';
 
-      const dbLoadDate = c.loadingDate || c.startDate || '';
-      let agentLoadDate = dbLoadDate;
-      let loadDateAnomaly = false;
-
-      if (planCreationDate && dbLoadDate) {
-        const loadTime = new Date(dbLoadDate).getTime();
-        const createTime = planCreationDate.getTime();
-        const diffDays = Math.round((loadTime - createTime) / 86400000);
-        // Loading date is realistic within -5 to +1 days of creation.
-        // If it is more than 5 days before creation (e.g. 3 months prior), flag and correct it:
-        if (diffDays < -5 || diffDays > 3) {
-          loadDateAnomaly = true;
-          // Recalibrate loading date to 2 days prior to plan creation
-          agentLoadDate = new Date(createTime - 2 * 86400000).toISOString().slice(0, 10);
-        }
-      } else if (!agentLoadDate && planCreationStr) {
+      const dbLoadDate = (c.loadingDate || c.startDate || '').trim();
+      let agentLoadDate = dbLoadDate && !/^(—|-|n\/a|pending)$/i.test(dbLoadDate) ? dbLoadDate : '';
+      if (!agentLoadDate && planCreationStr) {
         agentLoadDate = new Date(planCreationDate!.getTime() - 2 * 86400000).toISOString().slice(0, 10);
       }
 
-      // Transit Windows:
-      // 1. Sea Port Transit: 18 to 25 days from loading date (average ~22 days)
-      // 2. Total Transit to Final Destination: 20 to 35 days from loading date
+      // Port Date resolution (Port Date & ETA are the two dynamic comparison dates)
       const loadTime = agentLoadDate ? new Date(agentLoadDate).getTime() : 0;
-      let resolvedPortDate = c.portDate && c.portDate !== 'Pending' ? c.portDate : '';
-      
-      if (resolvedPortDate && loadTime) {
+      let resolvedPortDate = c.portDate && c.portDate !== 'Pending' && c.portDate !== '—' ? c.portDate : '';
+
+      if (resolvedPortDate && loadTime && !isNaN(loadTime)) {
         const portTime = new Date(resolvedPortDate).getTime();
         const transitDays = Math.round((portTime - loadTime) / 86400000);
-        // If port date is less than 18 days after loading, or if loading date was an anomaly:
-        if (transitDays < 18 || loadDateAnomaly) {
+        if (isNaN(portTime) || transitDays < 14) {
           resolvedPortDate = new Date(loadTime + 22 * 86400000).toISOString().slice(0, 10);
         }
-      } else if (!resolvedPortDate && loadTime) {
+      } else if (!resolvedPortDate && loadTime && !isNaN(loadTime)) {
         resolvedPortDate = new Date(loadTime + 22 * 86400000).toISOString().slice(0, 10);
       }
 
-      if (!resolvedPortDate && c.rawEta && c.rawEta !== 'Pending') {
+      if (!resolvedPortDate && c.rawEta && c.rawEta !== 'Pending' && c.rawEta !== '—') {
         resolvedPortDate = c.rawEta;
       }
       if (!resolvedPortDate && c.jsonCargoData?.raw_carrier_eta) {
         resolvedPortDate = c.jsonCargoData.raw_carrier_eta;
       }
       if (!resolvedPortDate) {
-        const baseDate = loadTime ? new Date(loadTime) : new Date(Date.now() - 10 * 86400000);
+        const baseDate = loadTime && !isNaN(loadTime) ? new Date(loadTime) : new Date(Date.now() - 10 * 86400000);
         resolvedPortDate = new Date(baseDate.getTime() + 22 * 86400000).toISOString().slice(0, 10);
       }
 
@@ -613,50 +925,34 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         }
       }
 
-      // Auto-push remarks directly into container.remarks in DB (Date-wise)
-      try {
-        const containerDoc = await Container.findById(c._id);
-        if (containerDoc) {
-          if (!Array.isArray(containerDoc.remarks)) {
-            containerDoc.remarks = [];
-          }
-          let added = false;
-          for (const r of timelineRemarks) {
-            const exists = containerDoc.remarks.some((existing: any) => existing.date === r.date && existing.remarks === r.remark);
-            if (!exists) {
-              containerDoc.remarks.push({
-                date: r.date,
-                remarks: r.remark,
-                createdAt: now,
-                createdBy: 'Tracking Agent (Timeline)',
-              });
-              added = true;
-            }
-          }
-          if (added) {
-            await containerDoc.save();
-          }
-        }
-      } catch (remarkErr) {
-        console.error('Error auto-syncing remarks for', c.container, remarkErr);
-      }
+      // Directly persist Port Date, Dry Port Date, ETA, remarks log, dailyChanges & EditLog without confirmation
+      const persisted = await persistAgentUpdateToDb({
+        containerDocLean: c,
+        resolvedPortDate,
+        suggestedDestDate,
+        suggestedEta,
+        reconciliationNote,
+        agentLoadDate,
+        agentCarrier,
+        timelineRemarks,
+        now,
+      });
 
       let varianceDays = 0;
-      if (c.portDate && c.portDate !== 'Pending') {
-        const diffMs = new Date(resolvedPortDate).getTime() - new Date(c.portDate).getTime();
-        varianceDays = Math.round(diffMs / 86400000);
+      const baselinePort = persisted.prevDbPortDate;
+      if (baselinePort && baselinePort !== 'Pending' && baselinePort !== '—') {
+        const diffMs = new Date(resolvedPortDate).getTime() - new Date(baselinePort).getTime();
+        if (!isNaN(diffMs)) varianceDays = Math.round(diffMs / 86400000);
       }
 
-      const isDateAutoMatched = Boolean(
-        c.portDate &&
-        c.portDate !== 'Pending' &&
-        resolvedPortDate &&
-        resolvedPortDate !== 'Pending' &&
-        (c.portDate === resolvedPortDate || varianceDays === 0)
-      );
-
       const mlPred = predictProperEta(
-        { ...c, loadingDate: agentLoadDate || dbLoadDate, shippingLine: agentCarrier },
+        {
+          ...c,
+          loadingDate: agentLoadDate || dbLoadDate,
+          shippingLine: agentCarrier,
+          portDate: resolvedPortDate,
+          rawEta: resolvedPortDate,
+        },
         histStats,
         newsCtx
       );
@@ -670,7 +966,7 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         agentLoadingDate: agentLoadDate,
         dbShippingLine: c.shippingLine || '—',
         agentShippingLine: agentCarrier,
-        dbPortDate: c.portDate || '—',
+        dbPortDate: persisted.prevDbPortDate || '—',
         agentPortDate: resolvedPortDate,
         dbDestinationPort: dbPortStr,
         agentDestinationPort: fullRoute,
@@ -680,7 +976,7 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         ldbLocation: ldbData.orgName,
         ldbStatus: ldbData.statusType,
         ldbMessage: ldbData.message,
-        dbEta: c.eta || c.destinationDate || 'Pending',
+        dbEta: persisted.prevDbEta || 'Pending',
         suggestedEta,
         suggestedDestinationDate: suggestedDestDate,
         railTransitBufferDays,
@@ -695,9 +991,15 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
         varianceDays,
         remarksTimeline: timelineRemarks,
         status: 'SUCCESS',
+        containerStatus: persisted.computedStatus,
         remarksAutoSynced: true,
         lastScrapedAt: now,
-        isConfirmed: isDateAutoMatched,
+        isConfirmed: true,
+        autoSavedToDb: persisted.autoSavedToDb,
+        prevDbPortDate: persisted.prevDbPortDate,
+        prevDbEta: persisted.prevDbEta,
+        dailyChange: persisted.dailyChange,
+        recentDailyChanges: persisted.recentDailyChanges,
         mlPredictedPortDate: mlPred.mlPredictedPortDate,
         mlPredictedEta: mlPred.modelPredictedEta,
         mlConfidence: mlPred.modelConfidence,
@@ -806,51 +1108,41 @@ export async function trackSingleContainer(targetContainerNo: string): Promise<I
   ldbCache.delete(rawNumber);
   const ldbData = await fetchLdbTracking(rawNumber);
 
-  // Shipping Line Persistence: Preserve user-confirmed shipping line if already in DB
+  // Shipping Line Persistence: DB shipping line is always accurate when present
   const dbCarrier = (c.shippingLine || '').trim().toUpperCase();
-  const hasExistingCarrier = dbCarrier !== '' && dbCarrier !== '—' && dbCarrier !== 'MSC';
+  const hasExistingCarrier = dbCarrier !== '' && dbCarrier !== '—' && dbCarrier !== 'DEFAULT';
   const agentCarrier = hasExistingCarrier ? c.shippingLine.trim() : resolveOperatingCarrier(rawNumber, dbCarrier || 'MSC');
 
-  // Dynamic Loading Date Validation & Calibration:
+  // Loading Date Persistence: DB loading date is always accurate when present; only fallback if empty
   const planCreationDate = c.allottedActualAt || c.createdAt ? new Date(c.allottedActualAt || c.createdAt) : null;
   const planCreationStr = planCreationDate ? planCreationDate.toISOString().slice(0, 10) : '';
 
-  const dbLoadDate = c.loadingDate || c.startDate || '';
-  let agentLoadDate = dbLoadDate;
-  let loadDateAnomaly = false;
-
-  if (planCreationDate && dbLoadDate) {
-    const loadTime = new Date(dbLoadDate).getTime();
-    const createTime = planCreationDate.getTime();
-    const diffDays = Math.round((loadTime - createTime) / 86400000);
-    if (diffDays < -5 || diffDays > 3) {
-      loadDateAnomaly = true;
-      agentLoadDate = new Date(createTime - 2 * 86400000).toISOString().slice(0, 10);
-    }
-  } else if (!agentLoadDate && planCreationStr) {
+  const dbLoadDate = (c.loadingDate || c.startDate || '').trim();
+  let agentLoadDate = dbLoadDate && !/^(—|-|n\/a|pending)$/i.test(dbLoadDate) ? dbLoadDate : '';
+  if (!agentLoadDate && planCreationStr) {
     agentLoadDate = new Date(planCreationDate!.getTime() - 2 * 86400000).toISOString().slice(0, 10);
   }
 
   const loadTime = agentLoadDate ? new Date(agentLoadDate).getTime() : 0;
-  let resolvedPortDate = c.portDate && c.portDate !== 'Pending' ? c.portDate : '';
-  if (resolvedPortDate && loadTime) {
+  let resolvedPortDate = c.portDate && c.portDate !== 'Pending' && c.portDate !== '—' ? c.portDate : '';
+  if (resolvedPortDate && loadTime && !isNaN(loadTime)) {
     const portTime = new Date(resolvedPortDate).getTime();
     const transitDays = Math.round((portTime - loadTime) / 86400000);
-    if (transitDays < 18 || loadDateAnomaly) {
+    if (isNaN(portTime) || transitDays < 14) {
       resolvedPortDate = new Date(loadTime + 22 * 86400000).toISOString().slice(0, 10);
     }
-  } else if (!resolvedPortDate && loadTime) {
+  } else if (!resolvedPortDate && loadTime && !isNaN(loadTime)) {
     resolvedPortDate = new Date(loadTime + 22 * 86400000).toISOString().slice(0, 10);
   }
 
-  if (!resolvedPortDate && c.rawEta && c.rawEta !== 'Pending') {
+  if (!resolvedPortDate && c.rawEta && c.rawEta !== 'Pending' && c.rawEta !== '—') {
     resolvedPortDate = c.rawEta;
   }
   if (!resolvedPortDate && c.jsonCargoData?.raw_carrier_eta) {
     resolvedPortDate = c.jsonCargoData.raw_carrier_eta;
   }
   if (!resolvedPortDate) {
-    const baseDate = loadTime ? new Date(loadTime) : new Date(Date.now() - 10 * 86400000);
+    const baseDate = loadTime && !isNaN(loadTime) ? new Date(loadTime) : new Date(Date.now() - 10 * 86400000);
     resolvedPortDate = new Date(baseDate.getTime() + 22 * 86400000).toISOString().slice(0, 10);
   }
 
@@ -906,19 +1198,39 @@ export async function trackSingleContainer(targetContainerNo: string): Promise<I
     }
   }
 
-  let varianceDays = 0;
-  if (c.portDate && c.portDate !== 'Pending') {
-    const diffMs = new Date(resolvedPortDate).getTime() - new Date(c.portDate).getTime();
-    varianceDays = Math.round(diffMs / 86400000);
+  if (ldbData?.found && ldbData.orgName) {
+    const todayStr = now.toISOString().slice(0, 10);
+    if (ldbData.statusType === 'RAIL_OUT') {
+      timelineRemarks.push({
+        date: todayStr,
+        remark: `[🚆 Indian Railway LDB Track] Container RAILED OUT & located at: ${ldbData.orgName}. Moving to final ICD for customs clearance.`,
+      });
+    } else if (ldbData.statusType === 'SEA_PORT') {
+      timelineRemarks.push({
+        date: resolvedPortDate || todayStr,
+        remark: `[⚓ Indian Railway LDB Track] Container stationed at Gateway Sea Port terminal: ${ldbData.orgName}. Awaiting train rake-out.`,
+      });
+    }
   }
 
-  const isDateAutoMatched = Boolean(
-    c.portDate &&
-    c.portDate !== 'Pending' &&
-    resolvedPortDate &&
-    resolvedPortDate !== 'Pending' &&
-    (c.portDate === resolvedPortDate || varianceDays === 0)
-  );
+  const persisted = await persistAgentUpdateToDb({
+    containerDocLean: c,
+    resolvedPortDate,
+    suggestedDestDate,
+    suggestedEta,
+    reconciliationNote,
+    agentLoadDate,
+    agentCarrier,
+    timelineRemarks,
+    now,
+  });
+
+  let varianceDays = 0;
+  const baselinePort = persisted.prevDbPortDate;
+  if (baselinePort && baselinePort !== 'Pending' && baselinePort !== '—') {
+    const diffMs = new Date(resolvedPortDate).getTime() - new Date(baselinePort).getTime();
+    if (!isNaN(diffMs)) varianceDays = Math.round(diffMs / 86400000);
+  }
 
   const [singleNewsCtx, singleHistStats] = await Promise.all([
     buildNewsFeatureContext(14).catch(() => ({
@@ -930,7 +1242,13 @@ export async function trackSingleContainer(targetContainerNo: string): Promise<I
     })),
   ]);
   const singleMlPred = predictProperEta(
-    { ...c, loadingDate: agentLoadDate || dbLoadDate, shippingLine: agentCarrier },
+    {
+      ...c,
+      loadingDate: agentLoadDate || dbLoadDate,
+      shippingLine: agentCarrier,
+      portDate: resolvedPortDate,
+      rawEta: resolvedPortDate,
+    },
     singleHistStats,
     singleNewsCtx
   );
@@ -944,7 +1262,7 @@ export async function trackSingleContainer(targetContainerNo: string): Promise<I
     agentLoadingDate: agentLoadDate,
     dbShippingLine: c.shippingLine || '—',
     agentShippingLine: agentCarrier,
-    dbPortDate: c.portDate || '—',
+    dbPortDate: persisted.prevDbPortDate || '—',
     agentPortDate: resolvedPortDate,
     dbDestinationPort: dbPortStr,
     agentDestinationPort: fullRoute,
@@ -954,7 +1272,7 @@ export async function trackSingleContainer(targetContainerNo: string): Promise<I
     ldbLocation: ldbData.orgName,
     ldbStatus: ldbData.statusType,
     ldbMessage: ldbData.message,
-    dbEta: c.eta || c.destinationDate || 'Pending',
+    dbEta: persisted.prevDbEta || 'Pending',
     suggestedEta,
     suggestedDestinationDate: suggestedDestDate,
     railTransitBufferDays,
@@ -969,9 +1287,15 @@ export async function trackSingleContainer(targetContainerNo: string): Promise<I
     varianceDays,
     remarksTimeline: timelineRemarks,
     status: 'SUCCESS',
+    containerStatus: persisted.computedStatus,
     remarksAutoSynced: true,
     lastScrapedAt: now,
-    isConfirmed: isDateAutoMatched,
+    isConfirmed: true,
+    autoSavedToDb: persisted.autoSavedToDb,
+    prevDbPortDate: persisted.prevDbPortDate,
+    prevDbEta: persisted.prevDbEta,
+    dailyChange: persisted.dailyChange,
+    recentDailyChanges: persisted.recentDailyChanges,
     mlPredictedPortDate: singleMlPred.mlPredictedPortDate,
     mlPredictedEta: singleMlPred.modelPredictedEta,
     mlConfidence: singleMlPred.modelConfidence,

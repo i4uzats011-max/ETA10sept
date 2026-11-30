@@ -5218,6 +5218,46 @@ export default function BillerPortalPage() {
                   </div>
                 </div>
 
+                {/* Mandatory Container Delivery Gate Banner */}
+                {(singleContainer || containerAlias) && (singleContainer || containerAlias) !== 'all' && (() => {
+                  const activeCont = (singleContainer || containerAlias).trim();
+                  const foundCont = containersList.find(
+                    (c: any) =>
+                      (c.container && c.container.toLowerCase() === activeCont.toLowerCase()) ||
+                      (c.containerNumber && c.containerNumber.toLowerCase() === activeCont.toLowerCase())
+                  );
+                  const isContDelivered = Boolean(
+                    foundCont?.isDelivered ||
+                    (foundCont?.status && foundCont.status.toLowerCase().includes('deliver')) ||
+                    confirmedDeliveredContainers.has(activeCont.toLowerCase())
+                  );
+                  if (isContDelivered) {
+                    return (
+                      <div className="px-3.5 py-2 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center justify-between gap-2">
+                        <span>✓ Container {foundCont?.container || activeCont} is marked Delivered — ready to generate bill for this container &amp; marka.</span>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="px-3.5 py-2.5 rounded-xl bg-red-950/70 border border-red-500/60 text-red-200 text-xs font-bold flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        ⚠️ Mandatory: Container <strong className="font-mono text-white">{foundCont?.container || activeCont}</strong> must be marked Delivered before billing this container &amp; marka.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeliveryModalContainer(foundCont?.container || activeCont);
+                          setDeliveryModalReceipt(receiptNo || singleSelectedMarka || activeCont);
+                          setShowDeliveryModal(true);
+                        }}
+                        className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black transition cursor-pointer"
+                      >
+                        Mark Delivered Now
+                      </button>
+                    </div>
+                  );
+                })()}
+
 
 
                 {/* Separate Tax Invoice No. for E-Way Bill Section */}

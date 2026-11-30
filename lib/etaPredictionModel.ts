@@ -7,6 +7,7 @@ import {
   calculateContainerEtaDates,
   calculateRailTransitInfo,
   isRailOutDestination,
+  parseFlexibleDate,
   parseReceiptDate,
 } from '@/lib/dateUtils';
 import { computeContainerStatus } from '@/lib/containerStatus';
@@ -48,6 +49,21 @@ export interface IEtaModelPrediction {
   currentTransportMode: string;
   transportModeTransitions: string[];
   modelFactors: string[];
+}
+
+function toYmdFlexible(val?: string | Date | null): string {
+  if (!val) return '';
+  if (val instanceof Date) {
+    return isNaN(val.getTime()) ? '' : val.toISOString().slice(0, 10);
+  }
+  const s = String(val).trim();
+  if (!s || /^(—|-|n\/a|pending|in transit)$/i.test(s)) return '';
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const flex = parseFlexibleDate(s);
+  if (flex?.iso) return flex.iso;
+  const parsed = parseReceiptDate(s);
+  if (parsed && !isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 10);
+  return '';
 }
 
 function getIstDateString(date = new Date()): string {
@@ -231,13 +247,11 @@ export function predictProperEta(
         ) / 10
       : histStats.globalAvgOceanDays;
 
-  const loadDate = String(containerDoc.loadingDate || containerDoc.startDate || '').slice(0, 10);
+  const rawLoadDate = toYmdFlexible(containerDoc.loadingDate) || toYmdFlexible(containerDoc.startDate);
+  const fallbackCreatedYmd = toYmdFlexible(containerDoc.allottedActualAt || containerDoc.createdAt);
+  const loadDate = rawLoadDate || (fallbackCreatedYmd ? addFilingBufferDays(fallbackCreatedYmd, -2) : '');
   const confirmedPortDate =
-    containerDoc.portDate && containerDoc.portDate !== 'Pending'
-      ? String(containerDoc.portDate).slice(0, 10)
-      : containerDoc.rawEta && containerDoc.rawEta !== 'Pending'
-      ? String(containerDoc.rawEta).slice(0, 10)
-      : '';
+    toYmdFlexible(containerDoc.portDate) || toYmdFlexible(containerDoc.rawEta);
 
   const modelFactors: string[] = [];
   // Pure ML-predicted Sea Port Date strictly from Loading Date + Carrier/Warehouse/Port historical ocean transit + News adjustment
@@ -271,12 +285,13 @@ export function predictProperEta(
     ? (newsCtx.hasCustomsNews || newsCtx.hasCongestionNews ? Math.min(2, newsCtx.newsDelayAdjustmentDays) : 0)
     : newsCtx.newsDelayAdjustmentDays;
 
-  // ML Predicted ETA uses distance-based Rail / Sea Port formula + News Risk score adjustment
+  // ML Predicted ETA derives independently from ML Predicted Port Date (+ rail/sea clearance + news risk)
+  // so DB vs Agent vs ML 3-way comparison is always distinct and meaningful.
   const mlBaseFromPredictedPort =
     mlPredictedPortDate && mlPredictedPortDate !== 'Pending'
       ? calculateContainerEtaDates(mlPredictedPortDate, isRail, undefined, shippedTo, remarks).eta
       : baseEta;
-  const anchorEtaForMl = confirmedPortDate ? baseEta : mlBaseFromPredictedPort;
+  const anchorEtaForMl = mlBaseFromPredictedPort !== 'Pending' ? mlBaseFromPredictedPort : baseEta;
 
   const modelPredictedEta =
     anchorEtaForMl !== 'Pending' && effectiveNewsAdj > 0

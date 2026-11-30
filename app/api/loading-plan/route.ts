@@ -738,7 +738,19 @@ export async function POST(req: NextRequest) {
 
       let trackingEta = targetContainer.eta || 'Pending';
       let trackingRawEta = targetContainer.rawEta || '';
-      let trackingStatus = 'In Transit';
+      const trackingStatus = computeContainerStatus({
+        container: targetContainer.container,
+        containerNumber: cleanNum,
+        isDelivered: targetContainer.isDelivered,
+        deliveryDate: targetContainer.deliveryDate,
+        status: targetContainer.status,
+        destinationDate: targetContainer.destinationDate,
+        eta: trackingEta,
+        rawEta: trackingRawEta,
+        portDate: targetContainer.portDate,
+        shippedTo: cleanShippedTo || targetContainer.shippedTo,
+        remarks: targetContainer.remarks,
+      }).status;
       let trackingDetails: any = null;
 
       const user = getAuthenticatedUser(req);

@@ -5,6 +5,7 @@ import Bill from '@/models/Bill';
 import MarkaAddress from '@/models/MarkaAddress';
 import Container from '@/models/Container';
 import { isAnyAuthenticated } from '@/lib/auth';
+import { computeContainerStatus } from '@/lib/containerStatus';
 
 export const dynamic = 'force-dynamic';
 
@@ -100,7 +101,7 @@ export async function GET(req: NextRequest) {
         success: true,
         container: targetContainer,
         isDelivered: isContainerDelivered,
-        containerStatus: (containerDoc as any)?.status || 'Pending',
+        containerStatus: containerDoc ? computeContainerStatus(containerDoc as any).status : 'Pending',
         markas: Array.from(markaMap.values()),
         shipments: shipments.map((s: any) => ({
           receipt: s.receipt,

@@ -54,6 +54,18 @@ export interface IContainer extends Document {
   lastModifiedBy?: string;      // Username of the user who last changed/updated data
   lastModifiedByRole?: string;  // Role of the user who last changed/updated data
   modifiedHistory?: Array<{ timestamp: Date; username: string; action: string; details?: any }>; // Change audit trail
+  dailyChanges?: Array<{
+    date: string;
+    changedAt: Date;
+    source: string;
+    prevPortDate: string;
+    newPortDate: string;
+    prevDestDate: string;
+    newDestDate: string;
+    prevEta: string;
+    newEta: string;
+    note?: string;
+  }>;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -78,6 +90,7 @@ const ContainerSchema = new Schema<IContainer>(
     lastModifiedBy: { type: String, default: '', index: true, trim: true },
     lastModifiedByRole: { type: String, default: '', trim: true },
     modifiedHistory: { type: [Schema.Types.Mixed], default: [] },
+    dailyChanges: { type: [Schema.Types.Mixed], default: [] },
     status: { type: String, default: 'Pending' },
     deliveryDate: { type: String, default: '' },
     daysToDeliver: { type: Number, default: null },

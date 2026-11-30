@@ -82,6 +82,7 @@ export default function OperationsPortalPage() {
   const [selectedFleetContainers, setSelectedFleetContainers] = useState<string[]>([]);
   // Remarks Modal State
   const [remarksModalContainer, setRemarksModalContainer] = useState<any | null>(null);
+  const [expandedAgentRemarks, setExpandedAgentRemarks] = useState<Record<number, boolean>>({});
 
   // ----------------------------------------------------
   // TAB 2, 3, 4: WAREHOUSE DATE, CONTAINER & MARKA (LIKE SALES HEAD - VIEW ONLY)
@@ -3201,6 +3202,55 @@ export default function OperationsPortalPage() {
                     now.setHours(23, 59, 59, 999);
                     const rTime = new Date(r.date || r.createdAt || 0).getTime();
                     const isFuture = rTime > now.getTime();
+                    const isAgentUpdate =
+                      String(r.createdBy || '').includes('Tracking Agent (Auto-Update)') ||
+                      String(r.remarks || '').startsWith('[Tracking Agent Auto-Update]');
+                    const isUnhidden = Boolean(expandedAgentRemarks[idx]);
+                    const tsDisplay = r.createdAt
+                      ? new Date(r.createdAt).toLocaleString('en-IN', {
+                          timeZone: 'Asia/Kolkata',
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          hour12: true,
+                        })
+                      : r.date;
+
+                    if (isAgentUpdate) {
+                      return (
+                        <div
+                          key={idx}
+                          className="p-3 rounded-xl space-y-1.5 border border-red-300 bg-red-50/90 transition shadow-2xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                            <div className="flex items-center space-x-1.5">
+                              <span className="font-black text-red-700 bg-red-100 border border-red-300 px-2 py-0.5 rounded">
+                                🕒 {tsDisplay}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase border bg-red-200 text-red-950 border-red-400">
+                                Agent Auto-Update
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedAgentRemarks((prev) => ({ ...prev, [idx]: !prev[idx] }))
+                              }
+                              className="px-2.5 py-0.5 rounded bg-red-600 hover:bg-red-700 text-white text-[10px] font-bold cursor-pointer transition"
+                            >
+                              {isUnhidden ? 'Hide Remark' : 'View Agent Remark'}
+                            </button>
+                          </div>
+                          {isUnhidden && (
+                            <p className="text-xs font-bold p-2.5 rounded-lg border border-red-200 bg-white text-red-900 leading-relaxed">
+                              {r.remarks}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    }
 
                     return (
                       <div

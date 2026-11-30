@@ -5,6 +5,7 @@ import Container from '@/models/Container';
 import { isSuperAdminAuthenticated, getAuthenticatedUser } from '@/lib/auth';
 import { recordEditLog } from '@/lib/auditLog';
 import { detectCarrierWithGemini, ensureShippingLineExists } from '@/lib/carrierDetector';
+import { computeContainerStatus } from '@/lib/containerStatus';
 
 export const dynamic = 'force-dynamic';
 
@@ -28,7 +29,7 @@ export async function POST(req: NextRequest) {
         {
           $set: {
             containerNumber: '',
-            status: 'Planning',
+            status: 'Pending',
           },
         }
       );
@@ -40,6 +41,7 @@ export async function POST(req: NextRequest) {
             containerNumber: '',
             allottedActualAt: null,
             planStatus: 'Planning',
+            status: 'Pending',
             isFinalized: false,
           },
         },
@@ -63,11 +65,9 @@ export async function POST(req: NextRequest) {
     await connectToDatabase();
 
     let cleanLoadingDate = (loadingDate || '').trim();
-    if (!cleanLoadingDate) {
-      const existing: any = await Container.findOne({ container: container.trim() }).lean();
-      if (existing?.loadingDate || existing?.startDate) {
-        cleanLoadingDate = existing.loadingDate || existing.startDate;
-      }
+    const existingContainer: any = await Container.findOne({ container: container.trim() }).lean();
+    if (!cleanLoadingDate && (existingContainer?.loadingDate || existingContainer?.startDate)) {
+      cleanLoadingDate = existingContainer.loadingDate || existingContainer.startDate;
     }
 
     // API tracking is permanently stopped - No API queries or automatic date changes
@@ -87,9 +87,24 @@ export async function POST(req: NextRequest) {
       } catch {}
     }
 
+    const computedStatus = computeContainerStatus({
+      container: container.trim(),
+      containerNumber: actualContainerNo.trim(),
+      isDelivered: existingContainer?.isDelivered,
+      deliveryDate: existingContainer?.deliveryDate,
+      status: existingContainer?.status,
+      destinationDate: existingContainer?.destinationDate,
+      eta: existingContainer?.eta,
+      rawEta: existingContainer?.rawEta,
+      portDate: existingContainer?.portDate,
+      shippedTo: existingContainer?.shippedTo,
+      remarks: existingContainer?.remarks,
+    }).status;
+
     const updateFields: Record<string, any> = {
       containerNumber: actualContainerNo.trim(),
       shippingLine: finalShippingLine,
+      status: computedStatus,
       lastModifiedBy: modifiedBy,
       lastModifiedByRole: modifiedByRole,
     };

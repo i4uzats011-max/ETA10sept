@@ -201,7 +201,11 @@ export async function GET(req: NextRequest) {
         warehouse: c.warehouse || 'China Warehouse',
         shippedFrom: c.shippedFrom || 'Ningbo / Shanghai, China',
         shippedTo: c.shippedTo || 'Nhava Sheva / Mundra, India',
-        currentLocation: isStaffOrAdmin ? (c.currentLocation || computedStatusResult.status) : 'Scheduled Delivery',
+        currentLocation: isStaffOrAdmin
+          ? (c.currentLocation && !/^(in transit|pending|—|-)$/i.test(String(c.currentLocation).trim())
+              ? c.currentLocation
+              : computedStatusResult.status)
+          : 'Scheduled Delivery',
         startDate: isStaffOrAdmin ? (c.startDate || c.loadingDate || '') : undefined,
         loadingDate: isStaffOrAdmin ? (c.loadingDate || c.startDate || '') : undefined,
         portDate: portDate,

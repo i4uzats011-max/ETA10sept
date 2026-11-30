@@ -324,6 +324,7 @@ export default function AdminDashboardPage() {
 
   // Container Remarks & Status Timeline state (Container-wise chronological records)
   const [containerRemarks, setContainerRemarks] = useState<Array<{ _id?: string; date: string; remarks: string; createdAt?: string; createdBy?: string }>>([]);
+  const [expandedAdminAgentRemarks, setExpandedAdminAgentRemarks] = useState<Record<string, boolean>>({});
   const [remarkDateInput, setRemarkDateInput] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [remarkTextInput, setRemarkTextInput] = useState<string>('');
   const [isSavingRemark, setIsSavingRemark] = useState<boolean>(false);
@@ -2518,9 +2519,10 @@ export default function AdminDashboardPage() {
                     onChange={(e) => {
                       const val = e.target.value;
                       setManualActualEtaDate(val);
-                      if (applyFilingBuffer && (!manualGraceEtaDate || manualGraceEtaDate === manualActualEtaDate)) {
+                      if (applyFilingBuffer && val) {
                         const isRail = isRailOutDestination(manualShippedTo, containerRemarks);
-                        const autoDays = isRail ? 20 : 15;
+                        const railInfo = calculateRailTransitInfo(manualShippedTo, containerRemarks);
+                        const autoDays = isRail ? (railInfo.railTransitDays + 10) : 15;
                         setManualBufferDays(autoDays);
                         const calcEta = addFilingBufferDays(val, autoDays);
                         setManualGraceEtaDate(calcEta);
@@ -3014,10 +3016,76 @@ export default function AdminDashboardPage() {
                               now.setHours(23, 59, 59, 999);
                               const rTime = new Date(rem.date || rem.createdAt || 0).getTime();
                               const isFuture = rTime > now.getTime();
+                              const isAgentUpdate =
+                                String(rem.createdBy || '').includes('Tracking Agent (Auto-Update)') ||
+                                String(rem.remarks || '').startsWith('[Tracking Agent Auto-Update]');
+                              const remKey = String(rem._id || idx);
+                              const isUnhidden = Boolean(expandedAdminAgentRemarks[remKey]);
+                              const tsDisplay = rem.createdAt
+                                ? new Date(rem.createdAt).toLocaleString('en-IN', {
+                                    timeZone: 'Asia/Kolkata',
+                                    day: '2-digit',
+                                    month: 'short',
+                                    year: 'numeric',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                    hour12: true,
+                                  })
+                                : (formatGlobalDate(rem.date) || rem.date);
+
+                              if (isAgentUpdate) {
+                                return (
+                                  <div
+                                    key={remKey}
+                                    className="p-3 rounded-xl border border-red-300 bg-red-50/90 shadow-2xs space-y-2 transition"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="flex items-center space-x-2 flex-wrap">
+                                        <span className="px-2 py-1 rounded-md text-[10px] font-black font-mono border bg-red-100 text-red-700 border-red-300 inline-flex items-center space-x-1">
+                                          <Clock className="w-3 h-3 text-red-600" />
+                                          <span>{tsDisplay}</span>
+                                        </span>
+                                        <span className="px-2 py-0.5 rounded text-[10px] font-black bg-red-200 text-red-950 border border-red-400">
+                                          Agent Auto-Update
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center space-x-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setExpandedAdminAgentRemarks((prev) => ({
+                                              ...prev,
+                                              [remKey]: !prev[remKey],
+                                            }))
+                                          }
+                                          className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[10px] font-bold transition cursor-pointer"
+                                        >
+                                          {isUnhidden ? 'Hide Remark' : 'View Agent Remark'}
+                                        </button>
+                                        {rem._id && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDeleteContainerRemark(rem._id!)}
+                                            className="p-1 text-red-400 hover:text-red-700 hover:bg-red-100 rounded-lg transition shrink-0"
+                                            title="Delete this remark record"
+                                          >
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                    {isUnhidden && (
+                                      <p className="text-xs font-bold break-words leading-relaxed text-red-900 bg-white border border-red-200 rounded-lg p-2.5">
+                                        {rem.remarks}
+                                      </p>
+                                    )}
+                                  </div>
+                                );
+                              }
 
                               return (
                                 <div
-                                  key={rem._id || idx}
+                                  key={remKey}
                                   className={`p-3 rounded-xl border shadow-2xs flex items-start justify-between gap-3 transition ${
                                     isFuture
                                       ? 'bg-amber-50/70 border-amber-300 hover:border-amber-500'

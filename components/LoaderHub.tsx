@@ -4662,14 +4662,18 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
                         className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
                           plan.isDelivered
                             ? 'bg-emerald-100 text-emerald-800'
+                            : plan.status === 'Processing for Clearance'
+                            ? 'bg-purple-100 text-purple-900'
                             : isArrived
                             ? 'bg-teal-100 text-teal-800'
-                            : plan.isFinalized
+                            : plan.status === 'In Transit' || plan.containerNumber
                             ? 'bg-blue-100 text-blue-800'
                             : 'bg-amber-100 text-amber-800'
                         }`}
                       >
-                        {plan.isDelivered ? 'Delivered' : isArrived ? 'Arrived' : plan.isFinalized ? 'Finalized' : 'Planning'}
+                        {plan.isDelivered
+                          ? 'Delivered'
+                          : plan.status || (plan.containerNumber ? 'In Transit' : 'Pending')}
                       </span>
                     </div>
 
@@ -4765,12 +4769,22 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
                           <span className="text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full text-[10px] font-black">
                             DELIVERED ({formatGlobalDate(plan.deliveryDate) || plan.deliveryDate || 'Done'}{plan.daysToDeliver !== null && plan.daysToDeliver !== undefined ? ` • ${plan.daysToDeliver}d` : ''})
                           </span>
+                        ) : plan.status === 'Processing for Clearance' ? (
+                          <span className="text-purple-900 bg-purple-100 px-2 py-0.5 rounded-full text-[10px] font-black border border-purple-300">
+                            Processing for Clearance
+                          </span>
                         ) : isArrived ? (
                           <span className="text-teal-900 bg-teal-100 px-2 py-0.5 rounded-full text-[10px] font-black border border-teal-300">
-                            Container reached to the final destination
+                            Arrived
                           </span>
                         ) : (
-                          <span className="text-slate-800 font-bold">{plan.status || 'Pending'}</span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                            plan.status === 'In Transit' || plan.containerNumber
+                              ? 'bg-blue-100 text-blue-800 border border-blue-200'
+                              : 'bg-amber-100 text-amber-800 border border-amber-200'
+                          }`}>
+                            {plan.status || (plan.containerNumber ? 'In Transit' : 'Pending')}
+                          </span>
                         )}
                       </div>
                     </div>

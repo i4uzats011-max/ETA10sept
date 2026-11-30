@@ -50,9 +50,38 @@ interface IComparisonRow {
   varianceDays: number;
   remarksTimeline: IRemarkItem[];
   status: 'SUCCESS' | 'FAILED' | 'PENDING';
+  containerStatus?: string;
   failureReason?: string;
   remarksAutoSynced?: boolean;
   isConfirmed?: boolean;
+  autoSavedToDb?: boolean;
+  prevDbPortDate?: string;
+  prevDbEta?: string;
+  dailyChange?: {
+    date: string;
+    changedToday: boolean;
+    portDateChanged: boolean;
+    etaChanged: boolean;
+    prevPortDate: string;
+    newPortDate: string;
+    prevEta: string;
+    newEta: string;
+    portDiffDays: number;
+    etaDiffDays: number;
+    note?: string;
+  } | null;
+  recentDailyChanges?: Array<{
+    date: string;
+    changedAt?: string;
+    source?: string;
+    prevPortDate: string;
+    newPortDate: string;
+    prevDestDate?: string;
+    newDestDate?: string;
+    prevEta: string;
+    newEta: string;
+    note?: string;
+  }>;
   mlPredictedPortDate?: string;
   mlPredictedEta?: string;
   mlConfidence?: number;
@@ -78,6 +107,7 @@ export default function ContainerTrackingAgentComparison() {
   const [showFailureModal, setShowFailureModal] = useState(false);
   const [expandedRemarks, setExpandedRemarks] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState('');
+  const [showChangedTodayOnly, setShowChangedTodayOnly] = useState(false);
   const [copiedContainer, setCopiedContainer] = useState<string | null>(null);
 
   const handleOpenLdb = (cntrNo: string) => {
@@ -211,6 +241,7 @@ export default function ContainerTrackingAgentComparison() {
   };
 
   const filtered = data.filter((row) => {
+    if (showChangedTodayOnly && !row.dailyChange?.changedToday) return false;
     if (!search.trim()) return true;
     const q = search.toLowerCase();
     return (
@@ -224,24 +255,21 @@ export default function ContainerTrackingAgentComparison() {
     );
   });
 
-  // Sort: Mismatches at the TOP with Confirm button; Matched at the BOTTOM (auto-green, no confirm button)
+  // Sort: Daily changes at the TOP for quick visibility; Failed rows at bottom; rest sorted by alias
   const sortedRows = [...filtered].sort((a, b) => {
-    const aMatched = isRowDateMatched(a);
-    const bMatched = isRowDateMatched(b);
+    const aChanged = Boolean(a.dailyChange?.changedToday);
+    const bChanged = Boolean(b.dailyChange?.changedToday);
+    if (aChanged && !bChanged) return -1;
+    if (!aChanged && bChanged) return 1;
 
-    // 1. Mismatched rows (needs review) stay at the top
-    if (!aMatched && bMatched) return -1;
-    if (aMatched && !bMatched) return 1;
-
-    // 2. Failed rows at the very bottom
     if (a.status === 'FAILED' && b.status !== 'FAILED') return 1;
     if (a.status !== 'FAILED' && b.status === 'FAILED') return -1;
 
-    // 3. Keep consistent container ordering
     return (a.internalContainer || '').localeCompare(b.internalContainer || '', undefined, { numeric: true });
   });
 
   const failureRows = data.filter((r) => r.status === 'FAILED');
+  const changedTodayCount = data.filter((r) => r.dailyChange?.changedToday).length;
 
   return (
     <div className="space-y-4 animate-fadeIn">
@@ -306,22 +334,34 @@ export default function ContainerTrackingAgentComparison() {
           <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Total Active</span>
           <div className="text-xl font-black text-slate-900 mt-1">{data.length} Containers</div>
         </div>
-        <div className="bg-white border border-amber-200 rounded-xl p-3.5 shadow-2xs bg-amber-50/30">
-          <span className="text-[11px] font-semibold text-amber-700 uppercase tracking-wider flex items-center gap-1">
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-            <span>Mismatches (Top)</span>
+        <button
+          type="button"
+          onClick={() => setShowChangedTodayOnly((v) => !v)}
+          className={`text-left border rounded-xl p-3.5 transition shadow-2xs cursor-pointer ${
+            showChangedTodayOnly
+              ? 'bg-red-100 border-red-400 ring-2 ring-red-300'
+              : 'bg-red-50/60 border-red-200 hover:border-red-400'
+          }`}
+          title="Filter containers with Daily ETA / Port Date changes today"
+        >
+          <span className="text-[11px] font-black text-red-700 uppercase tracking-wider flex items-center justify-between gap-1">
+            <span className="flex items-center gap-1">
+              <AlertTriangle className="w-3.5 h-3.5 text-red-600" />
+              <span>Daily Changes (Red)</span>
+            </span>
+            <span className="text-[9px] underline">{showChangedTodayOnly ? 'Show All' : 'Filter'}</span>
           </span>
-          <div className="text-xl font-black text-amber-700 mt-1">
-            {data.filter((r) => !isRowDateMatched(r) && r.status !== 'FAILED').length} Needs Review
+          <div className="text-xl font-black text-red-600 mt-1">
+            {changedTodayCount} Changed Today
           </div>
-        </div>
+        </button>
         <div className="bg-white border border-emerald-200 rounded-xl p-3.5 shadow-2xs bg-emerald-50/30">
           <span className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wider flex items-center gap-1">
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Matched (Auto-Green)</span>
+            <span>Auto-Saved in DB</span>
           </span>
           <div className="text-xl font-black text-emerald-700 mt-1">
-            {data.filter((r) => isRowDateMatched(r)).length} Containers
+            {data.filter((r) => r.status !== 'FAILED').length} Synced
           </div>
         </div>
         <div
@@ -385,15 +425,15 @@ export default function ContainerTrackingAgentComparison() {
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-100 text-slate-700 font-bold uppercase tracking-wider text-[10px] border-b border-slate-200">
               <tr>
-                <th className="py-3 px-3">Container Info</th>
-                <th className="py-3 px-3 bg-slate-50">1. Loading Date (DB vs Agent)</th>
-                <th className="py-3 px-3">2. Shipping Line (DB vs Agent)</th>
-                <th className="py-3 px-3 bg-amber-50/70 text-amber-900">3. Dest. Port Date (DB vs Agent)</th>
-                <th className="py-3 px-3 bg-teal-50/70 text-teal-900">4. Dest. Port Name (Sea ➔ Dry Port)</th>
-                <th className="py-3 px-3 bg-blue-50/70 text-blue-900">ETA (+10d Buffer)</th>
-                <th className="py-3 px-3">Milestone Timeline</th>
-                <th className="py-3 px-3 text-center">Status</th>
-                <th className="py-3 px-3 text-center">Confirm &amp; Save</th>
+                <th className="py-3 px-3">Container Info &amp; Status</th>
+                <th className="py-3 px-3 bg-slate-50">1. Loading Date</th>
+                <th className="py-3 px-3">2. Shipping Line</th>
+                <th className="py-3 px-3 bg-amber-50/70 text-amber-900">3. Port Date (DB vs Agent vs ML)</th>
+                <th className="py-3 px-3 bg-teal-50/70 text-teal-900">4. Dest. Port (Sea ➔ Dry Port)</th>
+                <th className="py-3 px-3 bg-blue-50/70 text-blue-900">5. ETA (DB vs Agent vs ML)</th>
+                <th className="py-3 px-3 bg-red-50/80 text-red-800">Daily Change (Red)</th>
+                <th className="py-3 px-3">Timeline &amp; Remarks</th>
+                <th className="py-3 px-3 text-center">Auto-Sync Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-medium">
@@ -408,19 +448,31 @@ export default function ContainerTrackingAgentComparison() {
                   const isExpanded = Boolean(expandedRemarks[row.containerId]);
                   const isFailed = row.status === 'FAILED';
                   const isMatched = isRowDateMatched(row);
+                  const hasDailyChange = Boolean(row.dailyChange?.changedToday);
+                  const cStatus = row.containerStatus || 'In Transit';
 
                   return (
                     <React.Fragment key={row.containerId}>
-                      <tr className={`hover:bg-slate-50 transition ${isFailed ? 'bg-rose-50/30' : !isMatched ? 'bg-amber-50/20' : ''}`}>
-                        {/* Container Info */}
+                      <tr className={`hover:bg-slate-50 transition ${isFailed ? 'bg-rose-50/30' : hasDailyChange ? 'bg-red-50/20' : ''}`}>
+                        {/* Container Info & Live Status */}
                         <td className="py-3 px-3">
-                          <div className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
+                          <div className="font-bold text-slate-900 text-xs flex items-center gap-1.5 flex-wrap">
                             <span>{row.internalContainer}</span>
-                            {!isMatched && !isFailed && (
-                              <span className="text-[9px] px-1 py-0.2 bg-amber-100 text-amber-900 font-bold rounded border border-amber-300">
-                                Review
-                              </span>
-                            )}
+                            <span
+                              className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold border ${
+                                cStatus === 'Delivered'
+                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                  : cStatus === 'Processing for Clearance'
+                                  ? 'bg-purple-100 text-purple-900 border-purple-300'
+                                  : cStatus === 'Arrived'
+                                  ? 'bg-teal-100 text-teal-900 border-teal-300'
+                                  : cStatus === 'Pending'
+                                  ? 'bg-slate-100 text-slate-700 border-slate-300'
+                                  : 'bg-blue-100 text-blue-800 border-blue-200'
+                              }`}
+                            >
+                              {cStatus}
+                            </span>
                           </div>
                           <div className="font-mono text-[11px] text-indigo-700 font-semibold">{row.actualContainerNumber}</div>
                           <div className="font-mono text-[10px] text-slate-400">{row.blNumber}</div>
@@ -442,16 +494,16 @@ export default function ContainerTrackingAgentComparison() {
                           )}
                         </td>
 
-                        {/* 1. Loading Date: DB vs Agent */}
+                        {/* 1. Loading Date */}
                         <td className="py-3 px-3 bg-slate-50/50">
                           <div className="text-[11px] text-slate-500 font-mono">DB: {row.dbLoadingDate || '—'}</div>
                           <div className="text-xs font-bold text-slate-800 font-mono flex items-center gap-1">
                             <Clock className="w-3 h-3 text-indigo-500" />
-                            <span>Agent: {row.agentLoadingDate || '—'}</span>
+                            <span>{row.agentLoadingDate || '—'}</span>
                           </div>
                         </td>
 
-                        {/* 2. Shipping Line: DB vs Agent */}
+                        {/* 2. Shipping Line */}
                         <td className="py-3 px-3">
                           <div className="text-[10px] text-slate-500">DB: {row.dbShippingLine || '—'}</div>
                           <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 inline-block mt-0.5">
@@ -459,34 +511,19 @@ export default function ContainerTrackingAgentComparison() {
                           </span>
                         </td>
 
-                        {/* 3. Destination Port Date: DB vs Agent */}
-                        <td className={`py-3 px-3 ${isMatched ? 'bg-emerald-50/40' : 'bg-amber-50/40'}`}>
-                          <div className={`text-[11px] font-mono ${isMatched ? 'text-emerald-700 font-semibold' : 'text-slate-600'}`}>
-                            DB: {row.dbPortDate || '—'}
+                        {/* 3. Destination Port Date: 3-Way Comparison (DB vs Agent vs ML in Red) */}
+                        <td className={`py-3 px-3 ${hasDailyChange ? 'bg-red-50/30' : isMatched ? 'bg-emerald-50/40' : 'bg-amber-50/40'}`}>
+                          <div className="text-[11px] font-mono text-slate-600">
+                            DB: {row.prevDbPortDate || row.dbPortDate || '—'}
                           </div>
-                          <div className={`text-xs font-bold font-mono flex items-center gap-1 ${isMatched ? 'text-emerald-800' : 'text-amber-800'}`}>
-                            {isMatched ? (
-                              <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
-                            ) : (
-                              <Calendar className="w-3 h-3 text-amber-600 shrink-0" />
-                            )}
+                          <div className="text-xs font-bold font-mono flex items-center gap-1 text-emerald-800 mt-0.5">
+                            <Calendar className="w-3 h-3 text-emerald-600 shrink-0" />
                             <span>Agent: {row.agentPortDate}</span>
-                            {isMatched ? (
-                              <span className="text-[9px] px-1.5 py-0.2 bg-emerald-100 text-emerald-800 rounded font-bold border border-emerald-300">
-                                Matched
-                              </span>
-                            ) : row.varianceDays !== 0 ? (
-                              <span className="text-[9px] px-1.5 py-0.2 bg-amber-100 text-amber-900 rounded font-bold border border-amber-300">
-                                {row.varianceDays > 0 ? `+${row.varianceDays}d` : `${row.varianceDays}d`}
-                              </span>
-                            ) : null}
                           </div>
-                          {row.mlPredictedPortDate && row.mlPredictedPortDate !== 'Pending' && (
-                            <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-50 border border-red-300 text-[10px] font-black font-mono text-red-600">
-                              <span>ML Port:</span>
-                              <span>{row.mlPredictedPortDate}</span>
-                            </div>
-                          )}
+                          <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-50 border border-red-300 text-[10px] font-black font-mono text-red-600">
+                            <span>🤖 ML Port:</span>
+                            <span>{row.mlPredictedPortDate || 'Pending'}</span>
+                          </div>
                         </td>
 
                         {/* 4. Destination Port Name: Sea Port + Final Dry Port */}
@@ -507,24 +544,54 @@ export default function ContainerTrackingAgentComparison() {
                           )}
                         </td>
 
-                        {/* ETA: Port Date + Buffer + ML Estimate */}
+                        {/* 5. ETA: 3-Way Comparison (DB vs Agent vs ML in Red) */}
                         <td className="py-3 px-3 bg-blue-50/30">
-                          <div className="text-[10px] text-slate-500 font-mono">Current: {row.dbEta}</div>
+                          <div className="text-[11px] text-slate-600 font-mono">
+                            DB: {row.prevDbEta || row.dbEta || 'Pending'}
+                          </div>
                           <div className="text-xs font-bold text-blue-700 font-mono flex items-center gap-1 mt-0.5">
-                            <span>ETA:</span>
+                            <span>Agent:</span>
                             <span className="bg-blue-100 px-1.5 py-0.5 rounded text-blue-900 border border-blue-200">
                               {row.suggestedEta}
                             </span>
                           </div>
-                          {row.mlPredictedEta && row.mlPredictedEta !== 'Pending' && (
-                            <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-50 border border-red-300 text-[10px] font-black font-mono text-red-600">
-                              <span>ML ETA:</span>
-                              <span>{row.mlPredictedEta}</span>
+                          <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-50 border border-red-300 text-[10px] font-black font-mono text-red-600">
+                            <span>🤖 ML ETA:</span>
+                            <span>{row.mlPredictedEta || 'Pending'}</span>
+                          </div>
+                        </td>
+
+                        {/* 6. Daily Change (in Red) */}
+                        <td className="py-3 px-3 bg-red-50/20">
+                          {hasDailyChange && row.dailyChange ? (
+                            <div className="space-y-1 text-[10px] font-mono">
+                              {row.dailyChange.portDateChanged && (
+                                <div className="px-1.5 py-0.5 rounded bg-red-50 border border-red-300 text-red-700 font-black">
+                                  Port: {row.dailyChange.prevPortDate} ➔ {row.dailyChange.newPortDate}
+                                  {row.dailyChange.portDiffDays !== 0 && (
+                                    <span className="ml-1">
+                                      ({row.dailyChange.portDiffDays > 0 ? `+${row.dailyChange.portDiffDays}d` : `${row.dailyChange.portDiffDays}d`})
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                              {row.dailyChange.etaChanged && (
+                                <div className="px-1.5 py-0.5 rounded bg-red-100 border border-red-400 text-red-800 font-black">
+                                  ETA: {row.dailyChange.prevEta} ➔ {row.dailyChange.newEta}
+                                  {row.dailyChange.etaDiffDays !== 0 && (
+                                    <span className="ml-1">
+                                      ({row.dailyChange.etaDiffDays > 0 ? `+${row.dailyChange.etaDiffDays}d` : `${row.dailyChange.etaDiffDays}d`})
+                                    </span>
+                                  )}
+                                </div>
+                              )}
                             </div>
+                          ) : (
+                            <span className="text-[10px] text-slate-400 font-medium">No Change Today</span>
                           )}
                         </td>
 
-                        {/* Milestone Timeline Remarks */}
+                        {/* 7. Milestone Timeline Remarks */}
                         <td className="py-3 px-3">
                           <div className="flex items-center gap-1.5">
                             <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
@@ -542,45 +609,9 @@ export default function ContainerTrackingAgentComparison() {
                           </div>
                         </td>
 
-                        {/* Status / Failure */}
+                        {/* 8. Auto-Sync Status (Direct DB Save without confirmation) */}
                         <td className="py-3 px-3 text-center">
                           {isFailed ? (
-                            <div className="inline-block text-left">
-                              <span className="px-2 py-0.5 rounded font-bold text-[10px] bg-rose-100 text-rose-800 border border-rose-300">
-                                FAILED
-                              </span>
-                              {row.failureReason && (
-                                <p className="text-[10px] text-rose-600 max-w-[120px] truncate" title={row.failureReason}>
-                                  {row.failureReason}
-                                </p>
-                              )}
-                            </div>
-                          ) : isMatched ? (
-                            <span className="px-2 py-0.5 rounded font-bold text-[10px] bg-emerald-100 text-emerald-800 border border-emerald-300 inline-flex items-center gap-1">
-                              <Check className="w-2.5 h-2.5" />
-                              MATCHED
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded font-bold text-[10px] bg-amber-100 text-amber-900 border border-amber-300 inline-flex items-center gap-1">
-                              <AlertTriangle className="w-2.5 h-2.5 text-amber-700" />
-                              MISMATCH
-                            </span>
-                          )}
-                        </td>
-
-                        {/* Confirm & Save */}
-                        <td className="py-3 px-3 text-center">
-                          {isMatched ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-100 text-emerald-800 rounded-lg text-xs font-bold border border-emerald-300">
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                              Auto Matched
-                            </span>
-                          ) : row.isConfirmed ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-100 text-emerald-700 rounded-lg text-xs font-bold border border-emerald-200">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              Saved in DB
-                            </span>
-                          ) : isFailed ? (
                             <button
                               type="button"
                               onClick={() => handleRetrySingle(row.actualContainerNumber || row.internalContainer)}
@@ -592,34 +623,43 @@ export default function ContainerTrackingAgentComparison() {
                               <span>{retryingContainer === (row.actualContainerNumber || row.internalContainer) ? 'Retrying...' : 'Retry'}</span>
                             </button>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleConfirmPortDate(row)}
-                              disabled={confirmingId === row.containerId}
-                              className="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold transition shadow-xs disabled:opacity-50 cursor-pointer inline-flex items-center gap-1"
-                              title="Date mismatch: click to confirm and sync Agent Port Date to DB"
-                            >
-                              <Check className="w-3 h-3" />
-                              <span>{confirmingId === row.containerId ? 'Saving...' : 'Confirm'}</span>
-                            </button>
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-100 text-emerald-800 rounded-lg text-[11px] font-bold border border-emerald-300">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                              Auto-Saved DB
+                            </span>
                           )}
                         </td>
                       </tr>
 
-                      {/* Expandable Remarks View */}
+                      {/* Expandable Remarks & Daily Change History View */}
                       {isExpanded && (
                         <tr className="bg-slate-50/80">
                           <td colSpan={9} className="p-3 pl-6">
-                            <div className="bg-white border border-slate-200 rounded-xl p-3 shadow-2xs space-y-2">
+                            <div className="bg-white border border-slate-200 rounded-xl p-3 shadow-2xs space-y-3">
                               <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
                                 <h5 className="font-bold text-xs text-slate-800 flex items-center gap-1.5">
                                   <Clock className="w-3.5 h-3.5 text-blue-600" />
                                   <span>Automated Timeline for {row.internalContainer} ({row.actualContainerNumber})</span>
                                 </h5>
                                 <span className="text-[10px] text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                                  ✓ Date-wise events auto-pushed directly to Container Remarks in MongoDB
+                                  ✓ Port Date &amp; ETA auto-saved directly to MongoDB (no confirmation required)
                                 </span>
                               </div>
+                              {row.recentDailyChanges && row.recentDailyChanges.length > 0 && (
+                                <div className="bg-red-50/70 border border-red-200 rounded-lg p-2.5 space-y-1">
+                                  <div className="text-[10px] font-black uppercase text-red-700">
+                                    Daily Change Log (Red)
+                                  </div>
+                                  {row.recentDailyChanges.map((dc, dIdx) => (
+                                    <div key={dIdx} className="text-[11px] font-mono text-red-800 flex flex-wrap gap-2">
+                                      <span className="font-black">[{dc.date}]:</span>
+                                      <span>Port: {dc.prevPortDate} ➔ {dc.newPortDate}</span>
+                                      <span>| ETA: {dc.prevEta} ➔ {dc.newEta}</span>
+                                      {dc.note && <span className="text-red-600">({dc.note})</span>}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
                               <div className="space-y-1.5 pt-1">
                                 {row.remarksTimeline.map((m, i) => (
                                   <div key={i} className="flex items-start gap-2 text-xs">
