@@ -59,6 +59,8 @@ export async function GET(req: NextRequest) {
         warehouse: containerDoc.warehouse,
         loadingDate: containerDoc.loadingDate || containerDoc.startDate,
         prediction,
+        driftMonitor: histStats.driftMonitor || null,
+        telemetry: histStats.telemetry || null,
         newsContext: {
           newsCount: newsCtx.newsCount,
           newsRiskScore: newsCtx.newsRiskScore,

@@ -1,0 +1,817 @@
+{
+  "trainedAt": "2026-12-01T04:30:00.772740Z",
+  "primaryAlgorithm": "Time-Decay Weighted Ensemble (GradientBoostingHuber + RandomForest + Ridge) + Quantile P10/P90 + Pairwise Matrix",
+  "deliveredContainersScanned": 136,
+  "snapshotsInDb": 226,
+  "closedLoopSnapshotAudit": {
+    "labeledSnapshots": 135,
+    "avgEtaErrorDays": 1.87,
+    "maeEtaErrorDays": 4.43
+  },
+  "anomaliesDetected": [],
+  "stageModels": {
+    "rec_to_load": {
+      "samples": 133,
+      "avgDays": 26.72,
+      "minDays": 2.0,
+      "maxDays": 88.0,
+      "stdDays": 22.52,
+      "bestModel": "TimeDecayWeightedEnsemble",
+      "ensembleWeights": {
+        "GradientBoostingHuber": 0.355,
+        "RandomForest": 0.326,
+        "Ridge": 0.32
+      },
+      "cvMaeDays": {
+        "GradientBoostingHuber": 15.73,
+        "RandomForest": 16.43,
+        "Ridge": 16.58,
+        "TimeDecayWeightedEnsemble": 15.63
+      },
+      "ensembleCvMaeDays": 15.63,
+      "ensembleTrainMaeDays": 7.54,
+      "ensembleTrainRmseDays": 10.41,
+      "quantileP10ToP90SpreadDays": 50.29
+    },
+    "load_to_port": {
+      "samples": 136,
+      "avgDays": 28.07,
+      "minDays": 14.0,
+      "maxDays": 54.0,
+      "stdDays": 8.95,
+      "bestModel": "TimeDecayWeightedEnsemble",
+      "ensembleWeights": {
+        "GradientBoostingHuber": 0.33,
+        "RandomForest": 0.327,
+        "Ridge": 0.342
+      },
+      "cvMaeDays": {
+        "GradientBoostingHuber": 6.41,
+        "RandomForest": 6.44,
+        "Ridge": 6.29,
+        "TimeDecayWeightedEnsemble": 6.26
+      },
+      "ensembleCvMaeDays": 6.26,
+      "ensembleTrainMaeDays": 3.24,
+      "ensembleTrainRmseDays": 4.45,
+      "quantileP10ToP90SpreadDays": 19.61
+    },
+    "port_to_dry": {
+      "samples": 135,
+      "avgDays": 8.98,
+      "minDays": 0.0,
+      "maxDays": 21.0,
+      "stdDays": 2.97,
+      "bestModel": "TimeDecayWeightedEnsemble",
+      "ensembleWeights": {
+        "GradientBoostingHuber": 0.32,
+        "RandomForest": 0.362,
+        "Ridge": 0.318
+      },
+      "cvMaeDays": {
+        "GradientBoostingHuber": 2.04,
+        "RandomForest": 1.9,
+        "Ridge": 2.05,
+        "TimeDecayWeightedEnsemble": 1.89
+      },
+      "ensembleCvMaeDays": 1.89,
+      "ensembleTrainMaeDays": 0.95,
+      "ensembleTrainRmseDays": 1.44,
+      "quantileP10ToP90SpreadDays": 4.86
+    },
+    "port_to_deliv": {
+      "samples": 136,
+      "avgDays": 10.54,
+      "minDays": 2.0,
+      "maxDays": 45.0,
+      "stdDays": 7.55,
+      "bestModel": "GradientBoostingHuber",
+      "ensembleWeights": {
+        "GradientBoostingHuber": 0.39,
+        "RandomForest": 0.331,
+        "Ridge": 0.279
+      },
+      "cvMaeDays": {
+        "GradientBoostingHuber": 2.83,
+        "RandomForest": 3.1,
+        "Ridge": 3.4,
+        "TimeDecayWeightedEnsemble": 2.91
+      },
+      "ensembleCvMaeDays": 2.91,
+      "ensembleTrainMaeDays": 1.33,
+      "ensembleTrainRmseDays": 2.88,
+      "quantileP10ToP90SpreadDays": 10.09
+    },
+    "sea_clearance_buffer": {
+      "samples": 35,
+      "avgDays": 10.29,
+      "minDays": 2.0,
+      "maxDays": 45.0,
+      "stdDays": 7.52,
+      "bestModel": "TimeDecayWeightedEnsemble",
+      "ensembleWeights": {
+        "GradientBoostingHuber": 0.337,
+        "RandomForest": 0.323,
+        "Ridge": 0.341
+      },
+      "cvMaeDays": {
+        "GradientBoostingHuber": 4.9,
+        "RandomForest": 5.01,
+        "Ridge": 4.87,
+        "TimeDecayWeightedEnsemble": 4.57
+      },
+      "ensembleCvMaeDays": 4.57,
+      "ensembleTrainMaeDays": 1.63,
+      "ensembleTrainRmseDays": 3.39,
+      "quantileP10ToP90SpreadDays": 12.58
+    },
+    "dry_clearance_buffer": {
+      "samples": 65,
+      "avgDays": 4.73,
+      "minDays": 0.0,
+      "maxDays": 33.0,
+      "stdDays": 7.2,
+      "bestModel": "RandomForest",
+      "ensembleWeights": {
+        "GradientBoostingHuber": 0.323,
+        "RandomForest": 0.437,
+        "Ridge": 0.24
+      },
+      "cvMaeDays": {
+        "GradientBoostingHuber": 3.26,
+        "RandomForest": 2.76,
+        "Ridge": 3.83,
+        "TimeDecayWeightedEnsemble": 2.97
+      },
+      "ensembleCvMaeDays": 2.97,
+      "ensembleTrainMaeDays": 1.06,
+      "ensembleTrainRmseDays": 1.83,
+      "quantileP10ToP90SpreadDays": 10.79
+    },
+    "rec_to_port": {
+      "samples": 131,
+      "avgDays": 53.62,
+      "minDays": 24.0,
+      "maxDays": 120.0,
+      "stdDays": 21.09,
+      "bestModel": "TimeDecayWeightedEnsemble",
+      "ensembleWeights": {
+        "GradientBoostingHuber": 0.316,
+        "RandomForest": 0.347,
+        "Ridge": 0.337
+      },
+      "cvMaeDays": {
+        "GradientBoostingHuber": 16.54,
+        "RandomForest": 15.75,
+        "Ridge": 15.99,
+        "TimeDecayWeightedEnsemble": 15.56
+      },
+      "ensembleCvMaeDays": 15.56,
+      "ensembleTrainMaeDays": 7.91,
+      "ensembleTrainRmseDays": 11.15,
+      "quantileP10ToP90SpreadDays": 47.78
+    },
+    "rec_to_eta": {
+      "samples": 131,
+      "avgDays": 63.48,
+      "minDays": 34.0,
+      "maxDays": 129.0,
+      "stdDays": 21.59,
+      "bestModel": "TimeDecayWeightedEnsemble",
+      "ensembleWeights": {
+        "GradientBoostingHuber": 0.314,
+        "RandomForest": 0.342,
+        "Ridge": 0.344
+      },
+      "cvMaeDays": {
+        "GradientBoostingHuber": 16.74,
+        "RandomForest": 16.01,
+        "Ridge": 15.98,
+        "TimeDecayWeightedEnsemble": 15.78
+      },
+      "ensembleCvMaeDays": 15.78,
+      "ensembleTrainMaeDays": 7.84,
+      "ensembleTrainRmseDays": 10.84,
+      "quantileP10ToP90SpreadDays": 50.51
+    },
+    "rec_to_deliv": {
+      "samples": 135,
+      "avgDays": 66.74,
+      "minDays": 33.0,
+      "maxDays": 150.0,
+      "stdDays": 24.6,
+      "bestModel": "TimeDecayWeightedEnsemble",
+      "ensembleWeights": {
+        "GradientBoostingHuber": 0.305,
+        "RandomForest": 0.343,
+        "Ridge": 0.352
+      },
+      "cvMaeDays": {
+        "GradientBoostingHuber": 17.87,
+        "RandomForest": 16.84,
+        "Ridge": 16.61,
+        "TimeDecayWeightedEnsemble": 16.09
+      },
+      "ensembleCvMaeDays": 16.09,
+      "ensembleTrainMaeDays": 8.44,
+      "ensembleTrainRmseDays": 11.52,
+      "quantileP10ToP90SpreadDays": 51.13
+    },
+    "load_to_deliv": {
+      "samples": 136,
+      "avgDays": 38.61,
+      "minDays": 23.0,
+      "maxDays": 65.0,
+      "stdDays": 8.73,
+      "bestModel": "TimeDecayWeightedEnsemble",
+      "ensembleWeights": {
+        "GradientBoostingHuber": 0.338,
+        "RandomForest": 0.324,
+        "Ridge": 0.338
+      },
+      "cvMaeDays": {
+        "GradientBoostingHuber": 5.85,
+        "RandomForest": 5.98,
+        "Ridge": 5.85,
+        "TimeDecayWeightedEnsemble": 5.79
+      },
+      "ensembleCvMaeDays": 5.79,
+      "ensembleTrainMaeDays": 2.95,
+      "ensembleTrainRmseDays": 4.06,
+      "quantileP10ToP90SpreadDays": 18.88
+    }
+  },
+  "remarkTimestampMetrics": {
+    "from_receipt": {
+      "count": 681,
+      "avgDays": 56.99,
+      "maeDays": 23.54,
+      "stdDays": 30.58
+    },
+    "from_loading": {
+      "count": 682,
+      "avgDays": 26.49,
+      "maeDays": 12.9,
+      "stdDays": 15.93
+    },
+    "from_port": {
+      "count": 525,
+      "avgDays": 5.38,
+      "maeDays": 4.73,
+      "stdDays": 6.35
+    },
+    "to_delivery": {
+      "count": 682,
+      "avgDays": 13.57,
+      "maeDays": 12.87,
+      "stdDays": 15.61
+    }
+  },
+  "pairwiseCombinationCount": 68,
+  "pairwiseCombinationMetrics": {
+    "warehouse_receipt->loading": {
+      "count": 136,
+      "avgDays": 29.04,
+      "minDays": 2.0,
+      "maxDays": 127.0,
+      "maeDays": 19.54,
+      "stdDays": 25.6
+    },
+    "warehouse_receipt->sea_port": {
+      "count": 136,
+      "avgDays": 57.26,
+      "minDays": 24.0,
+      "maxDays": 146.0,
+      "maeDays": 19.18,
+      "stdDays": 25.71
+    },
+    "warehouse_receipt->dry_port": {
+      "count": 135,
+      "avgDays": 66.48,
+      "minDays": 33.0,
+      "maxDays": 152.0,
+      "maeDays": 19.04,
+      "stdDays": 25.48
+    },
+    "warehouse_receipt->eta": {
+      "count": 135,
+      "avgDays": 66.78,
+      "minDays": 34.0,
+      "maxDays": 152.0,
+      "maeDays": 19.17,
+      "stdDays": 25.45
+    },
+    "warehouse_receipt->delivery": {
+      "count": 136,
+      "avgDays": 68.96,
+      "minDays": 33.0,
+      "maxDays": 151.0,
+      "maeDays": 19.29,
+      "stdDays": 25.41
+    },
+    "warehouse_receipt->rail_out": {
+      "count": 115,
+      "avgDays": 58.43,
+      "minDays": 26.0,
+      "maxDays": 148.0,
+      "maeDays": 18.29,
+      "stdDays": 24.18
+    },
+    "warehouse_receipt->remark_delivery": {
+      "count": 115,
+      "avgDays": 64.48,
+      "minDays": 34.0,
+      "maxDays": 151.0,
+      "maeDays": 18.19,
+      "stdDays": 23.86
+    },
+    "loading->warehouse_receipt": {
+      "count": 136,
+      "avgDays": -29.04,
+      "minDays": -127.0,
+      "maxDays": -2.0,
+      "maeDays": 19.54,
+      "stdDays": 25.6
+    },
+    "loading->sea_port": {
+      "count": 136,
+      "avgDays": 28.21,
+      "minDays": 14.0,
+      "maxDays": 54.0,
+      "maeDays": 7.49,
+      "stdDays": 8.92
+    },
+    "loading->dry_port": {
+      "count": 135,
+      "avgDays": 37.39,
+      "minDays": 19.0,
+      "maxDays": 61.0,
+      "maeDays": 7.37,
+      "stdDays": 8.96
+    },
+    "loading->eta": {
+      "count": 135,
+      "avgDays": 37.68,
+      "minDays": 23.0,
+      "maxDays": 61.0,
+      "maeDays": 7.11,
+      "stdDays": 8.67
+    },
+    "loading->delivery": {
+      "count": 136,
+      "avgDays": 39.92,
+      "minDays": 23.0,
+      "maxDays": 65.0,
+      "maeDays": 6.96,
+      "stdDays": 8.7
+    },
+    "loading->rail_out": {
+      "count": 115,
+      "avgDays": 29.54,
+      "minDays": 16.0,
+      "maxDays": 56.0,
+      "maeDays": 7.31,
+      "stdDays": 8.76
+    },
+    "loading->remark_delivery": {
+      "count": 115,
+      "avgDays": 35.58,
+      "minDays": 23.0,
+      "maxDays": 61.0,
+      "maeDays": 7.06,
+      "stdDays": 8.64
+    },
+    "sea_port->warehouse_receipt": {
+      "count": 136,
+      "avgDays": -57.26,
+      "minDays": -146.0,
+      "maxDays": -24.0,
+      "maeDays": 19.18,
+      "stdDays": 25.71
+    },
+    "sea_port->loading": {
+      "count": 136,
+      "avgDays": -28.21,
+      "minDays": -54.0,
+      "maxDays": -14.0,
+      "maeDays": 7.49,
+      "stdDays": 8.92
+    },
+    "sea_port->dry_port": {
+      "count": 135,
+      "avgDays": 9.21,
+      "minDays": 0.0,
+      "maxDays": 21.0,
+      "maeDays": 2.04,
+      "stdDays": 2.95
+    },
+    "sea_port->eta": {
+      "count": 135,
+      "avgDays": 9.51,
+      "minDays": 2.0,
+      "maxDays": 21.0,
+      "maeDays": 1.91,
+      "stdDays": 2.83
+    },
+    "sea_port->delivery": {
+      "count": 136,
+      "avgDays": 11.71,
+      "minDays": 2.0,
+      "maxDays": 45.0,
+      "maeDays": 5.48,
+      "stdDays": 7.52
+    },
+    "sea_port->rail_out": {
+      "count": 115,
+      "avgDays": 2.0,
+      "minDays": 2.0,
+      "maxDays": 2.0,
+      "maeDays": 0.0,
+      "stdDays": 0.0
+    },
+    "sea_port->remark_delivery": {
+      "count": 115,
+      "avgDays": 8.04,
+      "minDays": 0.0,
+      "maxDays": 21.0,
+      "maeDays": 2.77,
+      "stdDays": 3.42
+    },
+    "dry_port->warehouse_receipt": {
+      "count": 135,
+      "avgDays": -66.48,
+      "minDays": -152.0,
+      "maxDays": -33.0,
+      "maeDays": 19.04,
+      "stdDays": 25.48
+    },
+    "dry_port->loading": {
+      "count": 135,
+      "avgDays": -37.39,
+      "minDays": -61.0,
+      "maxDays": -19.0,
+      "maeDays": 7.37,
+      "stdDays": 8.96
+    },
+    "dry_port->sea_port": {
+      "count": 135,
+      "avgDays": -9.21,
+      "minDays": -21.0,
+      "maxDays": 0.0,
+      "maeDays": 2.04,
+      "stdDays": 2.95
+    },
+    "dry_port->eta": {
+      "count": 135,
+      "avgDays": 0.3,
+      "minDays": 0.0,
+      "maxDays": 15.0,
+      "maeDays": 0.58,
+      "stdDays": 2.0
+    },
+    "dry_port->delivery": {
+      "count": 135,
+      "avgDays": 2.5,
+      "minDays": -6.0,
+      "maxDays": 35.0,
+      "maeDays": 4.93,
+      "stdDays": 7.0
+    },
+    "dry_port->rail_out": {
+      "count": 114,
+      "avgDays": -7.44,
+      "minDays": -19.0,
+      "maxDays": -1.0,
+      "maeDays": 1.82,
+      "stdDays": 2.7
+    },
+    "dry_port->remark_delivery": {
+      "count": 114,
+      "avgDays": -1.37,
+      "minDays": -7.0,
+      "maxDays": 0.0,
+      "maeDays": 1.78,
+      "stdDays": 1.97
+    },
+    "eta->warehouse_receipt": {
+      "count": 135,
+      "avgDays": -66.78,
+      "minDays": -152.0,
+      "maxDays": -34.0,
+      "maeDays": 19.17,
+      "stdDays": 25.45
+    },
+    "eta->loading": {
+      "count": 135,
+      "avgDays": -37.68,
+      "minDays": -61.0,
+      "maxDays": -23.0,
+      "maeDays": 7.11,
+      "stdDays": 8.67
+    },
+    "eta->sea_port": {
+      "count": 135,
+      "avgDays": -9.51,
+      "minDays": -21.0,
+      "maxDays": -2.0,
+      "maeDays": 1.91,
+      "stdDays": 2.83
+    },
+    "eta->dry_port": {
+      "count": 135,
+      "avgDays": -0.3,
+      "minDays": -15.0,
+      "maxDays": 0.0,
+      "maeDays": 0.58,
+      "stdDays": 2.0
+    },
+    "eta->delivery": {
+      "count": 135,
+      "avgDays": 2.21,
+      "minDays": -6.0,
+      "maxDays": 35.0,
+      "maeDays": 4.61,
+      "stdDays": 6.82
+    },
+    "eta->rail_out": {
+      "count": 114,
+      "avgDays": -7.44,
+      "minDays": -19.0,
+      "maxDays": -1.0,
+      "maeDays": 1.82,
+      "stdDays": 2.7
+    },
+    "eta->remark_delivery": {
+      "count": 114,
+      "avgDays": -1.37,
+      "minDays": -7.0,
+      "maxDays": 0.0,
+      "maeDays": 1.78,
+      "stdDays": 1.97
+    },
+    "delivery->warehouse_receipt": {
+      "count": 136,
+      "avgDays": -68.96,
+      "minDays": -151.0,
+      "maxDays": -33.0,
+      "maeDays": 19.29,
+      "stdDays": 25.41
+    },
+    "delivery->loading": {
+      "count": 136,
+      "avgDays": -39.92,
+      "minDays": -65.0,
+      "maxDays": -23.0,
+      "maeDays": 6.96,
+      "stdDays": 8.7
+    },
+    "delivery->sea_port": {
+      "count": 136,
+      "avgDays": -11.71,
+      "minDays": -45.0,
+      "maxDays": -2.0,
+      "maeDays": 5.48,
+      "stdDays": 7.52
+    },
+    "delivery->dry_port": {
+      "count": 135,
+      "avgDays": -2.5,
+      "minDays": -35.0,
+      "maxDays": 6.0,
+      "maeDays": 4.93,
+      "stdDays": 7.0
+    },
+    "delivery->eta": {
+      "count": 135,
+      "avgDays": -2.21,
+      "minDays": -35.0,
+      "maxDays": 6.0,
+      "maeDays": 4.61,
+      "stdDays": 6.82
+    },
+    "delivery->rail_out": {
+      "count": 115,
+      "avgDays": -10.32,
+      "minDays": -43.0,
+      "maxDays": 0.0,
+      "maeDays": 5.8,
+      "stdDays": 7.85
+    },
+    "delivery->remark_delivery": {
+      "count": 115,
+      "avgDays": -4.28,
+      "minDays": -35.0,
+      "maxDays": 0.0,
+      "maeDays": 4.33,
+      "stdDays": 6.37
+    },
+    "rail_out->warehouse_receipt": {
+      "count": 115,
+      "avgDays": -58.43,
+      "minDays": -148.0,
+      "maxDays": -26.0,
+      "maeDays": 18.29,
+      "stdDays": 24.18
+    },
+    "rail_out->loading": {
+      "count": 115,
+      "avgDays": -29.54,
+      "minDays": -56.0,
+      "maxDays": -16.0,
+      "maeDays": 7.31,
+      "stdDays": 8.76
+    },
+    "rail_out->sea_port": {
+      "count": 115,
+      "avgDays": -2.0,
+      "minDays": -2.0,
+      "maxDays": -2.0,
+      "maeDays": 0.0,
+      "stdDays": 0.0
+    },
+    "rail_out->dry_port": {
+      "count": 114,
+      "avgDays": 7.44,
+      "minDays": 1.0,
+      "maxDays": 19.0,
+      "maeDays": 1.82,
+      "stdDays": 2.7
+    },
+    "rail_out->eta": {
+      "count": 114,
+      "avgDays": 7.44,
+      "minDays": 1.0,
+      "maxDays": 19.0,
+      "maeDays": 1.82,
+      "stdDays": 2.7
+    },
+    "rail_out->delivery": {
+      "count": 115,
+      "avgDays": 10.32,
+      "minDays": 0.0,
+      "maxDays": 43.0,
+      "maeDays": 5.8,
+      "stdDays": 7.85
+    },
+    "rail_out->remark_delivery": {
+      "count": 115,
+      "avgDays": 6.04,
+      "minDays": -2.0,
+      "maxDays": 19.0,
+      "maeDays": 2.77,
+      "stdDays": 3.42
+    },
+    "remark_delivery->warehouse_receipt": {
+      "count": 115,
+      "avgDays": -64.48,
+      "minDays": -151.0,
+      "maxDays": -34.0,
+      "maeDays": 18.19,
+      "stdDays": 23.86
+    },
+    "remark_delivery->loading": {
+      "count": 115,
+      "avgDays": -35.58,
+      "minDays": -61.0,
+      "maxDays": -23.0,
+      "maeDays": 7.06,
+      "stdDays": 8.64
+    },
+    "remark_delivery->sea_port": {
+      "count": 115,
+      "avgDays": -8.04,
+      "minDays": -21.0,
+      "maxDays": 0.0,
+      "maeDays": 2.77,
+      "stdDays": 3.42
+    },
+    "remark_delivery->dry_port": {
+      "count": 114,
+      "avgDays": 1.37,
+      "minDays": 0.0,
+      "maxDays": 7.0,
+      "maeDays": 1.78,
+      "stdDays": 1.97
+    },
+    "remark_delivery->eta": {
+      "count": 114,
+      "avgDays": 1.37,
+      "minDays": 0.0,
+      "maxDays": 7.0,
+      "maeDays": 1.78,
+      "stdDays": 1.97
+    },
+    "remark_delivery->delivery": {
+      "count": 115,
+      "avgDays": 4.28,
+      "minDays": 0.0,
+      "maxDays": 35.0,
+      "maeDays": 4.33,
+      "stdDays": 6.37
+    },
+    "remark_delivery->rail_out": {
+      "count": 115,
+      "avgDays": -6.04,
+      "minDays": -19.0,
+      "maxDays": 2.0,
+      "maeDays": 2.77,
+      "stdDays": 3.42
+    },
+    "warehouse_receipt->ldb_track": {
+      "count": 9,
+      "avgDays": 79.22,
+      "minDays": 30.0,
+      "maxDays": 142.0,
+      "maeDays": 42.69,
+      "stdDays": 43.8
+    },
+    "loading->ldb_track": {
+      "count": 9,
+      "avgDays": 39.0,
+      "minDays": 26.0,
+      "maxDays": 48.0,
+      "maeDays": 5.33,
+      "stdDays": 6.67
+    },
+    "sea_port->ldb_track": {
+      "count": 9,
+      "avgDays": 5.33,
+      "minDays": 3.0,
+      "maxDays": 24.0,
+      "maeDays": 4.15,
+      "stdDays": 6.6
+    },
+    "dry_port->ldb_track": {
+      "count": 9,
+      "avgDays": -3.22,
+      "minDays": -7.0,
+      "maxDays": 19.0,
+      "maeDays": 5.88,
+      "stdDays": 8.24
+    },
+    "eta->ldb_track": {
+      "count": 9,
+      "avgDays": -4.33,
+      "minDays": -7.0,
+      "maxDays": 9.0,
+      "maeDays": 4.15,
+      "stdDays": 5.33
+    },
+    "delivery->ldb_track": {
+      "count": 9,
+      "avgDays": -1.56,
+      "minDays": -4.0,
+      "maxDays": 6.0,
+      "maeDays": 2.05,
+      "stdDays": 2.91
+    },
+    "ldb_track->warehouse_receipt": {
+      "count": 9,
+      "avgDays": -79.22,
+      "minDays": -142.0,
+      "maxDays": -30.0,
+      "maeDays": 42.69,
+      "stdDays": 43.8
+    },
+    "ldb_track->loading": {
+      "count": 9,
+      "avgDays": -39.0,
+      "minDays": -48.0,
+      "maxDays": -26.0,
+      "maeDays": 5.33,
+      "stdDays": 6.67
+    },
+    "ldb_track->sea_port": {
+      "count": 9,
+      "avgDays": -5.33,
+      "minDays": -24.0,
+      "maxDays": -3.0,
+      "maeDays": 4.15,
+      "stdDays": 6.6
+    },
+    "ldb_track->dry_port": {
+      "count": 9,
+      "avgDays": 3.22,
+      "minDays": -19.0,
+      "maxDays": 7.0,
+      "maeDays": 5.88,
+      "stdDays": 8.24
+    },
+    "ldb_track->eta": {
+      "count": 9,
+      "avgDays": 4.33,
+      "minDays": -9.0,
+      "maxDays": 7.0,
+      "maeDays": 4.15,
+      "stdDays": 5.33
+    },
+    "ldb_track->delivery": {
+      "count": 9,
+      "avgDays": 1.56,
+      "minDays": -6.0,
+      "maxDays": 4.0,
+      "maeDays": 2.05,
+      "stdDays": 2.91
+    }
+  }
+}

@@ -1,6 +1,7 @@
 import { connectToDatabase } from '@/lib/mongodb';
 import Container from '@/models/Container';
 import Shipment from '@/models/Shipment';
+import WarehouseReceipt from '@/models/WarehouseReceipt';
 import EtaTrainingSnapshot, { INewsSnapshotItem } from '@/models/EtaTrainingSnapshot';
 import { TradeNewsModel, fetchAndStoreTradeNews } from '@/lib/tradeNewsService';
 import {
@@ -12,6 +13,17 @@ import {
   parseReceiptDate,
 } from '@/lib/dateUtils';
 import { computeContainerStatus } from '@/lib/containerStatus';
+import { FIXED_HOLIDAYS_AND_FESTIVALS } from '@/lib/calendarData';
+import {
+  computeRecencyWeight,
+  IContainerMlFeatures,
+  ITrainedEnsembleModel,
+  ITrainedGbdModel,
+  predictEnsembleDays,
+  predictGradientBoostedDays,
+  trainEnsembleStageModel,
+  trainGradientBoostedModel,
+} from '@/lib/gradientBoostingEta';
 
 export interface INewsFeatureContext {
   newsCount: number;
@@ -32,6 +44,7 @@ export interface IStageStatsBucket {
   maxDays: number;
   maeDays: number;
   stdDays: number;
+  dynamicBoundDays?: number;
 }
 
 export interface IHistoricalCarrierStats {
@@ -52,6 +65,45 @@ export interface IHistoricalCarrierStats {
     receiptToDelivery: IStageStatsBucket;
   };
   globalDeliveredCount: number;
+  recentLaneOceanMap?: Map<string, number>;
+  itemByContainer?: Map<string, string>;
+  containerMetricsMap?: Map<
+    string,
+    { entryCount: number; uniqueItemCount: number; totalWeightKg: number; totalVolumeCbm: number; itemSummary: string }
+  >;
+  driftMonitor?: {
+    labeledCount: number;
+    recent30dMaeDays: number | null;
+    recent30dBiasDays: number | null;
+    baselineMaeDays: number | null;
+    driftDetected: boolean;
+    driftReason: string;
+  };
+  telemetry?: {
+    modelVersion: string;
+    trainedAt: string;
+    trainingDurationMs: number;
+    cacheHit: boolean;
+    retrainReason: string;
+  };
+  gradientModels?: {
+    receiptToLoad: ITrainedGbdModel | null;
+    loadToPort: ITrainedGbdModel | null;
+    portToDryPort: ITrainedGbdModel | null;
+    dryPortToDelivery: ITrainedGbdModel | null;
+    seaClearanceBuffer: ITrainedGbdModel | null;
+    dryClearanceBuffer: ITrainedGbdModel | null;
+    residualError?: ITrainedGbdModel | null;
+  };
+  ensembleModels?: {
+    receiptToLoad: ITrainedEnsembleModel | null;
+    loadToPort: ITrainedEnsembleModel | null;
+    portToDryPort: ITrainedEnsembleModel | null;
+    dryPortToDelivery: ITrainedEnsembleModel | null;
+    seaClearanceBuffer: ITrainedEnsembleModel | null;
+    dryClearanceBuffer: ITrainedEnsembleModel | null;
+    remainingFromPort: ITrainedEnsembleModel | null;
+  };
 }
 
 export interface IStageStepPrediction {
@@ -87,6 +139,9 @@ export interface IEtaModelPrediction {
   mlEstimatedBufferDays: number;
   mlPredictedPortDate: string;
   modelPredictedEta: string;
+  internalEta?: string;
+  customerStableEta?: string;
+  mlCustomerBufferDays?: number;
   estimatedDestinationDate: string;
   predictedRailOutDate: string;
   predictedDeliveryDate: string;
@@ -120,6 +175,9 @@ export interface IEtaModelPrediction {
   mlCorrectedDestDate: string;
   mlCorrectedEta: string;
   mlExtraBufferDays: number;
+  mlBufferRangeMinDays?: number;
+  mlBufferRangeMaxDays?: number;
+  residualCorrectionAppliedDays?: number;
   pairwiseIntervals: IPairwiseTimestampMetric[];
 }
 
@@ -227,20 +285,29 @@ export function computeDynamicTimestampPermutations(
       const learnedAvgDays = bucket && bucket.count > 0 ? bucket.avgDays : null;
       const errorMarginDays =
         learnedAvgDays !== null ? Math.round(Math.abs(days - learnedAvgDays) * 10) / 10 : null;
-      const stdBound = bucket && bucket.count >= 3 ? Math.max(5, Math.round(bucket.stdDays * 2 * 10) / 10) : 10;
-      const isPhysicalCorePair =
-        !a.key.includes('@') &&
-        !b.key.includes('@') &&
-        a.key !== 'eta' &&
-        b.key !== 'eta' &&
-        i < j;
-      const isErrorFlagged = Boolean(
-        isPhysicalCorePair &&
+      const stdBound =
+        bucket && bucket.count >= 3
+          ? bucket.dynamicBoundDays ?? Math.max(4, Math.round(Math.max(bucket.stdDays * 2, bucket.maeDays * 2.5) * 10) / 10)
+          : 10;
+      const isCoreOrTrackedMilestone =
+        (!a.key.includes('@') || /^(rail_out|ldb_track|remark_delivery)@/.test(a.key)) &&
+        (!b.key.includes('@') || /^(rail_out|ldb_track|remark_delivery)@/.test(b.key)) &&
+        baseA !== 'eta' &&
+        baseB !== 'eta' &&
+        baseA !== 'warehouse_receipt' &&
+        baseB !== 'warehouse_receipt';
+      const isForwardPair = i < j && isCoreOrTrackedMilestone;
+      const isChronologicalViolation = isForwardPair && days < 0;
+      const isStatOutlier = Boolean(
+        isForwardPair &&
           learnedAvgDays !== null &&
           errorMarginDays !== null &&
           errorMarginDays > stdBound
       );
-      const pairErrorReason = isErrorFlagged
+      const isErrorFlagged = Boolean(isChronologicalViolation || isStatOutlier);
+      const pairErrorReason = isChronologicalViolation
+        ? `${baseA}->${baseB} chronological error (${days}d: ${b.date} before ${a.date})`
+        : isStatOutlier
         ? `${baseA}->${baseB} is ${days}d vs learned avg ${learnedAvgDays}d (±${errorMarginDays}d > ${stdBound}d bound)`
         : undefined;
 
@@ -256,7 +323,7 @@ export function computeDynamicTimestampPermutations(
       });
     }
   }
-  return pairs.slice(0, 120);
+  return pairs.slice(0, 200);
 }
 
 function toYmdFlexible(val?: string | Date | null): string {
@@ -293,6 +360,150 @@ function normalizeCarrierName(rawLine?: string): string {
   if (upper.includes('WAN HAI') || upper.includes('WHL')) return 'WAN HAI';
   if (upper.includes('YANG MING') || upper.includes('YML')) return 'YANG MING';
   return upper;
+}
+
+function normalizeOriginPort(rawOrigin?: string, fallbackWarehouse?: string): string {
+  const upper = String(rawOrigin || fallbackWarehouse || '').toUpperCase().trim();
+  if (!upper || upper === '—') return 'UNKNOWN';
+  if (upper.includes('NINGBO') || upper.includes('CNNGB')) return 'NINGBO';
+  if (upper.includes('YIWU') || upper.includes('YW')) return 'YIWU';
+  if (upper.includes('SHENZHEN') || upper.includes('YANTIAN') || upper.includes('SHEKOU') || upper.includes('GUANGZHOU') || upper.includes('NANSHA')) return 'SOUTH_CHINA';
+  if (upper.includes('SHANGHAI') || upper.includes('CNSHA')) return 'SHANGHAI';
+  if (upper.includes('QINGDAO') || upper.includes('CNTAO')) return 'QINGDAO';
+  if (upper.includes('XIAMEN')) return 'XIAMEN';
+  if (upper.includes('VIETNAM') || upper.includes('HO CHI') || upper.includes('VUNG TAU')) return 'VIETNAM';
+  return upper.split(',')[0].slice(0, 18) || 'UNKNOWN';
+}
+
+function normalizeVesselGroup(rawVessel?: string): string {
+  const upper = String(rawVessel || '').toUpperCase().trim();
+  if (!upper || upper === 'VESSEL' || upper === '—' || upper === 'N/A') return 'GENERIC_VESSEL';
+  const tokens = upper.split(/\s+/).filter(Boolean);
+  return tokens.slice(0, 2).join(' ') || 'GENERIC_VESSEL';
+}
+
+function classifyItemCategory(rawText?: string): { category: string; isHighRiskItem: boolean } {
+  const upper = String(rawText || '').toUpperCase();
+  if (!upper) return { category: 'GENERAL', isHighRiskItem: false };
+  if (/ELECTRON|LED|BATTERY|CHARGER|PCB|MOTOR|SOLAR|CABLE|MOBILE|WATCH|SPEAKER|GADGET/.test(upper)) {
+    return { category: 'ELECTRONICS_BIS', isHighRiskItem: true };
+  }
+  if (/TOY|DOLL|GAME|PLASTIC TOY|KIDS/.test(upper)) {
+    return { category: 'TOYS_BIS', isHighRiskItem: true };
+  }
+  if (/SHOE|FOOTWEAR|SLIPPER|SANDAL|BOOT/.test(upper)) {
+    return { category: 'FOOTWEAR_BIS', isHighRiskItem: true };
+  }
+  if (/COSMETIC|PERFUME|CREAM|LIPSTICK|SERUM|BEAUTY|CHEMICAL|LIQUID|INK|GLUE|POWDER/.test(upper)) {
+    return { category: 'CHEM_COSMETIC', isHighRiskItem: true };
+  }
+  if (/STEEL|PIPE|VALVE|BEARING|MACHINE|TOOL|HARDWARE|AUTO|BIKE|CAR/.test(upper)) {
+    return { category: 'HARDWARE_AUTO', isHighRiskItem: false };
+  }
+  if (/CLOTH|GARMENT|FABRIC|TEXTILE|BAG|LUGGAGE|SOCKS|CAP/.test(upper)) {
+    return { category: 'TEXTILE_BAGS', isHighRiskItem: false };
+  }
+  return { category: 'GENERAL', isHighRiskItem: false };
+}
+
+function resolveCargoTypePriority(types: string[]): string {
+  const joined = types.join(' ').toLowerCase();
+  if (joined.includes('battery')) return 'battery';
+  if (joined.includes('copy')) return 'copy';
+  if (joined.includes('custom')) return 'custom';
+  if (joined.includes('normal')) return 'normal';
+  return 'normal';
+}
+
+function normalizePackagingProfile(packs: string[]): string {
+  const clean = packs.map((p) => p.toUpperCase().trim()).filter(Boolean);
+  if (clean.length === 0) return 'CARTON';
+  const unique = Array.from(new Set(clean));
+  if (unique.length > 2) return 'MIXED';
+  const first = unique[0];
+  if (first.includes('WOVEN') || first.includes('BAG')) return 'WOVEN_BAG';
+  if (first.includes('PALLET')) return 'PALLET';
+  if (first.includes('WOOD') || first.includes('CASE')) return 'WOODEN_CASE';
+  if (first.includes('CARTON') || first.includes('BOX') || first.includes('CTN')) return 'CARTON';
+  return first.slice(0, 14);
+}
+
+function getSeasonalWeatherRisk(month: number, isRail: boolean): { extraDays: number; label: string } {
+  if (isRail && (month === 12 || month === 1)) {
+    return { extraDays: 1, label: 'Winter North-India rail fog (+1d)' };
+  }
+  if (month >= 6 && month <= 9) {
+    return { extraDays: 1, label: 'Monsoon sea/port swell (+1d)' };
+  }
+  if (month >= 8 && month <= 10) {
+    return { extraDays: 1, label: 'South China Sea typhoon window (+1d)' };
+  }
+  return { extraDays: 0, label: '' };
+}
+
+const INDIA_HOLIDAY_MAP = new Map<string, string>(
+  FIXED_HOLIDAYS_AND_FESTIVALS.map((h) => [h.date, h.title])
+);
+
+/**
+ * Counts Indian public/customs holidays (from calendarData) and China port/factory holidays
+ * (Golden Week Oct 1-7, Spring Festival Jan 20-Feb 12) impacting a transit/clearance window.
+ */
+function countLogisticsHolidayDays(startYmd: string, spanDays: number, includeChinaOrigin = false): {
+  holidayDays: number;
+  matchedHolidays: string[];
+} {
+  if (!startYmd || !/^\d{4}-\d{2}-\d{2}$/.test(startYmd) || spanDays <= 0) {
+    return { holidayDays: 0, matchedHolidays: [] };
+  }
+  const matched: string[] = [];
+  let count = 0;
+  const maxSpan = Math.min(45, spanDays);
+  for (let i = 0; i <= maxSpan; i++) {
+    const ymd = addFilingBufferDays(startYmd, i);
+    if (!ymd || ymd === 'N/A') continue;
+    const title = INDIA_HOLIDAY_MAP.get(ymd);
+    if (title) {
+      count++;
+      if (!matched.includes(title)) matched.push(title);
+    }
+    if (includeChinaOrigin) {
+      const mmdd = ymd.slice(5, 10);
+      if (mmdd >= '10-01' && mmdd <= '10-07') {
+        count++;
+        if (!matched.includes('China Golden Week')) matched.push('China Golden Week');
+      } else if (mmdd >= '01-22' && mmdd <= '02-08') {
+        count++;
+        if (!matched.includes('Chinese New Year Window')) matched.push('Chinese New Year Window');
+      }
+    }
+  }
+  return { holidayDays: Math.min(4, count), matchedHolidays: matched.slice(0, 3) };
+}
+
+function skipHolidayOrSunday(ymd: string): string {
+  if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return ymd;
+  let cur = ymd;
+  for (let i = 0; i < 4; i++) {
+    const dt = parseReceiptDate(cur);
+    if (!dt || isNaN(dt.getTime())) break;
+    const isSunday = dt.getUTCDay() === 0;
+    const isIndiaHoliday = INDIA_HOLIDAY_MAP.has(cur);
+    if (!isSunday && !isIndiaHoliday) break;
+    cur = addFilingBufferDays(cur, 1);
+  }
+  return cur;
+}
+
+function computePairwiseDeviationScore(
+  pairs: IPairwiseTimestampMetric[]
+): number | null {
+  const deviations = pairs
+    .filter((p) => !p.fromKey.includes('@') && !p.toKey.includes('@') && p.errorMarginDays !== null)
+    .map((p) => p.errorMarginDays as number);
+  if (deviations.length === 0) return null;
+  const meanDev = deviations.reduce((a, b) => a + b, 0) / deviations.length;
+  return Math.round(meanDev * 10) / 10;
 }
 
 function diffDaysYmd(later?: string, earlier?: string): number | null {
@@ -389,36 +600,113 @@ function summarizeValues(vals: number[], fallbackAvg: number): IStageStatsBucket
   const maeDays = Math.round((vals.reduce((a, v) => a + Math.abs(v - avgDays), 0) / count) * 10) / 10;
   const variance = vals.reduce((a, v) => a + Math.pow(v - avgDays, 2), 0) / count;
   const stdDays = Math.round(Math.sqrt(variance) * 10) / 10;
-  return { sumDays, count, avgDays, minDays, maxDays, maeDays, stdDays };
+  const dynamicBoundDays = Math.max(4, Math.round(Math.max(stdDays * 2, maeDays * 2.5) * 10) / 10);
+  return { sumDays, count, avgDays, minDays, maxDays, maeDays, stdDays, dynamicBoundDays };
 }
 
+const FEATURE_CACHE_TTL_MS = 10 * 60 * 1000;
+let cachedStatsEntry: { stats: IHistoricalCarrierStats; expiresAt: number; deliveredCount: number } | null = null;
+
 /**
- * Learns historical baseline transit durations & error margins (MAE / Std Dev) point-by-point:
- * 1) Receipt Date -> Loading Date (Warehouse dwell)
- * 2) Loading Date -> Sea Port Date (Ocean transit)
- * 3) Sea Port Date -> Dry Port / ICD Date (Rail transit)
- * 4) Dry Port Date -> Final Delivery Date (Clearance & Last Mile)
- * 5) Overall Receipt Date -> Final Delivery Date
- * Grouped across (ShippingLine + Warehouse + SeaPort + DryPort).
+ * Learns historical baseline transit durations & error margins point-by-point with a 10-min TTL
+ * feature-store cache and automated retraining trigger when drift or new deliveries are detected.
  */
-export async function buildHistoricalCarrierStats(): Promise<IHistoricalCarrierStats> {
-  const [deliveredDocs, shipmentDates]: [any[], any[]] = await Promise.all([
+export async function buildHistoricalCarrierStats(options?: {
+  forceRetrain?: boolean;
+}): Promise<IHistoricalCarrierStats> {
+  const startMs = Date.now();
+  let retrainReason = options?.forceRetrain ? 'manual_force_retrain' : 'cold_start';
+
+  if (!options?.forceRetrain && cachedStatsEntry && Date.now() < cachedStatsEntry.expiresAt) {
+    const currentDeliveredCount = await Container.countDocuments({
+      isDelivered: true,
+      loadingDate: { $exists: true, $ne: '' },
+    }).catch(() => cachedStatsEntry!.deliveredCount);
+
+    const driftTriggered = Boolean(cachedStatsEntry.stats.driftMonitor?.driftDetected);
+    if (!driftTriggered && currentDeliveredCount === cachedStatsEntry.deliveredCount) {
+      return {
+        ...cachedStatsEntry.stats,
+        telemetry: {
+          ...(cachedStatsEntry.stats.telemetry || {
+            modelVersion: 'v3-time-decay-ensemble',
+            trainedAt: new Date().toISOString(),
+            trainingDurationMs: 0,
+            retrainReason: 'cache_hit',
+          }),
+          cacheHit: true,
+          trainingDurationMs: Date.now() - startMs,
+        },
+      };
+    }
+    retrainReason = driftTriggered ? 'drift_detected_auto_retrain' : 'new_delivered_data_detected';
+  }
+  const [deliveredDocsRaw, shipmentDates, labeledSnapshots, whReceiptsRaw]: [any[], any[], any[], any[]] = await Promise.all([
     Container.find({
       isDelivered: true,
       loadingDate: { $exists: true, $ne: '' },
     })
-      .select('container shippingLine warehouse shippedTo loadingDate startDate portDate rawEta destinationDate eta deliveryDate')
+      .select('container shippingLine warehouse shippedFrom shippedTo vesselName shipmentCount totalQuantity totalWeight totalVolume loadingDate startDate portDate rawEta destinationDate eta deliveryDate remarks')
       .lean(),
     Shipment.find({
       date: { $exists: true, $nin: ['', null, '—', 'N/A'] },
       container: { $exists: true, $nin: ['', null] },
     })
-      .select('container date loadingDate startDate deliveryDate isDelivered shippingLine warehouse')
+      .select('container receipt date loadingDate startDate deliveryDate isDelivered shippingLine warehouse commodity english chinese weight volume quantity type packaging isLabblerGoods goodsItems receiptId salesStatus')
+      .lean(),
+    EtaTrainingSnapshot.find({
+      isDelivered: true,
+      etaErrorDays: { $ne: null },
+    })
+      .sort({ snapshotDate: -1 })
+      .limit(400)
+      .select('shippingLine warehouse shippedFrom seaPortKey dryPortKey isRailOut railDistanceKm loadingMonth loadingDayOfWeek etaErrorDays snapshotDate')
+      .lean(),
+    WarehouseReceipt.find({
+      $or: [{ loadedItems: { $exists: true, $ne: [] } }, { status: { $in: ['Partially Loaded', 'Fully Loaded', 'Delivered', 'Partially Delivered'] } }],
+    })
+      .select('receipt warehouse commodity english chinese packaging quantity weight volume items loadedItems isLabblerGoods salesStatus hasMismatch')
       .lean(),
   ]);
 
-  // Earliest & per-shipment receipt dates mapped by container alias
+  // Sort delivered containers chronologically so rolling lane congestion has zero future leakage
+  const deliveredDocs = [...deliveredDocsRaw].sort((a, b) => {
+    const la = toYmdFlexible(a.loadingDate || a.startDate) || '2020-01-01';
+    const lb = toYmdFlexible(b.loadingDate || b.startDate) || '2020-01-01';
+    return la.localeCompare(lb);
+  });
+
+  // Earliest & per-shipment receipt dates + full warehouse/shipment cargo metrics mapped by container alias
   const earliestReceiptByContainer = new Map<string, string>();
+  const itemTextByContainer = new Map<string, string[]>();
+  const whReceiptByKey = new Map<string, any>();
+  for (const wr of whReceiptsRaw) {
+    const rKey = String(wr.receipt || '').trim().toUpperCase();
+    if (rKey) whReceiptByKey.set(rKey, wr);
+    const loadedArr = Array.isArray(wr.loadedItems) ? wr.loadedItems : [];
+    for (const li of loadedArr) {
+      const cName = String(li?.container || '').trim().toUpperCase();
+      if (!cName) continue;
+      if (li?.name) {
+        const list = itemTextByContainer.get(cName) || [];
+        if (list.length < 20) list.push(String(li.name));
+        itemTextByContainer.set(cName, list);
+      }
+    }
+  }
+
+  const containerMetricsRaw = new Map<
+    string,
+    {
+      entryCount: number;
+      itemSet: Set<string>;
+      totalWeightKg: number;
+      totalVolumeCbm: number;
+      types: string[];
+      packs: string[];
+      hasLabblerGoods: boolean;
+    }
+  >();
   const receiptToLoadAll: number[] = [];
   const receiptToDelAll: number[] = [];
   const stageRawMap = new Map<string, number[]>();
@@ -431,6 +719,48 @@ export async function buildHistoricalCarrierStats(): Promise<IHistoricalCarrierS
 
   for (const s of shipmentDates) {
     const cAlias = String(s.container || '').trim().toUpperCase();
+    const wrMatch = s.receipt ? whReceiptByKey.get(String(s.receipt).trim().toUpperCase()) : null;
+    const itemDesc = String(
+      s.english || s.commodity || s.chinese || wrMatch?.english || wrMatch?.commodity || wrMatch?.chinese || ''
+    ).trim();
+    if (cAlias) {
+      const m = containerMetricsRaw.get(cAlias) || {
+        entryCount: 0,
+        itemSet: new Set<string>(),
+        totalWeightKg: 0,
+        totalVolumeCbm: 0,
+        types: [],
+        packs: [],
+        hasLabblerGoods: false,
+      };
+      m.entryCount += 1;
+      if (s.type) m.types.push(String(s.type));
+      if (s.packaging || wrMatch?.packaging) m.packs.push(String(s.packaging || wrMatch?.packaging));
+      if (s.isLabblerGoods || wrMatch?.isLabblerGoods) m.hasLabblerGoods = true;
+      if (itemDesc) {
+        m.itemSet.add(itemDesc.toUpperCase().slice(0, 32));
+        const list = itemTextByContainer.get(cAlias) || [];
+        if (list.length < 20) list.push(itemDesc);
+        itemTextByContainer.set(cAlias, list);
+      }
+      if (Array.isArray(s.goodsItems)) {
+        for (const gi of s.goodsItems) {
+          if (gi?.name) m.itemSet.add(String(gi.name).toUpperCase().slice(0, 32));
+        }
+      }
+      if (Array.isArray(wrMatch?.items)) {
+        for (const wi of wrMatch.items) {
+          if (wi?.english || wi?.itemName) {
+            m.itemSet.add(String(wi.english || wi.itemName).toUpperCase().slice(0, 32));
+          }
+        }
+      }
+      const wNum = parseFloat(String(s.weight || wrMatch?.weight || '').replace(/[^\d.]/g, ''));
+      if (Number.isFinite(wNum) && wNum > 0) m.totalWeightKg += wNum;
+      const vNum = parseFloat(String(s.volume || wrMatch?.volume || '').replace(/[^\d.]/g, ''));
+      if (Number.isFinite(vNum) && vNum > 0) m.totalVolumeCbm += vNum;
+      containerMetricsRaw.set(cAlias, m);
+    }
     const recYmd = toYmdFlexible(s.date);
     if (!cAlias || !recYmd || recYmd < '2020-01-01') continue;
 
@@ -473,6 +803,32 @@ export async function buildHistoricalCarrierStats(): Promise<IHistoricalCarrierS
   const seaClearanceBufferAll: number[] = [];
   const dryClearanceBufferAll: number[] = [];
 
+  const todayIst = getIstDateString();
+  const rollingLaneHistory = new Map<string, Array<{ loadYmd: string; days: number }>>();
+  const recentLaneOceanMap = new Map<string, number>();
+
+  const r2lRows: IContainerMlFeatures[] = [];
+  const r2lTargets: number[] = [];
+  const r2lWeights: number[] = [];
+  const l2pRows: IContainerMlFeatures[] = [];
+  const l2pTargets: number[] = [];
+  const l2pWeights: number[] = [];
+  const p2dRows: IContainerMlFeatures[] = [];
+  const p2dTargets: number[] = [];
+  const p2dWeights: number[] = [];
+  const d2delRows: IContainerMlFeatures[] = [];
+  const d2delTargets: number[] = [];
+  const d2delWeights: number[] = [];
+  const seaBufRows: IContainerMlFeatures[] = [];
+  const seaBufTargets: number[] = [];
+  const seaBufWeights: number[] = [];
+  const dryBufRows: IContainerMlFeatures[] = [];
+  const dryBufTargets: number[] = [];
+  const dryBufWeights: number[] = [];
+  const remPortRows: IContainerMlFeatures[] = [];
+  const remPortTargets: number[] = [];
+  const remPortWeights: number[] = [];
+
   for (const d of deliveredDocs) {
     const cAlias = String(d.container || '').trim().toUpperCase();
     const load = toYmdFlexible(d.loadingDate || d.startDate);
@@ -483,12 +839,135 @@ export async function buildHistoricalCarrierStats(): Promise<IHistoricalCarrierS
 
     const carrier = normalizeCarrierName(d.shippingLine);
     const wh = String(d.warehouse || 'UNKNOWN').toUpperCase().trim();
-    const isRail = isRailOutDestination(d.shippedTo);
-    const { seaPort, dryPort } = calculateRailTransitInfo(d.shippedTo);
+    const originPort = normalizeOriginPort(d.shippedFrom, d.warehouse);
+    const vesselGroup = normalizeVesselGroup(d.vesselName);
+    const isRail = isRailOutDestination(d.shippedTo, d.remarks);
+    const railInfo = calculateRailTransitInfo(d.shippedTo, d.remarks);
+    const { seaPort, dryPort } = railInfo;
+    const earliestRec = earliestReceiptByContainer.get(cAlias);
 
-    const oceanDays = diffDaysYmd(port, load);
+    const loadDateObj = parseReceiptDate(load);
+    const loadingMonth = loadDateObj && !isNaN(loadDateObj.getTime()) ? loadDateObj.getUTCMonth() + 1 : 6;
+    const loadingDow = loadDateObj && !isNaN(loadDateObj.getTime()) ? loadDateObj.getUTCDay() : 3;
+    const ageDays = load ? diffDaysYmd(todayIst, load) : null;
+    const recencyWeight = computeRecencyWeight(ageDays, 65);
+
+    const cr2lVal = earliestRec && load ? diffDaysYmd(load, earliestRec) : null;
+    const validR2L = cr2lVal !== null && cr2lVal >= 0 && cr2lVal <= 90 ? cr2lVal : null;
+    const rawOceanDays = diffDaysYmd(port, load);
+    const validOceanDays = rawOceanDays !== null && rawOceanDays >= 10 && rawOceanDays <= 55 ? rawOceanDays : null;
+
+    // Extract rail_out remark offset if present
+    const docRemarks = Array.isArray(d.remarks) ? d.remarks : [];
+    let railOutRemarkYmd = '';
+    const seenRemarkTags = new Set<string>();
+    const remarkCorePoints: Array<{ key: string; date: string }> = [];
+    for (const r of docRemarks) {
+      const rd = toYmdFlexible(r?.date);
+      if (!rd || rd < '2020-01-01') continue;
+      const txt = String(r?.remarks || '').toUpperCase();
+      const tag = txt.includes('LDB')
+        ? 'ldb_track'
+        : txt.includes('RAIL')
+        ? 'rail_out'
+        : txt.includes('DELIVER')
+        ? 'remark_delivery'
+        : '';
+      if (tag === 'rail_out' && !railOutRemarkYmd) railOutRemarkYmd = rd;
+      if (!tag || seenRemarkTags.has(tag)) continue;
+      seenRemarkTags.add(tag);
+      remarkCorePoints.push({ key: tag, date: rd });
+    }
+    const rawPortToRail = port && railOutRemarkYmd ? diffDaysYmd(railOutRemarkYmd, port) : null;
+    const validPortToRail = rawPortToRail !== null && rawPortToRail >= 0 && rawPortToRail <= 15 ? rawPortToRail : null;
+
+    // Leak-free 45-day rolling lane congestion feature from prior containers on same carrier|seaPort or seaPort
+    const laneKeyCarrier = `${carrier}|${seaPort}`;
+    const laneHist = rollingLaneHistory.get(laneKeyCarrier) || rollingLaneHistory.get(seaPort) || [];
+    const recentLaneSamples = load
+      ? laneHist.filter((h) => {
+          const dDiff = diffDaysYmd(load, h.loadYmd);
+          return dDiff !== null && dDiff >= 1 && dDiff <= 45;
+        })
+      : [];
+    const rollingLaneOceanDays =
+      recentLaneSamples.length > 0
+        ? Math.round((recentLaneSamples.reduce((a, b) => a + b.days, 0) / recentLaneSamples.length) * 10) / 10
+        : null;
+
+    const itemSummaryText = (itemTextByContainer.get(cAlias) || []).join(' ');
+    const { category: itemCategory } = classifyItemCategory(itemSummaryText);
+    const cMetrics = containerMetricsRaw.get(cAlias);
+    const cargoType = resolveCargoTypePriority(cMetrics?.types || []);
+    const packagingProfile = normalizePackagingProfile(cMetrics?.packs || []);
+    const hasLabblerGoods = cMetrics?.hasLabblerGoods ? 1 : 0;
+    const entryCount = Math.max(Number(d.shipmentCount || 0) || 0, cMetrics?.entryCount || 0);
+    const uniqueItemCount = Math.max(1, cMetrics?.itemSet.size || 0);
+    const totalWeightKg =
+      cMetrics && cMetrics.totalWeightKg > 0
+        ? Math.round(cMetrics.totalWeightKg)
+        : Math.round(parseFloat(String(d.totalWeight || '0').replace(/[^\d.]/g, '')) || 0);
+    const totalVolumeCbm =
+      cMetrics && cMetrics.totalVolumeCbm > 0
+        ? Math.round(cMetrics.totalVolumeCbm * 100) / 100
+        : Math.round((parseFloat(String(d.totalVolume || '0').replace(/[^\d.]/g, '')) || 0) * 100) / 100;
+    const routeLane = `${originPort}->${seaPort}->${isRail ? dryPort : 'SEA_ROAD'}`;
+    const { holidayDays: holidayRiskDays } = countLogisticsHolidayDays(
+      dest || port || load,
+      14,
+      Boolean(load && !port)
+    );
+
+    const featRow: IContainerMlFeatures = {
+      shippingLine: carrier,
+      warehouse: wh,
+      originPort,
+      vesselGroup,
+      seaPort,
+      dryPort: isRail ? dryPort : 'SEA_PORT_FINAL',
+      routeLane,
+      itemCategory,
+      cargoType,
+      packagingProfile,
+      isRail: isRail ? 1 : 0,
+      hasLabblerGoods,
+      railDistanceKm: isRail ? railInfo.distanceKm : 0,
+      loadingMonth,
+      loadingDow,
+      shipmentCount: entryCount,
+      uniqueItemCount,
+      totalQuantity: Number(d.totalQuantity || 0) || 0,
+      totalWeightKg,
+      totalVolumeCbm,
+      holidayRiskDays,
+      rollingLaneOceanDays,
+      receiptToLoadDays: validR2L,
+      loadToPortDays: validOceanDays,
+      portToRailDays: validPortToRail,
+      pairwiseDeviationScore: null,
+    };
+
+    if (validR2L !== null) {
+      r2lRows.push(featRow);
+      r2lTargets.push(validR2L);
+      r2lWeights.push(recencyWeight);
+    }
+
+    const oceanDays = rawOceanDays;
     if (oceanDays !== null && oceanDays >= 10 && oceanDays <= 55) {
       loadToPortAll.push(oceanDays);
+      l2pRows.push(featRow);
+      l2pTargets.push(oceanDays);
+      l2pWeights.push(recencyWeight);
+
+      if (load) {
+        for (const lk of [laneKeyCarrier, seaPort]) {
+          const arr = rollingLaneHistory.get(lk) || [];
+          arr.push({ loadYmd: load, days: oceanDays });
+          rollingLaneHistory.set(lk, arr);
+        }
+      }
+
       const keys = [`${carrier}|${wh}|${seaPort}`, `${carrier}|${seaPort}`, `${carrier}`];
       for (const k of keys) {
         const cur = byKey.get(k) || { sumDays: 0, count: 0, avgDays: oceanDays };
@@ -503,6 +982,9 @@ export async function buildHistoricalCarrierStats(): Promise<IHistoricalCarrierS
     const p2dry = diffDaysYmd(dest, port);
     if (p2dry !== null && p2dry >= 0 && p2dry <= 45) {
       portToDryAll.push(p2dry);
+      p2dRows.push(featRow);
+      p2dTargets.push(p2dry);
+      p2dWeights.push(recencyWeight);
       pushStageVal(`p2d|${seaPort}|${dryPort}`, p2dry);
       pushStageVal(`p2d|${seaPort}`, p2dry);
       pushStageVal(`p2d|${carrier}`, p2dry);
@@ -512,9 +994,19 @@ export async function buildHistoricalCarrierStats(): Promise<IHistoricalCarrierS
     const d2del = diffDaysYmd(deliv, anchorForDel);
     if (d2del !== null && d2del >= 0 && d2del <= 60) {
       dryToDelAll.push(d2del);
+      d2delRows.push(featRow);
+      d2delTargets.push(d2del);
+      d2delWeights.push(recencyWeight);
       pushStageVal(`d2del|${dryPort}`, d2del);
       pushStageVal(`d2del|${carrier}|${seaPort}`, d2del);
       pushStageVal(`d2del|${carrier}`, d2del);
+    }
+
+    const portToDeliv = port && deliv ? diffDaysYmd(deliv, port) : null;
+    if (portToDeliv !== null && portToDeliv >= 0 && portToDeliv <= 65) {
+      remPortRows.push(featRow);
+      remPortTargets.push(portToDeliv);
+      remPortWeights.push(recencyWeight);
     }
 
     // Separate route clearance buffer learning: Sea Port final vs Dry Port final
@@ -522,30 +1014,35 @@ export async function buildHistoricalCarrierStats(): Promise<IHistoricalCarrierS
       const seaBuf = diffDaysYmd(deliv, port);
       if (seaBuf !== null && seaBuf >= 0 && seaBuf <= 45) {
         seaClearanceBufferAll.push(seaBuf);
+        seaBufRows.push(featRow);
+        seaBufTargets.push(seaBuf);
+        seaBufWeights.push(recencyWeight);
         pushStageVal(`buf|sea_port_final|${carrier}`, seaBuf);
+        pushStageVal(`buf|sea_port_final|${seaPort}`, seaBuf);
         pushStageVal(`buf|sea_port_final`, seaBuf);
+        pushStageVal(`buf|item|${itemCategory}`, seaBuf);
       }
     } else if (isRail && (dest || port) && deliv) {
       const dryAnchor = dest || port;
       const dryBuf = diffDaysYmd(deliv, dryAnchor);
       if (dryBuf !== null && dryBuf >= 0 && dryBuf <= 45) {
         dryClearanceBufferAll.push(dryBuf);
+        dryBufRows.push(featRow);
+        dryBufTargets.push(dryBuf);
+        dryBufWeights.push(recencyWeight);
         pushStageVal(`buf|dry_port_final|${dryPort}`, dryBuf);
         pushStageVal(`buf|dry_port_final|${carrier}`, dryBuf);
         pushStageVal(`buf|dry_port_final`, dryBuf);
+        pushStageVal(`buf|item|${itemCategory}`, dryBuf);
       }
     }
 
-    const earliestRec = earliestReceiptByContainer.get(cAlias);
-    if (earliestRec && load) {
-      const cr2l = diffDaysYmd(load, earliestRec);
-      if (cr2l !== null && cr2l >= 0 && cr2l <= 90) {
-        pushStageVal(`cr2l|${carrier}|${wh}`, cr2l);
-        pushStageVal(`cr2l|${wh}`, cr2l);
-      }
+    if (validR2L !== null) {
+      pushStageVal(`cr2l|${carrier}|${wh}`, validR2L);
+      pushStageVal(`cr2l|${wh}`, validR2L);
     }
 
-    // Train ALL directed date permutations & combinations across every available milestone
+    // Train ALL directed date permutations & combinations across every available milestone + remarks
     // (warehouse_receipt vs all dates, each date vs all dates, all dates vs each date)
     const corePoints: Array<{ key: string; date: string }> = [
       { key: 'warehouse_receipt', date: earliestRec || '' },
@@ -554,6 +1051,7 @@ export async function buildHistoricalCarrierStats(): Promise<IHistoricalCarrierS
       { key: 'dry_port', date: dest },
       { key: 'eta', date: etaYmd },
       { key: 'delivery', date: deliv },
+      ...remarkCorePoints,
     ].filter((pt) => pt.date && pt.date >= '2020-01-01');
 
     for (let i = 0; i < corePoints.length; i++) {
@@ -561,12 +1059,28 @@ export async function buildHistoricalCarrierStats(): Promise<IHistoricalCarrierS
         if (i === j) continue;
         const a = corePoints[i];
         const b = corePoints[j];
+        if (a.key === b.key) continue;
         const pairDays = diffDaysYmd(b.date, a.date);
         if (pairDays !== null && pairDays >= -180 && pairDays <= 180) {
           pushStageVal(`pair|${a.key}->${b.key}`, pairDays);
           pushStageVal(`pair|${a.key}->${b.key}|${carrier}`, pairDays);
         }
       }
+    }
+  }
+
+  // Compute latest 45-day rolling lane averages for live inference
+  for (const [lk, arr] of rollingLaneHistory.entries()) {
+    const recent = arr.filter((h) => {
+      const age = diffDaysYmd(todayIst, h.loadYmd);
+      return age !== null && age >= 0 && age <= 45;
+    });
+    const pool = recent.length >= 2 ? recent : arr.slice(-6);
+    if (pool.length > 0) {
+      recentLaneOceanMap.set(
+        lk,
+        Math.round((pool.reduce((a, b) => a + b.days, 0) / pool.length) * 10) / 10
+      );
     }
   }
 
@@ -583,7 +1097,229 @@ export async function buildHistoricalCarrierStats(): Promise<IHistoricalCarrierS
   const dryBufStats = summarizeValues(dryClearanceBufferAll, 10);
   const r2dStats = summarizeValues(receiptToDelAll, 44);
 
-  return {
+  // Closed-loop residual learning from delivered EtaTrainingSnapshots (etaErrorDays)
+  const resErrRows: IContainerMlFeatures[] = [];
+  const resErrTargets: number[] = [];
+  const resErrWeights: number[] = [];
+  for (const snap of labeledSnapshots) {
+    const errVal = Number(snap.etaErrorDays);
+    if (!Number.isFinite(errVal)) continue;
+    const clampedErr = Math.max(-20, Math.min(20, errVal));
+    const snapAge = snap.snapshotDate ? diffDaysYmd(todayIst, String(snap.snapshotDate).slice(0, 10)) : null;
+    const snapOrigin = normalizeOriginPort(snap.shippedFrom, snap.warehouse);
+    const snapSea = String(snap.seaPortKey || 'MUNDRA');
+    const snapDry = snap.isRailOut ? String(snap.dryPortKey || 'DEFAULT_NCR') : 'SEA_PORT_FINAL';
+    resErrRows.push({
+      shippingLine: normalizeCarrierName(snap.shippingLine),
+      warehouse: String(snap.warehouse || 'UNKNOWN').toUpperCase().trim(),
+      originPort: snapOrigin,
+      vesselGroup: 'GENERIC_VESSEL',
+      seaPort: snapSea,
+      dryPort: snapDry,
+      routeLane: `${snapOrigin}->${snapSea}->${snap.isRailOut ? snapDry : 'SEA_ROAD'}`,
+      itemCategory: 'GENERAL',
+      cargoType: 'normal',
+      packagingProfile: 'CARTON',
+      isRail: snap.isRailOut ? 1 : 0,
+      hasLabblerGoods: 0,
+      railDistanceKm: Number(snap.railDistanceKm || 0),
+      loadingMonth: Number(snap.loadingMonth || 6),
+      loadingDow: Number(snap.loadingDayOfWeek ?? 3),
+      shipmentCount: 0,
+      uniqueItemCount: 1,
+      totalQuantity: 0,
+      totalWeightKg: 0,
+      totalVolumeCbm: 0,
+      holidayRiskDays: 0,
+      rollingLaneOceanDays: null,
+      receiptToLoadDays: null,
+      loadToPortDays: null,
+      portToRailDays: null,
+      pairwiseDeviationScore: null,
+    });
+    resErrTargets.push(clampedErr);
+    resErrWeights.push(computeRecencyWeight(snapAge, 45));
+  }
+
+  // Train Time-Decay Weighted Gradient Boosted & Multi-Model Ensembles
+  // Note: Party receiptDate is intentionally excluded from Ocean & Clearance predictors per domain rule;
+  // item type, cargo type (normal/copy/battery/custom), entries/items count, CBM, weight, origin->port->route drive predictions.
+  const oceanFeatures: Array<keyof IContainerMlFeatures> = [
+    'shippingLine', 'warehouse', 'originPort', 'vesselGroup', 'seaPort', 'dryPort', 'routeLane',
+    'isRail', 'loadingMonth', 'loadingDow', 'holidayRiskDays', 'rollingLaneOceanDays',
+    'shipmentCount', 'uniqueItemCount', 'totalQuantity', 'totalWeightKg', 'totalVolumeCbm',
+  ];
+  const clearanceFeatures: Array<keyof IContainerMlFeatures> = [
+    'shippingLine', 'originPort', 'seaPort', 'dryPort', 'routeLane', 'itemCategory', 'cargoType', 'packagingProfile',
+    'isRail', 'hasLabblerGoods', 'railDistanceKm', 'loadingMonth', 'loadingDow',
+    'shipmentCount', 'uniqueItemCount', 'totalQuantity', 'totalWeightKg', 'totalVolumeCbm',
+    'holidayRiskDays', 'loadToPortDays', 'portToRailDays',
+  ];
+
+  const gradientModels = {
+    receiptToLoad: trainGradientBoostedModel('receiptToLoad', r2lRows, r2lTargets, {
+      nEstimators: 45,
+      learningRate: 0.07,
+      maxDepth: 3,
+      sampleWeights: r2lWeights,
+      featureKeys: ['shippingLine', 'warehouse', 'originPort', 'seaPort', 'dryPort', 'isRail', 'loadingMonth', 'loadingDow', 'shipmentCount', 'totalQuantity'],
+    }),
+    loadToPort: trainGradientBoostedModel('loadToPort', l2pRows, l2pTargets, {
+      nEstimators: 60,
+      learningRate: 0.07,
+      maxDepth: 3,
+      sampleWeights: l2pWeights,
+      featureKeys: oceanFeatures,
+    }),
+    portToDryPort: trainGradientBoostedModel('portToDryPort', p2dRows, p2dTargets, {
+      nEstimators: 50,
+      learningRate: 0.07,
+      maxDepth: 3,
+      sampleWeights: p2dWeights,
+      featureKeys: clearanceFeatures,
+    }),
+    dryPortToDelivery: trainGradientBoostedModel('dryPortToDelivery', d2delRows, d2delTargets, {
+      nEstimators: 60,
+      learningRate: 0.07,
+      maxDepth: 3,
+      sampleWeights: d2delWeights,
+      featureKeys: clearanceFeatures,
+    }),
+    seaClearanceBuffer: trainGradientBoostedModel('seaClearanceBuffer', seaBufRows, seaBufTargets, {
+      nEstimators: 45,
+      learningRate: 0.07,
+      maxDepth: 3,
+      sampleWeights: seaBufWeights,
+      featureKeys: clearanceFeatures,
+    }),
+    dryClearanceBuffer: trainGradientBoostedModel('dryClearanceBuffer', dryBufRows, dryBufTargets, {
+      nEstimators: 60,
+      learningRate: 0.07,
+      maxDepth: 3,
+      sampleWeights: dryBufWeights,
+      featureKeys: clearanceFeatures,
+    }),
+    residualError: trainGradientBoostedModel('residualError', resErrRows, resErrTargets, {
+      nEstimators: 40,
+      learningRate: 0.06,
+      maxDepth: 2,
+      sampleWeights: resErrWeights,
+    }),
+  };
+
+  const ensembleModels = {
+    receiptToLoad: trainEnsembleStageModel('receiptToLoad', r2lRows, r2lTargets, {
+      nEstimators: 45,
+      learningRate: 0.07,
+      maxDepth: 3,
+      sampleWeights: r2lWeights,
+      featureKeys: ['shippingLine', 'warehouse', 'originPort', 'seaPort', 'dryPort', 'isRail', 'loadingMonth', 'loadingDow', 'shipmentCount', 'totalQuantity'],
+    }),
+    loadToPort: trainEnsembleStageModel('loadToPort', l2pRows, l2pTargets, {
+      nEstimators: 55,
+      learningRate: 0.07,
+      maxDepth: 3,
+      sampleWeights: l2pWeights,
+      featureKeys: oceanFeatures,
+    }),
+    portToDryPort: trainEnsembleStageModel('portToDryPort', p2dRows, p2dTargets, {
+      nEstimators: 45,
+      learningRate: 0.07,
+      maxDepth: 3,
+      sampleWeights: p2dWeights,
+      featureKeys: clearanceFeatures,
+    }),
+    dryPortToDelivery: trainEnsembleStageModel('dryPortToDelivery', d2delRows, d2delTargets, {
+      nEstimators: 55,
+      learningRate: 0.07,
+      maxDepth: 3,
+      sampleWeights: d2delWeights,
+      featureKeys: clearanceFeatures,
+    }),
+    seaClearanceBuffer: trainEnsembleStageModel('seaClearanceBuffer', seaBufRows, seaBufTargets, {
+      nEstimators: 40,
+      learningRate: 0.07,
+      maxDepth: 3,
+      sampleWeights: seaBufWeights,
+      featureKeys: clearanceFeatures,
+    }),
+    dryClearanceBuffer: trainEnsembleStageModel('dryClearanceBuffer', dryBufRows, dryBufTargets, {
+      nEstimators: 55,
+      learningRate: 0.07,
+      maxDepth: 3,
+      sampleWeights: dryBufWeights,
+      featureKeys: clearanceFeatures,
+    }),
+    remainingFromPort: trainEnsembleStageModel('remainingFromPort', remPortRows, remPortTargets, {
+      nEstimators: 55,
+      learningRate: 0.07,
+      maxDepth: 3,
+      sampleWeights: remPortWeights,
+      featureKeys: clearanceFeatures,
+    }),
+  };
+
+  const itemByContainer = new Map<string, string>();
+  for (const [alias, list] of itemTextByContainer.entries()) {
+    itemByContainer.set(alias, list.join(' '));
+  }
+  const containerMetricsMap = new Map<
+    string,
+    { entryCount: number; uniqueItemCount: number; totalWeightKg: number; totalVolumeCbm: number; itemSummary: string }
+  >();
+  for (const [alias, m] of containerMetricsRaw.entries()) {
+    containerMetricsMap.set(alias, {
+      entryCount: m.entryCount,
+      uniqueItemCount: Math.max(1, m.itemSet.size),
+      totalWeightKg: Math.round(m.totalWeightKg),
+      totalVolumeCbm: Math.round(m.totalVolumeCbm * 100) / 100,
+      itemSummary: (itemTextByContainer.get(alias) || []).join(' '),
+    });
+  }
+
+  // Model Drift Monitor: compare recent 30d prediction errors against baseline
+  const recentErrs: number[] = [];
+  const allErrs: number[] = [];
+  for (const snap of labeledSnapshots) {
+    const errVal = Number(snap.etaErrorDays);
+    if (!Number.isFinite(errVal)) continue;
+    allErrs.push(errVal);
+    const snapAge = snap.snapshotDate ? diffDaysYmd(todayIst, String(snap.snapshotDate).slice(0, 10)) : null;
+    if (snapAge !== null && snapAge >= 0 && snapAge <= 30) {
+      recentErrs.push(errVal);
+    }
+  }
+  const recent30dMaeDays =
+    recentErrs.length > 0
+      ? Math.round((recentErrs.reduce((a, v) => a + Math.abs(v), 0) / recentErrs.length) * 100) / 100
+      : null;
+  const recent30dBiasDays =
+    recentErrs.length > 0
+      ? Math.round((recentErrs.reduce((a, v) => a + v, 0) / recentErrs.length) * 100) / 100
+      : null;
+  const baselineMaeDays =
+    allErrs.length > 0
+      ? Math.round((allErrs.reduce((a, v) => a + Math.abs(v), 0) / allErrs.length) * 100) / 100
+      : null;
+  const driftDetected = Boolean(
+    recentErrs.length >= 5 &&
+      ((recent30dBiasDays !== null && Math.abs(recent30dBiasDays) >= 3.0) ||
+        (recent30dMaeDays !== null && baselineMaeDays !== null && recent30dMaeDays > baselineMaeDays + 2.5))
+  );
+  const driftMonitor = {
+    labeledCount: allErrs.length,
+    recent30dMaeDays,
+    recent30dBiasDays,
+    baselineMaeDays,
+    driftDetected,
+    driftReason: driftDetected
+      ? `Model drift detected: 30d bias ${recent30dBiasDays}d / MAE ${recent30dMaeDays}d vs baseline ${baselineMaeDays}d`
+      : allErrs.length > 0
+      ? `Model healthy: 30d MAE ${recent30dMaeDays ?? baselineMaeDays}d (n=${allErrs.length})`
+      : 'Awaiting delivered snapshot labels',
+  };
+
+  const resultStats: IHistoricalCarrierStats = {
     byKey,
     stageByKey,
     globalAvgReceiptToLoadDays: r2lStats.avgDays,
@@ -601,7 +1337,28 @@ export async function buildHistoricalCarrierStats(): Promise<IHistoricalCarrierS
       receiptToDelivery: r2dStats,
     },
     globalDeliveredCount: deliveredDocs.length,
+    recentLaneOceanMap,
+    itemByContainer,
+    containerMetricsMap,
+    driftMonitor,
+    telemetry: {
+      modelVersion: 'v3-time-decay-ensemble',
+      trainedAt: new Date().toISOString(),
+      trainingDurationMs: Date.now() - startMs,
+      cacheHit: false,
+      retrainReason,
+    },
+    gradientModels,
+    ensembleModels,
   };
+
+  cachedStatsEntry = {
+    stats: resultStats,
+    expiresAt: Date.now() + FEATURE_CACHE_TTL_MS,
+    deliveredCount: deliveredDocs.length,
+  };
+
+  return resultStats;
 }
 
 /**
@@ -636,9 +1393,105 @@ export function predictProperEta(
     histStats.byKey.get(`${carrier}|${railInfo.seaPort}`) ||
     histStats.byKey.get(carrier);
 
+  const earliestReceiptYmd = toYmdFlexible(options?.earliestReceiptDate || containerDoc.earliestReceiptDate);
+  const rawLoadDate = toYmdFlexible(containerDoc.loadingDate) || toYmdFlexible(containerDoc.startDate);
+  const fallbackCreatedYmd = toYmdFlexible(containerDoc.allottedActualAt || containerDoc.createdAt);
+  const loadDate = rawLoadDate || (fallbackCreatedYmd ? addFilingBufferDays(fallbackCreatedYmd, -2) : '');
+  const confirmedPortDate =
+    toYmdFlexible(containerDoc.portDate) || toYmdFlexible(containerDoc.rawEta);
+  const storedDestDate = toYmdFlexible(containerDoc.destinationDate);
+  const storedEta = toYmdFlexible(containerDoc.eta);
+  const deliveryYmd = toYmdFlexible(containerDoc.deliveryDate);
+
+  const loadDateObj = parseReceiptDate(loadDate);
+  const loadingMonth = loadDateObj && !isNaN(loadDateObj.getTime()) ? loadDateObj.getUTCMonth() + 1 : 6;
+  const loadingDow = loadDateObj && !isNaN(loadDateObj.getTime()) ? loadDateObj.getUTCDay() : 3;
+  const actualR2L = earliestReceiptYmd && loadDate ? diffDaysYmd(loadDate, earliestReceiptYmd) : null;
+  const actualOceanRaw = loadDate && confirmedPortDate ? diffDaysYmd(confirmedPortDate, loadDate) : null;
+
+  const pairwiseIntervals = computeDynamicTimestampPermutations(containerDoc, histStats, earliestReceiptYmd);
+  const pairwiseDeviationScore = computePairwiseDeviationScore(pairwiseIntervals);
+
+  let railOutRemarkYmd = '';
+  for (const r of remarks) {
+    const rd = toYmdFlexible(r?.date);
+    if (rd && /RAIL/i.test(String(r?.remarks || ''))) {
+      railOutRemarkYmd = rd;
+      break;
+    }
+  }
+  const actualPortToRail = confirmedPortDate && railOutRemarkYmd ? diffDaysYmd(railOutRemarkYmd, confirmedPortDate) : null;
+  const rollingLaneOceanDays =
+    histStats.recentLaneOceanMap?.get(`${carrier}|${railInfo.seaPort}`) ??
+    histStats.recentLaneOceanMap?.get(railInfo.seaPort) ??
+    null;
+
+  const cAliasPred = String(containerDoc.container || '').trim().toUpperCase();
+  const cMetricsPred = histStats.containerMetricsMap?.get(cAliasPred);
+  const itemTextForPred =
+    String(containerDoc.commodity || containerDoc.english || '') ||
+    cMetricsPred?.itemSummary ||
+    histStats.itemByContainer?.get(cAliasPred) ||
+    remarks.map((r: any) => String(r?.remarks || '')).join(' ');
+  const { category: itemCategory, isHighRiskItem } = classifyItemCategory(itemTextForPred);
+  const originPortPred = normalizeOriginPort(containerDoc.shippedFrom, containerDoc.warehouse);
+  const routeLanePred = `${originPortPred}->${railInfo.seaPort}->${isRail ? railInfo.dryPort : 'SEA_ROAD'}`;
+  const cargoTypePred = containerDoc.type ? resolveCargoTypePriority([String(containerDoc.type)]) : 'normal';
+  const packagingPred = normalizePackagingProfile(
+    containerDoc.packaging ? [String(containerDoc.packaging)] : []
+  );
+  const entryCountPred = Math.max(Number(containerDoc.shipmentCount || 0) || 0, cMetricsPred?.entryCount || 0);
+  const uniqueItemCountPred = Math.max(1, cMetricsPred?.uniqueItemCount || 1);
+  const totalWeightKgPred =
+    cMetricsPred && cMetricsPred.totalWeightKg > 0
+      ? cMetricsPred.totalWeightKg
+      : Math.round(parseFloat(String(containerDoc.totalWeight || '0').replace(/[^\d.]/g, '')) || 0);
+  const totalVolumeCbmPred =
+    cMetricsPred && cMetricsPred.totalVolumeCbm > 0
+      ? cMetricsPred.totalVolumeCbm
+      : Math.round((parseFloat(String(containerDoc.totalVolume || '0').replace(/[^\d.]/g, '')) || 0) * 100) / 100;
+
+  const currentMonthIst = Number(getIstDateString().slice(5, 7)) || loadingMonth;
+  const seasonalWeather = getSeasonalWeatherRisk(currentMonthIst, isRail);
+  const holidayAnchor = storedDestDate || confirmedPortDate || loadDate || getIstDateString();
+  const { holidayDays: holidayRiskDays, matchedHolidays } = countLogisticsHolidayDays(
+    holidayAnchor,
+    clearanceDays,
+    Boolean(loadDate && !confirmedPortDate)
+  );
+
+  const containerFeatureRow: IContainerMlFeatures = {
+    shippingLine: carrier,
+    warehouse: wh,
+    originPort: originPortPred,
+    vesselGroup: normalizeVesselGroup(containerDoc.vesselName),
+    seaPort: railInfo.seaPort,
+    dryPort: isRail ? railInfo.dryPort : 'SEA_PORT_FINAL',
+    routeLane: routeLanePred,
+    itemCategory,
+    cargoType: cargoTypePred,
+    packagingProfile: packagingPred,
+    isRail: isRail ? 1 : 0,
+    hasLabblerGoods: containerDoc.isLabblerGoods ? 1 : 0,
+    railDistanceKm: isRail ? railInfo.distanceKm : 0,
+    loadingMonth,
+    loadingDow,
+    shipmentCount: entryCountPred,
+    uniqueItemCount: uniqueItemCountPred,
+    totalQuantity: Number(containerDoc.totalQuantity || 0) || 0,
+    totalWeightKg: totalWeightKgPred,
+    totalVolumeCbm: totalVolumeCbmPred,
+    holidayRiskDays,
+    rollingLaneOceanDays,
+    receiptToLoadDays: actualR2L !== null && actualR2L >= 0 && actualR2L <= 90 ? actualR2L : null,
+    loadToPortDays: actualOceanRaw !== null && actualOceanRaw >= 10 && actualOceanRaw <= 55 ? actualOceanRaw : null,
+    portToRailDays: actualPortToRail !== null && actualPortToRail >= 0 && actualPortToRail <= 15 ? actualPortToRail : null,
+    pairwiseDeviationScore,
+  };
+
   const sampleCount = specificStats?.count || 0;
   const priorWeight = 3;
-  const oceanTransitDaysUsed =
+  const bayesianOceanDays =
     sampleCount > 0 && specificStats
       ? Math.round(
           ((specificStats.sumDays + priorWeight * histStats.globalAvgOceanDays) /
@@ -646,6 +1499,17 @@ export function predictProperEta(
             10
         ) / 10
       : histStats.globalAvgOceanDays;
+
+  const gbModels = histStats.gradientModels;
+  const ensModels = histStats.ensembleModels;
+  const ensOceanPred = predictEnsembleDays(ensModels?.loadToPort, containerFeatureRow);
+  const gbOceanPred = ensOceanPred?.predictedDays ?? predictGradientBoostedDays(gbModels?.loadToPort, containerFeatureRow);
+  const oceanTransitDaysUsed =
+    gbOceanPred !== null
+      ? Math.round(
+          Math.max(10, Math.min(55, gbOceanPred * 0.8 + bayesianOceanDays * 0.2)) * 10
+        ) / 10
+      : bayesianOceanDays;
 
   const r2lBucket =
     histStats.stageByKey.get(`r2l|${carrier}|${wh}`) ||
@@ -666,17 +1530,20 @@ export function predictProperEta(
     histStats.stageByKey.get(`d2del|${carrier}|${railInfo.seaPort}`) ||
     histStats.globalStageStats.dryPortToDelivery;
 
-  const earliestReceiptYmd = toYmdFlexible(options?.earliestReceiptDate || containerDoc.earliestReceiptDate);
-  const rawLoadDate = toYmdFlexible(containerDoc.loadingDate) || toYmdFlexible(containerDoc.startDate);
-  const fallbackCreatedYmd = toYmdFlexible(containerDoc.allottedActualAt || containerDoc.createdAt);
-  const loadDate = rawLoadDate || (fallbackCreatedYmd ? addFilingBufferDays(fallbackCreatedYmd, -2) : '');
-  const confirmedPortDate =
-    toYmdFlexible(containerDoc.portDate) || toYmdFlexible(containerDoc.rawEta);
-  const storedDestDate = toYmdFlexible(containerDoc.destinationDate);
-  const storedEta = toYmdFlexible(containerDoc.eta);
-  const deliveryYmd = toYmdFlexible(containerDoc.deliveryDate);
-
   const modelFactors: string[] = [];
+  if (ensOceanPred && ensModels?.loadToPort) {
+    modelFactors.push(
+      `Time-Decay Ensemble Ocean: ${ensOceanPred.predictedDays}d [P10–P90: ${ensOceanPred.p10Days}–${ensOceanPred.p90Days}d] (CV MAE ±${ensModels.loadToPort.ensembleCvMaeDays}d, n=${ensModels.loadToPort.sampleCount})`
+    );
+  } else if (gbOceanPred !== null && gbModels?.loadToPort) {
+    const l2pMae = gbModels.loadToPort.cvMaeDays ?? gbModels.loadToPort.trainMaeDays;
+    modelFactors.push(
+      `Gradient Boosting (Huber GBDT) Ocean: ${gbOceanPred}d (CV/Train MAE ±${l2pMae}d, n=${gbModels.loadToPort.sampleCount})`
+    );
+  }
+  if (rollingLaneOceanDays !== null) {
+    modelFactors.push(`45d Rolling Lane Avg (${carrier}|${railInfo.seaPort}): ${rollingLaneOceanDays}d`);
+  }
   const mlOceanDaysRounded = Math.round(oceanTransitDaysUsed + (newsCtx.newsDelayAdjustmentDays >= 2 ? 1 : 0));
   const mlPredictedPortDate = /^\d{4}-\d{2}-\d{2}$/.test(loadDate)
     ? addFilingBufferDays(loadDate, mlOceanDaysRounded)
@@ -685,9 +1552,9 @@ export function predictProperEta(
   let estimatedPortDate = confirmedPortDate;
   if (!estimatedPortDate && /^\d{4}-\d{2}-\d{2}$/.test(loadDate)) {
     estimatedPortDate = mlPredictedPortDate;
-    modelFactors.push(`ML Estimated Sea Port Date from Load (${loadDate}) + ${oceanTransitDaysUsed}d ocean avg`);
+    modelFactors.push(`ML Estimated Sea Port Date from Load (${loadDate}) + ${oceanTransitDaysUsed}d GBDT ocean`);
   } else if (estimatedPortDate) {
-    modelFactors.push(`Carrier/DB Port Date ${estimatedPortDate} vs ML Port Est ${mlPredictedPortDate}`);
+    modelFactors.push(`Carrier/DB Port Date ${estimatedPortDate} vs GBDT Port Est ${mlPredictedPortDate}`);
   }
 
   let baseDestDate = 'Pending';
@@ -700,12 +1567,15 @@ export function predictProperEta(
 
   const todayStr = getIstDateString();
   const isAtOrNearPort = Boolean(confirmedPortDate && confirmedPortDate <= addFilingBufferDays(todayStr, 3));
-  const effectiveNewsAdj = isAtOrNearPort
-    ? (newsCtx.hasCustomsNews || newsCtx.hasCongestionNews ? Math.min(2, newsCtx.newsDelayAdjustmentDays) : 0)
+  const baseNewsAdj = isAtOrNearPort
+    ? (newsCtx.hasCustomsNews || newsCtx.hasCongestionNews || newsCtx.hasWeatherOrRailNews
+        ? Math.min(2, newsCtx.newsDelayAdjustmentDays)
+        : 0)
     : newsCtx.newsDelayAdjustmentDays;
+  const effectiveNewsAdj = Math.min(3, baseNewsAdj + (newsCtx.hasWeatherOrRailNews ? 0 : seasonalWeather.extraDays));
 
   // Learned ML clearance/delivery buffer days after Sea Port (!isRail) or Dry Port (isRail):
-  // Empirically shrink carrier/port-specific clearance avg toward user prior (15d Sea / 10d Dry) + news risk
+  // Uses Gradient Boosting (Huber GBDT) blended with Bayesian carrier/port prior (15d Sea / 10d Dry) + news risk
   const seaBufBucket =
     histStats.stageByKey.get(`buf|sea_port_final|${carrier}`) ||
     histStats.stageByKey.get(`buf|sea_port_final`);
@@ -715,16 +1585,67 @@ export function predictProperEta(
     histStats.stageByKey.get(`buf|dry_port_final`);
   const rawRouteBucket = isRail ? dryBufBucket : seaBufBucket;
   const priorBufferDays = clearanceDays; // MY ETA buffer: 15d Sea Port final, 10d Dry Port final
-  const mlLearnedBaseBuffer =
+  const bayesianBaseBuffer =
     rawRouteBucket && rawRouteBucket.count > 0
-      ? Math.round((rawRouteBucket.sumDays + 3 * priorBufferDays) / (rawRouteBucket.count + 3))
-      : Math.round(isRail ? histStats.globalAvgDryClearanceBufferDays : histStats.globalAvgSeaClearanceBufferDays);
+      ? (rawRouteBucket.sumDays + 3 * priorBufferDays) / (rawRouteBucket.count + 3)
+      : isRail
+      ? histStats.globalAvgDryClearanceBufferDays
+      : histStats.globalAvgSeaClearanceBufferDays;
+
+  const activeEnsBufModel = isRail ? ensModels?.dryClearanceBuffer : ensModels?.seaClearanceBuffer;
+  const ensBufferPred = predictEnsembleDays(activeEnsBufModel, containerFeatureRow);
+  const activeBufModel = isRail ? gbModels?.dryClearanceBuffer : gbModels?.seaClearanceBuffer;
+  const gbBufferPred = ensBufferPred?.predictedDays ?? predictGradientBoostedDays(activeBufModel, containerFeatureRow);
+
+  // Closed-loop residual bias correction from past delivered snapshot errors (etaErrorDays)
+  const rawResPred = predictGradientBoostedDays(gbModels?.residualError, containerFeatureRow);
+  const residualCorrectionAppliedDays =
+    rawResPred !== null ? Math.max(-4, Math.min(4, Math.round(rawResPred * 0.5 * 10) / 10)) : 0;
+
+  const mlLearnedBaseBuffer = Math.round(
+    (gbBufferPred !== null ? gbBufferPred * 0.8 + bayesianBaseBuffer * 0.2 : bayesianBaseBuffer) +
+      residualCorrectionAppliedDays
+  );
+  if (ensBufferPred && activeEnsBufModel) {
+    modelFactors.push(
+      `Time-Decay Ensemble Buffer (${isRail ? 'ICD' : 'Sea'}): ${ensBufferPred.predictedDays}d [P10–P90: ${ensBufferPred.p10Days}–${ensBufferPred.p90Days}d] (CV MAE ±${activeEnsBufModel.ensembleCvMaeDays}d)`
+    );
+  } else if (gbBufferPred !== null && activeBufModel) {
+    const bufMae = activeBufModel.cvMaeDays ?? activeBufModel.trainMaeDays;
+    modelFactors.push(
+      `Gradient Boosting Buffer (${isRail ? 'ICD' : 'Sea'}): ${gbBufferPred}d (MAE ±${bufMae}d, n=${activeBufModel.sampleCount})`
+    );
+  }
+  if (residualCorrectionAppliedDays !== 0) {
+    modelFactors.push(
+      `Closed-Loop Snapshot Residual Correction: ${residualCorrectionAppliedDays > 0 ? `+${residualCorrectionAppliedDays}` : residualCorrectionAppliedDays}d`
+    );
+  }
   const mlEstimatedBufferDays = Math.max(
     isRail ? 3 : 5,
     Math.min(isRail ? 25 : 30, mlLearnedBaseBuffer + effectiveNewsAdj)
   );
+  const mlBufferRangeMinDays = ensBufferPred
+    ? Math.max(isRail ? 2 : 4, Math.round(ensBufferPred.p10Days + effectiveNewsAdj))
+    : Math.max(isRail ? 2 : 4, mlEstimatedBufferDays - 3);
+  const mlBufferRangeMaxDays = ensBufferPred
+    ? Math.min(isRail ? 30 : 35, Math.round(ensBufferPred.p90Days + effectiveNewsAdj))
+    : Math.min(isRail ? 30 : 35, mlEstimatedBufferDays + 4);
 
-  // Explicit MY ETA vs ML ETA on the resolved Sea Port (!isRail) / Dry Port (isRail) anchor
+  // Risk-Priced All-Events Customer Stability Buffer (~P75 quantile + item/entry/holiday/weather cushion)
+  // Designed so customer-facing ETA rarely needs to change once committed.
+  const entryComplexityExtra = entryCountPred >= 10 || uniqueItemCountPred >= 5 ? 1 : 0;
+  const cargoTypeExtra = cargoTypePred === 'battery' || cargoTypePred === 'copy' ? 1 : 0;
+  const quantileSpreadExtra = Math.max(1, Math.round((mlBufferRangeMaxDays - mlEstimatedBufferDays) * 0.6));
+  const mlCustomerBufferDays = Math.max(
+    mlEstimatedBufferDays + 1,
+    Math.min(
+      isRail ? 28 : 34,
+      mlEstimatedBufferDays + quantileSpreadExtra + entryComplexityExtra + cargoTypeExtra + (holidayRiskDays > 0 ? 1 : 0)
+    )
+  );
+
+  // Explicit Internal Precision ML ETA (P50) vs Customer-Facing Stable ETA (P75-P80, Sunday/Holiday safe)
   const effectiveAnchorPort = estimatedPortDate || (mlPredictedPortDate !== 'Pending' ? mlPredictedPortDate : '');
   const anchorDryForFormula = storedDestDate || (baseDestDate !== 'Pending' ? baseDestDate : '');
   const myEta = isRail
@@ -744,6 +1665,12 @@ export function predictProperEta(
       : mlPredictedPortDate && mlPredictedPortDate !== 'Pending'
       ? addFilingBufferDays(isRail ? mlPredDestFromOcean : mlPredictedPortDate, mlEstimatedBufferDays)
       : 'Pending';
+  const internalEta = modelPredictedEta;
+  const rawCustomerAnchor = isRail ? (anchorDryForFormula || mlPredDestFromOcean) : (effectiveAnchorPort || mlPredictedPortDate);
+  const customerStableEta =
+    rawCustomerAnchor && rawCustomerAnchor !== 'Pending'
+      ? skipHolidayOrSunday(addFilingBufferDays(rawCustomerAnchor, mlCustomerBufferDays))
+      : modelPredictedEta;
 
   // Point-by-Point Next-Step Timestamps & Durations
   const step1ReceiptToLoadDays =
@@ -896,13 +1823,7 @@ export function predictProperEta(
     }
   }
 
-  // Error Check 3: Loading date earlier than earliest receipt by > 14 days
-  if (earliestReceiptYmd && loadDate) {
-    const r2l = diffDaysYmd(loadDate, earliestReceiptYmd);
-    if (r2l !== null && r2l < -14) {
-      mlErrors.push(`Loading date (${loadDate}) is ${Math.abs(r2l)}d before earliest warehouse receipt (${earliestReceiptYmd}).`);
-    }
-  }
+  // Note: Receipt date vs loading date is intentionally excluded from ETA error checks (irrelevant to ETA)
 
   // Error Check 4: Route Buffer Mismatch (DB ETA vs Route-Rule ETA)
   if (!isDeliv && mlCorrectedPortDate && mlCorrectedPortDate !== 'Pending') {
@@ -929,15 +1850,84 @@ export function predictProperEta(
     }
   }
 
-  // Error Check 5: Stale past ETA while container is still In Transit
-  if (!isDeliv && storedEta && storedEta < todayStr) {
-    mlErrors.push(`Container still active (not delivered) but DB ETA (${storedEta}) is already past.`);
-    if (mlRecommendedMethod === 'STANDARD_RULE_MATCHED') {
-      mlRecommendedMethod = 'DRIFT_RECALIBRATION';
-      const rolledDest = addFilingBufferDays(todayStr, isRail ? 2 : 0);
-      mlCorrectedDestDate = rolledDest;
-      mlCorrectedEta = addFilingBufferDays(rolledDest, clearanceDays);
+  // Error Check 5: ML Proactive 2-Day-Prior & Clearance-Stall Buffer Extension
+  // Starting 2 days before ETA (daysToEta <= 2) while not Delivered, ML calculates whether to extend +1d or +2d
+  const clearanceAnchor = isRail
+    ? (storedDestDate && storedDestDate <= todayStr ? storedDestDate : '')
+    : (confirmedPortDate && confirmedPortDate <= todayStr ? confirmedPortDate : '');
+  const remarksCombinedText = remarks.map((r: any) => String(r?.remarks || '')).join(' ');
+  const hasClearanceHoldRemark = /HOLD|CUSTOM|RMS|EXAM|QUERY|DETENTION|BIS|INSPECT|STUCK/i.test(remarksCombinedText);
+  const daysUntilStoredEta = storedEta ? diffDaysYmd(storedEta, todayStr) : null;
+
+  const itemBufBucket = histStats.stageByKey.get(`buf|item|${itemCategory}`);
+  const portRiskName = isRail ? railInfo.dryPort : railInfo.seaPort;
+  const isPortSlow = Boolean(
+    rawRouteBucket && rawRouteBucket.count >= 3 && rawRouteBucket.avgDays > clearanceDays
+  );
+  const isItemSlow = Boolean(
+    isHighRiskItem || (itemBufBucket && itemBufBucket.count >= 3 && itemBufBucket.avgDays > clearanceDays)
+  );
+  if (isItemSlow) {
+    modelFactors.push(`Item Delay Risk (${itemCategory}${itemBufBucket?.count ? `: avg ${itemBufBucket.avgDays}d` : ''})`);
+  }
+  if (isPortSlow && rawRouteBucket) {
+    modelFactors.push(`Port Congestion Risk (${portRiskName}: avg ${rawRouteBucket.avgDays}d)`);
+  }
+  if (seasonalWeather.extraDays > 0) {
+    modelFactors.push(`Seasonal Weather Alert: ${seasonalWeather.label}`);
+  }
+  if (holidayRiskDays > 0) {
+    modelFactors.push(`Public/Customs Holiday Calendar (+${holidayRiskDays}d): ${matchedHolidays.join(', ')}`);
+  }
+  if (histStats.driftMonitor?.driftDetected) {
+    modelFactors.push(histStats.driftMonitor.driftReason);
+  }
+
+  if (!isDeliv && storedEta && daysUntilStoredEta !== null && daysUntilStoredEta <= 2) {
+    const daysInClearance = clearanceAnchor ? Math.max(0, diffDaysYmd(todayStr, clearanceAnchor) ?? 0) : 0;
+    const mlSuggestsTwoDays = Boolean(
+      hasClearanceHoldRemark ||
+        isItemSlow ||
+        isPortSlow ||
+        holidayRiskDays > 0 ||
+        newsCtx.hasCustomsNews ||
+        newsCtx.hasWeatherOrRailNews ||
+        newsCtx.newsRiskScore >= 40 ||
+        residualCorrectionAppliedDays >= 1 ||
+        (clearanceAnchor && mlBufferRangeMaxDays - daysInClearance >= 2) ||
+        mlEstimatedBufferDays - daysInClearance >= 2
+    );
+    const mlAddDays = mlSuggestsTwoDays ? 2 : 1;
+    const baseAnchorForExtend = storedEta >= todayStr ? storedEta : todayStr;
+    const extendedEta = skipHolidayOrSunday(addFilingBufferDays(baseAnchorForExtend, mlAddDays));
+    const delayCauses = [
+      isItemSlow ? `item:${itemCategory}` : '',
+      isPortSlow ? `port:${portRiskName}` : '',
+      holidayRiskDays > 0 ? `holidays:${holidayRiskDays}` : '',
+      hasClearanceHoldRemark ? 'customs_hold' : '',
+      seasonalWeather.extraDays > 0 || newsCtx.hasWeatherOrRailNews ? 'weather/rail' : '',
+    ]
+      .filter(Boolean)
+      .join(', ');
+    const causeTag = delayCauses ? ` [${delayCauses}]` : '';
+
+    if (daysUntilStoredEta < 0) {
+      mlErrors.push(
+        `Clearance stall${causeTag} (DB ETA ${storedEta} passed, ${daysInClearance}d elapsed): ML extended +${mlAddDays}d to ${extendedEta}.`
+      );
+      mlRecommendedMethod = clearanceAnchor ? 'CLEARANCE_STALL_DRIFT_RECALIBRATION' : 'DRIFT_RECALIBRATION';
+    } else {
+      mlErrors.push(
+        `ETA within ${daysUntilStoredEta}d (${storedEta}) & not delivered${causeTag}: ML proactively added +${mlAddDays}d buffer -> ${extendedEta}.`
+      );
+      mlRecommendedMethod = 'ML_PROACTIVE_2D_BUFFER_EXTENSION';
     }
+    if (clearanceAnchor) {
+      mlCorrectedDestDate = clearanceAnchor;
+    } else if (daysUntilStoredEta < 0) {
+      mlCorrectedDestDate = addFilingBufferDays(todayStr, isRail ? 2 : 0);
+    }
+    mlCorrectedEta = extendedEta;
   }
 
   // Error Check 6: LDB shows RAIL_OUT at inland ICD while DB destinationDate is still in future
@@ -991,11 +1981,23 @@ export function predictProperEta(
   }
 
   const mlExtraBufferDays = effectiveNewsAdj;
-  const pairwiseIntervals = computeDynamicTimestampPermutations(containerDoc, histStats, earliestReceiptYmd);
 
+  let pairwiseAnomalyCount = 0;
   for (const p of pairwiseIntervals) {
-    if (p.isErrorFlagged && p.pairErrorReason && !mlErrors.includes(p.pairErrorReason) && mlErrors.length < 6) {
-      mlErrors.push(`Pairwise ML anomaly: ${p.pairErrorReason}`);
+    if (p.isErrorFlagged && p.pairErrorReason) {
+      pairwiseAnomalyCount++;
+      if (!mlErrors.includes(p.pairErrorReason) && mlErrors.length < 6) {
+        mlErrors.push(`Pairwise ML anomaly: ${p.pairErrorReason}`);
+      }
+    }
+  }
+  if (pairwiseAnomalyCount > 0 && mlRecommendedMethod === 'STANDARD_RULE_MATCHED') {
+    mlRecommendedMethod = 'GRADIENT_PAIRWISE_RECALIBRATION';
+    if (modelPredictedEta && modelPredictedEta !== 'Pending') {
+      mlCorrectedEta = modelPredictedEta;
+    }
+    if (mlPredDestFromOcean && mlPredDestFromOcean !== 'Pending') {
+      mlCorrectedDestDate = mlPredDestFromOcean;
     }
   }
 
@@ -1007,6 +2009,9 @@ export function predictProperEta(
     mlEstimatedBufferDays,
     mlPredictedPortDate,
     modelPredictedEta,
+    internalEta,
+    customerStableEta,
+    mlCustomerBufferDays,
     estimatedDestinationDate: baseDestDate,
     predictedRailOutDate,
     predictedDeliveryDate,
@@ -1028,7 +2033,11 @@ export function predictProperEta(
     modelPredictedTotalDays: totalDays,
     modelConfidence: confidence,
     newsRiskScore: newsCtx.newsRiskScore,
-    modelMethod: 'Point-by-Point Empirical Bayesian + Distance Rail + News Risk + Error Audit',
+    modelMethod: ensModels?.loadToPort
+      ? 'Time-Decay Ensemble (Huber GBDT + Bagged Trees + Ridge) + Pairwise Audit + News/Weather Risk'
+      : gbModels?.loadToPort
+      ? 'Gradient Boosting (Huber GBDT) + Pairwise Timestamp Audit + Distance Rail + News Risk'
+      : 'Point-by-Point Empirical Bayesian + Distance Rail + News Risk + Error Audit',
     transportMode,
     currentTransportMode,
     transportModeTransitions,
@@ -1040,6 +2049,9 @@ export function predictProperEta(
     mlCorrectedDestDate,
     mlCorrectedEta,
     mlExtraBufferDays,
+    mlBufferRangeMinDays,
+    mlBufferRangeMaxDays,
+    residualCorrectionAppliedDays,
     pairwiseIntervals,
   };
 }
@@ -1066,7 +2078,7 @@ export async function recordDailyEtaTrainingSnapshots(options?: {
 
   const [newsCtx, histStats, activeContainers, deliveredContainers, activeShipments] = await Promise.all([
     buildNewsFeatureContext(14),
-    buildHistoricalCarrierStats(),
+    buildHistoricalCarrierStats({ forceRetrain: true }),
     Container.find({ isDelivered: { $ne: true } }).lean(),
     Container.find({ isDelivered: true, deliveryDate: { $exists: true, $ne: '' } })
       .select('container deliveryDate loadingDate startDate portDate rawEta destinationDate')

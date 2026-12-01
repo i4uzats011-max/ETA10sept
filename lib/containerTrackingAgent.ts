@@ -124,7 +124,8 @@ export interface IAgentTrackResult {
   mlEstimatedBufferDays?: number;
   myClearanceBufferDays?: number;
   etaComparisonDiffDays?: number;
-  selectedEtaSource?: 'MY_ETA' | 'ML_ETA';
+  selectedEtaSource?: 'MY_ETA' | 'ML_ETA' | 'STABILITY_LOCKED_ETA' | 'ML_PRECISION_ENSEMBLE';
+  internalEta?: string;
   timestampStates?: {
     loading: 'actual' | 'estimate' | 'changed';
     port: 'actual' | 'estimate' | 'changed';
@@ -148,43 +149,89 @@ function addDaysYmd(ymd: string, days: number): string {
 }
 
 /**
- * Compares ML ETA vs MY ETA (+15d Sea Port / +10d Dry Port):
- * If |ML ETA - MY ETA| > 5 days -> select MY ETA; otherwise (<= 5 days) -> select ML ETA.
+ * Unified Precision ML + Human-Experience ETA Selector (Replaces legacy 5-day MY-override rule):
+ * - Human Experience Anchor: Sea Port Final (!isRail) = +15d, Dry Port Final (isRail) = +10d.
+ * - Internal ETA: Exact P50 Time-Decay Ensemble ML prediction (item, cargo type, CBM, weight, entries, route, weather, holidays).
+ * - Customer Stable ETA: All-Events Risk-Priced Quantile ETA (P75–P80 buffer) with a ±2d Stability Deadband
+ *   so customer-facing ETA rarely needs to change up or down.
  */
-function selectEtaByFiveDayRule(params: {
+function selectPrecisionMlEta(params: {
   isRail: boolean;
   seaPortDate: string;
   dryPortDate: string;
   mlEstimatedBufferDays: number;
+  mlCustomerBufferDays?: number;
+  existingCustomerEta?: string;
+  customerStableEtaFromModel?: string;
 }) {
-  const { isRail, seaPortDate, dryPortDate, mlEstimatedBufferDays } = params;
-  const myClearanceBufferDays = isRail ? 10 : 15;
+  const {
+    isRail,
+    seaPortDate,
+    dryPortDate,
+    mlEstimatedBufferDays,
+    mlCustomerBufferDays,
+    existingCustomerEta,
+    customerStableEtaFromModel,
+  } = params;
+  const humanBaselineBufferDays = isRail ? 10 : 15;
   const anchor = isRail ? dryPortDate : seaPortDate;
   if (!anchor || !/^\d{4}-\d{2}-\d{2}$/.test(anchor)) {
     return {
+      humanBaselineEta: 'Pending',
       myEta: 'Pending',
+      internalEta: 'Pending',
       mlEta: 'Pending',
+      customerStableEta: 'Pending',
       selectedEta: 'Pending',
-      selectedEtaSource: 'MY_ETA' as const,
+      selectedEtaSource: 'ML_PRECISION_ENSEMBLE' as const,
       etaComparisonDiffDays: 0,
-      myClearanceBufferDays,
+      humanBaselineBufferDays,
+      myClearanceBufferDays: humanBaselineBufferDays,
       mlEstimatedBufferDays,
-      chosenClearanceDays: myClearanceBufferDays,
+      chosenClearanceDays: humanBaselineBufferDays,
     };
   }
-  const myEta = addDaysYmd(anchor, myClearanceBufferDays);
-  const mlEta = addDaysYmd(anchor, mlEstimatedBufferDays);
-  const etaComparisonDiffDays = Math.abs(diffCalendarDays(mlEta, myEta));
-  const useMyEta = etaComparisonDiffDays > 5;
+  const humanBaselineEta = addDaysYmd(anchor, humanBaselineBufferDays);
+  const internalEta = addDaysYmd(anchor, mlEstimatedBufferDays);
+  const targetCustomerBuffer = mlCustomerBufferDays ?? Math.max(mlEstimatedBufferDays, humanBaselineBufferDays);
+  const candidateCustomerEta =
+    customerStableEtaFromModel && customerStableEtaFromModel !== 'Pending'
+      ? customerStableEtaFromModel
+      : addDaysYmd(anchor, targetCustomerBuffer);
+
+  // Stability Deadband: keep existing customer ETA unchanged if new estimate is within ±2d and not past/imminent
+  const todayStr = getTodayIstYmd();
+  const cleanExisting = normalizeDateToYmd(existingCustomerEta);
+  let customerStableEta = candidateCustomerEta;
+  let stabilityLocked = false;
+  if (
+    cleanExisting &&
+    cleanExisting !== 'Pending' &&
+    diffCalendarDays(cleanExisting, todayStr) > 2 &&
+    Math.abs(diffCalendarDays(candidateCustomerEta, cleanExisting)) <= 2
+  ) {
+    customerStableEta = cleanExisting;
+    stabilityLocked = true;
+  }
+
+  const etaComparisonDiffDays = Math.abs(diffCalendarDays(internalEta, humanBaselineEta));
+  const chosenClearanceDays = Math.max(1, diffCalendarDays(customerStableEta, anchor));
+
   return {
-    myEta,
-    mlEta,
-    selectedEta: useMyEta ? myEta : mlEta,
-    selectedEtaSource: (useMyEta ? 'MY_ETA' : 'ML_ETA') as 'MY_ETA' | 'ML_ETA',
+    humanBaselineEta,
+    myEta: humanBaselineEta,
+    internalEta,
+    mlEta: internalEta,
+    customerStableEta,
+    selectedEta: customerStableEta,
+    selectedEtaSource: (stabilityLocked ? 'STABILITY_LOCKED_ETA' : 'ML_PRECISION_ENSEMBLE') as
+      | 'STABILITY_LOCKED_ETA'
+      | 'ML_PRECISION_ENSEMBLE',
     etaComparisonDiffDays,
-    myClearanceBufferDays,
+    humanBaselineBufferDays,
+    myClearanceBufferDays: humanBaselineBufferDays,
     mlEstimatedBufferDays,
-    chosenClearanceDays: useMyEta ? myClearanceBufferDays : mlEstimatedBufferDays,
+    chosenClearanceDays,
   };
 }
 
@@ -601,6 +648,7 @@ async function persistAgentUpdateToDb(params: {
   resolvedPortDate: string;
   suggestedDestDate: string;
   suggestedEta: string;
+  internalEta?: string;
   reconciliationNote: string;
   agentLoadDate: string;
   agentCarrier: string;
@@ -621,6 +669,7 @@ async function persistAgentUpdateToDb(params: {
     resolvedPortDate,
     suggestedDestDate,
     suggestedEta,
+    internalEta,
     reconciliationNote,
     agentLoadDate,
     agentCarrier,
@@ -707,6 +756,10 @@ async function persistAgentUpdateToDb(params: {
             containerDoc.previousEta = prevEta;
           }
           containerDoc.eta = newEta;
+        }
+        if (internalEta && internalEta !== 'Pending' && containerDoc.internalEta !== internalEta) {
+          containerDoc.internalEta = internalEta;
+          modifiedDoc = true;
         }
         containerDoc.etaUpdatedAt = now;
         containerDoc.etaChangeMessage = reconciliationNote || `Agent auto-updated Port: ${prevPort} -> ${newPort}, ETA: ${prevEta} -> ${newEta}`;
@@ -1037,7 +1090,9 @@ async function processSingleContainerTracking(params: {
       ) {
         suggestedDestDate = preMlPred.mlCorrectedDestDate;
       } else if (
-        preMlPred.mlRecommendedMethod === 'DRIFT_RECALIBRATION' &&
+        (preMlPred.mlRecommendedMethod === 'DRIFT_RECALIBRATION' ||
+          preMlPred.mlRecommendedMethod === 'ROUTE_RULE_RECALIBRATION' ||
+          preMlPred.mlRecommendedMethod === 'GRADIENT_PAIRWISE_RECALIBRATION') &&
         preMlPred.mlCorrectedDestDate &&
         suggestedEta < getTodayIstYmd()
       ) {
@@ -1065,25 +1120,41 @@ async function processSingleContainerTracking(params: {
       }
     );
 
-    // Core rule: Compare ML ETA vs MY ETA (Sea Port + 15d / Dry Port + 10d).
-    // If |ML ETA - MY ETA| > 5 days -> choose MY ETA; else -> choose ML ETA.
-    const etaDecision = selectEtaByFiveDayRule({
+    // Unified Precision ML + Human Experience Selection (Internal P50 ETA vs Customer-Stable ETA)
+    const etaDecision = selectPrecisionMlEta({
       isRail: isRailRoute,
       seaPortDate: resolvedPortDate,
       dryPortDate: suggestedDestDate,
       mlEstimatedBufferDays: anchoredMlPred.mlEstimatedBufferDays,
+      mlCustomerBufferDays: anchoredMlPred.mlCustomerBufferDays,
+      existingCustomerEta: c.eta,
+      customerStableEtaFromModel: anchoredMlPred.customerStableEta,
     });
+    const internalEtaValue =
+      anchoredMlPred.internalEta && anchoredMlPred.internalEta !== 'Pending'
+        ? anchoredMlPred.internalEta
+        : etaDecision.internalEta;
     if (etaDecision.selectedEta !== 'Pending') {
       suggestedEta = etaDecision.selectedEta;
       clearanceBufferDays = etaDecision.chosenClearanceDays;
       totalBufferDays = (isRailRoute ? railTransitBufferDays : 0) + clearanceBufferDays;
-      etaMethodUsed =
-        etaDecision.selectedEtaSource === 'MY_ETA'
-          ? `MY_ETA_GT_5D_DIFF (|ML-MY|=${etaDecision.etaComparisonDiffDays}d > 5d)`
-          : `ML_ETA_WITHIN_5D (+${etaDecision.mlEstimatedBufferDays}d ML buffer vs +${etaDecision.myClearanceBufferDays}d MY)`;
-      reconciliationNote = `${reconciliationNote} | Selected ${etaDecision.selectedEtaSource} (${etaDecision.selectedEta}) vs ${
-        etaDecision.selectedEtaSource === 'MY_ETA' ? `ML=${etaDecision.mlEta}` : `MY=${etaDecision.myEta}`
-      } [diff ${etaDecision.etaComparisonDiffDays}d]`.trim();
+      etaMethodUsed = `${etaDecision.selectedEtaSource} (Internal=${internalEtaValue}, Customer=${etaDecision.customerStableEta})`;
+      reconciliationNote = `${reconciliationNote} | ${etaDecision.selectedEtaSource}: Customer=${etaDecision.customerStableEta} / Internal=${internalEtaValue} (Human anchor=${etaDecision.humanBaselineEta})`.trim();
+    }
+
+    // If container is within 2 days of ETA (or past ETA) and not delivered, apply ML +1d/+2d proactive extension
+    if (
+      !c.isDelivered &&
+      (anchoredMlPred.mlRecommendedMethod === 'CLEARANCE_STALL_DRIFT_RECALIBRATION' ||
+        anchoredMlPred.mlRecommendedMethod === 'ML_PROACTIVE_2D_BUFFER_EXTENSION' ||
+        anchoredMlPred.mlRecommendedMethod === 'DRIFT_RECALIBRATION') &&
+      anchoredMlPred.mlCorrectedEta &&
+      anchoredMlPred.mlCorrectedEta !== 'Pending' &&
+      (!suggestedEta || suggestedEta === 'Pending' || anchoredMlPred.mlCorrectedEta > suggestedEta)
+    ) {
+      suggestedEta = anchoredMlPred.mlCorrectedEta;
+      etaMethodUsed = anchoredMlPred.mlRecommendedMethod;
+      reconciliationNote = `${reconciliationNote} | ${anchoredMlPred.mlRecommendedMethod} -> ${suggestedEta}`.trim();
     }
 
     // Date-wise Milestone Remarks
@@ -1131,6 +1202,7 @@ async function processSingleContainerTracking(params: {
       resolvedPortDate,
       suggestedDestDate,
       suggestedEta,
+      internalEta: internalEtaValue,
       reconciliationNote,
       agentLoadDate,
       agentCarrier,
@@ -1219,6 +1291,7 @@ async function processSingleContainerTracking(params: {
       recentDailyChanges: persisted.recentDailyChanges,
       mlPredictedPortDate: mlPred.mlPredictedPortDate,
       mlPredictedEta: etaDecision.mlEta !== 'Pending' ? etaDecision.mlEta : mlPred.modelPredictedEta,
+      internalEta: internalEtaValue,
       myEta: etaDecision.myEta,
       mlEta: etaDecision.mlEta,
       mlEstimatedBufferDays: etaDecision.mlEstimatedBufferDays,
@@ -1487,17 +1560,32 @@ export async function confirmAgentPortDate(
       histStats,
       newsCtx
     );
-    const etaDecision = selectEtaByFiveDayRule({
+    const etaDecision = selectPrecisionMlEta({
       isRail: isRailOutRequired,
       seaPortDate: cleanPortDate,
       dryPortDate: calculatedDestDate,
       mlEstimatedBufferDays: confirmMlPred.mlEstimatedBufferDays,
+      mlCustomerBufferDays: confirmMlPred.mlCustomerBufferDays,
+      existingCustomerEta: oldEta,
+      customerStableEtaFromModel: confirmMlPred.customerStableEta,
     });
     calculatedEta = etaDecision.selectedEta !== 'Pending' ? etaDecision.selectedEta : calc.eta;
+    if (
+      !c.isDelivered &&
+      (confirmMlPred.mlRecommendedMethod === 'CLEARANCE_STALL_DRIFT_RECALIBRATION' ||
+        confirmMlPred.mlRecommendedMethod === 'ML_PROACTIVE_2D_BUFFER_EXTENSION' ||
+        confirmMlPred.mlRecommendedMethod === 'DRIFT_RECALIBRATION') &&
+      confirmMlPred.mlCorrectedEta &&
+      confirmMlPred.mlCorrectedEta !== 'Pending' &&
+      (!calculatedEta || calculatedEta === 'Pending' || confirmMlPred.mlCorrectedEta > calculatedEta)
+    ) {
+      calculatedEta = confirmMlPred.mlCorrectedEta;
+    }
 
-    const ruleSummary = etaDecision.selectedEtaSource === 'MY_ETA'
-      ? `MY ETA (${etaDecision.myEta}, |ML ${etaDecision.mlEta} - MY| = ${etaDecision.etaComparisonDiffDays}d > 5d)`
-      : `ML ETA (${etaDecision.mlEta}, +${etaDecision.mlEstimatedBufferDays}d ML buffer, diff ${etaDecision.etaComparisonDiffDays}d <= 5d)`;
+    const ruleSummary = `${etaDecision.selectedEtaSource} (Customer=${calculatedEta}, Internal=${etaDecision.internalEta}, +${etaDecision.chosenClearanceDays}d)`;
+    if (etaDecision.internalEta && etaDecision.internalEta !== 'Pending') {
+      c.internalEta = etaDecision.internalEta;
+    }
 
     if (!isRailOutRequired) {
       c.etaChangeMessage = `ETA updated to ${calculatedEta} via ${ruleSummary} (Sea Port Final ${cleanPortDate})`;

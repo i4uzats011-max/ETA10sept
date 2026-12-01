@@ -19,7 +19,8 @@ export interface IContainer extends Document {
   currentLocation?: string;     // Current location (e.g. 'Singapore Strait / In Transit')
   startDate?: string;           // Departure / Start date (ATD/ETD)
   destinationDate?: string;     // Final arrival ETA date (with +7d filing buffer)
-  eta?: string;                 // Destination ETA
+  eta?: string;                 // Customer-facing Stable Destination ETA
+  internalEta?: string;         // Internal Operations Precision ML ETA (P50)
   previousEta?: string;         // Previous Destination ETA before last modification
   etaChangeMessage?: string;    // Human-readable change text e.g. "ETA Updated from 15 Nov to 22 Nov"
   status?: string;              // Cargo status from carrier API (e.g. 'In Transit', 'Arrived')
@@ -82,6 +83,7 @@ const ContainerSchema = new Schema<IContainer>(
     startDate: { type: String, default: '' },
     destinationDate: { type: String, default: 'N/A' },
     eta: { type: String, default: 'N/A' },
+    internalEta: { type: String, default: '' },
     previousEta: { type: String, default: '' },
     etaChangeMessage: { type: String, default: '' },
     rawEta: { type: String, default: '' },
