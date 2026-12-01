@@ -251,6 +251,10 @@ function detectItemAnomalies(
     score += 38;
     reasons.push('China warehouse sync mismatch flagged');
   }
+  if (rawReceipt.chinaStockState === 1) {
+    score += 30;
+    reasons.push('China portal shows Out of Stock (已出库) while DB shows remaining balance');
+  }
   if (rawReceipt.salesDiscrepancy?.hasDiscrepancy) {
     score += 42;
     reasons.push(`Data entry discrepancy flagged: ${rawReceipt.salesDiscrepancy.remarks || 'Check CTN/CBM/KG'}`);
@@ -761,13 +765,16 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
     Warehouse.find({}).select('name city').lean(),
     WarehouseReceipt.find({
       quantity: { $gt: 0 },
+      isDelivered: { $ne: true },
+      status: { $nin: ['Delivered', 'Fully Loaded'] },
+      stockstatus: { $nin: ['Delivered', 'Dispatched', 'Out of Stock'] },
       $or: [
         { remainingQuantity: { $gt: 0 } },
-        { status: { $in: ['Received in Warehouse', 'Received', 'Partially Loaded'] } },
+        { status: { $in: ['Received in Warehouse', 'Received', 'Partially Loaded', 'Partially Delivered'] } },
       ],
     })
       .select(
-        'receipt warehouse date uploadedAt createdAt quantity loadedQuantity remainingQuantity volume loadedVolume remainingVolume weight loadedWeight remainingWeight party mainMarka subMarka packaging commodity english chinese notes remarks isLabblerGoods type hasMismatch salesDiscrepancy status'
+        'receipt warehouse date uploadedAt createdAt quantity loadedQuantity remainingQuantity volume loadedVolume remainingVolume weight loadedWeight remainingWeight party mainMarka subMarka packaging commodity english chinese notes remarks isLabblerGoods type hasMismatch salesDiscrepancy status stockstatus isDelivered chinaStockState'
       )
       .lean(),
     Container.find({}).sort({ loadingDate: -1, createdAt: -1 }).limit(8).select('container warehouse loadingDate startDate shipmentCount totalQuantity').lean(),
@@ -883,10 +890,23 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
   const itemSplitOverride = cal.itemSplitRatioOverride || {};
   const markaLoadBias = cal.markaLoadBias || {};
   const catSplitBias = cal.categorySplitBias || {};
+  const categoryLoadBias = cal.categoryLoadBias || {};
+  const warehouseLoadBias = cal.warehouseLoadBias || {};
+  const fifoWeightMult = Math.max(0.6, Math.min(1.4, Number(cal.fifoWeightMultiplier ?? 1.0)));
 
   const enriched: IEnrichedBalanceCandidate[] = [];
 
   for (const r of rawReceipts as any[]) {
+    const rawStatus = String(r.status || '').trim();
+    const rawStockStatus = String(r.stockstatus || '').trim();
+    if (
+      r.isDelivered === true ||
+      /^(delivered|fully loaded)$/i.test(rawStatus) ||
+      /^(delivered|dispatched|out of stock)$/i.test(rawStockStatus)
+    ) {
+      continue;
+    }
+
     const idStr = String(r._id);
     const rWh = String(r.warehouse || '').trim();
     const cityHint = whCityMap.get(rWh.toUpperCase()) || '';
@@ -943,17 +963,21 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
     const itemKey = `${whGroup.groupKey}::${recKey}`;
     const fbItemBias = Number(itemLoadBias[itemKey] ?? itemLoadBias[recKey] ?? 0);
     const fbMarkaBias = Number(markaLoadBias[mkKey] ?? 0);
+    const fbCatBias = Number(categoryLoadBias[customs.itemCategory] ?? 0);
+    const fbWhBias = Number(warehouseLoadBias[rWh.toUpperCase()] ?? warehouseLoadBias[rWh] ?? 0);
 
     const logOdds =
       (fw.logisticIntercept ?? 0.1) +
-      Math.min(1.5, fifoAgeDays / 25) * 0.85 +
+      Math.min(1.5, fifoAgeDays / 25) * 0.85 * fifoWeightMult +
       (tRate - 0.5) * 1.1 +
       (cRate - 0.5) * 0.8 +
       (mRate - 0.5) * 0.6 +
       (bal.isPartiallyLoaded ? 0.45 : 0) -
       (customs.riskScore / 100) * 0.55 +
       fbItemBias +
-      fbMarkaBias;
+      fbMarkaBias +
+      fbCatBias +
+      fbWhBias;
 
     const mlProb = Math.round(sigmoid(logOdds) * 1000) / 1000;
 
@@ -1741,29 +1765,176 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
 }
 
 /**
+ * Reinforces featureWeights (type/category/warehouse/marka load rates), GNN co-loading affinity edges,
+ * and RL Q-table states from an actual container's Shipment rows. Shared by both closed-loop
+ * discrepancy feedback and direct historical/uploaded plan ingestion.
+ */
+function reinforceActualContainerPatterns(
+  modelState: any,
+  cal: any,
+  containerGroup: string,
+  actualShips: any[],
+  actualReceiptMap: Map<string, { qty: number; cbm: number; wt: number; doc: any }>,
+  rewardScale: number = 1.0
+) {
+  const fw = modelState.featureWeights || (modelState.featureWeights = {});
+  const typeRates = fw.typeLoadRates || (fw.typeLoadRates = {});
+  const catRates = fw.categoryLoadRates || (fw.categoryLoadRates = {});
+  const whRates = fw.warehouseLoadRates || (fw.warehouseLoadRates = {});
+  const markaRates = fw.markaLoadRates || (fw.markaLoadRates = {});
+
+  const gnn = modelState.gnnModel || (modelState.gnnModel = { nodes: [], nodeEmbeddings: {}, coLoadingAffinity: {}, spatialCompatibilityRules: {} });
+  gnn.coLoadingAffinity = gnn.coLoadingAffinity || {};
+  gnn.nodes = Array.isArray(gnn.nodes) ? gnn.nodes : [];
+
+  const rlPol = modelState.rlPolicy || {
+    algorithm: 'Contextual_Q_Learning_UCB',
+    alpha: 0.2,
+    gamma: 0.85,
+    epsilon: 0.08,
+    episodesTrained: 0,
+    avgReward: 1.5,
+    qTable: {},
+    stateActionCounts: {},
+  };
+  rlPol.qTable = rlPol.qTable || {};
+  rlPol.stateActionCounts = rlPol.stateActionCounts || {};
+  const rlAlpha = Number(rlPol.alpha || 0.2);
+
+  cal.categoryLoadBias = cal.categoryLoadBias || {};
+  cal.warehouseLoadBias = cal.warehouseLoadBias || {};
+
+  const containerNodeKeys: string[] = [];
+  for (const [, act] of actualReceiptMap.entries()) {
+    const s = act.doc;
+    const customs = evaluateItemCustomsRisk({
+      commodity: s.commodity,
+      english: s.english,
+      chinese: s.chinese,
+      type: s.type,
+      remarks: s.remarks,
+      notes: s.notes,
+      isLabblerGoods: s.isLabblerGoods,
+      remainingQuantity: act.qty,
+      remainingVolume: act.cbm,
+      remainingWeight: act.wt,
+    });
+    const cType = customs.cargoType || 'normal';
+    const cCat = customs.itemCategory || 'General_Cargo';
+    const wh = String(s.warehouse || '').trim().toUpperCase();
+    const mkKey = String(s.mainMarka || 'GENERIC').toUpperCase().trim().slice(0, 24);
+    const dens = act.wt / Math.max(0.01, act.cbm);
+    const zone = dens >= 420 ? 'FLOOR_HEAVY' : dens >= 260 ? 'LOWER_DENSE' : dens >= 160 ? 'MID_STANDARD' : 'UPPER_LIGHT';
+    const gnnNode = `${cCat}|${cType}|${zone}`;
+    containerNodeKeys.push(gnnNode);
+    if (!gnn.nodes.includes(gnnNode) && gnn.nodes.length < 150) {
+      gnn.nodes.push(gnnNode);
+    }
+
+    const nudgeRate = (bucket: Record<string, any>, key: string, targetLoad = 0.85) => {
+      if (!key) return;
+      const cur = bucket[key] || { loadRate: 0.65, splitRate: 0.2, avgSplitFraction: 0.85, sampleCount: 1 };
+      const sc = Number(cur.sampleCount || 1);
+      bucket[key] = {
+        ...cur,
+        loadRate: Math.round(Math.min(0.99, Number(cur.loadRate || 0.65) * 0.92 + targetLoad * 0.08) * 1000) / 1000,
+        sampleCount: sc + 1,
+      };
+    };
+    nudgeRate(typeRates, cType, 0.88);
+    nudgeRate(catRates, cCat, 0.86);
+    if (wh) nudgeRate(whRates, wh, 0.86);
+    if (mkKey) nudgeRate(markaRates, mkKey, 0.86);
+
+    const qaKey = `${containerGroup}|MID|BALANCED|SAFE::${cType}|GENERAL|FULL`;
+    const oldQ = Number(rlPol.qTable[qaKey] || 0);
+    rlPol.qTable[qaKey] = Math.round((oldQ + rlAlpha * (0.9 * rewardScale - oldQ)) * 10000) / 10000;
+    rlPol.stateActionCounts[qaKey] = Number(rlPol.stateActionCounts[qaKey] || 0) + 1;
+  }
+
+  // Reinforce co-loading GNN affinity edges between distinct item nodes packed in the same container
+  const uniqNodes = Array.from(new Set(containerNodeKeys)).slice(0, 14);
+  for (let i = 0; i < uniqNodes.length; i++) {
+    for (let j = i + 1; j < uniqNodes.length; j++) {
+      const pairKey = uniqNodes[i] < uniqNodes[j] ? `${uniqNodes[i]}<->${uniqNodes[j]}` : `${uniqNodes[j]}<->${uniqNodes[i]}`;
+      gnn.coLoadingAffinity[pairKey] = Math.round(
+        Math.min(1.0, Number(gnn.coLoadingAffinity[pairKey] || 0.4) * 0.85 + 0.15) * 1000
+      ) / 1000;
+    }
+  }
+
+  modelState.rlPolicy = rlPol;
+}
+
+/**
  * Closed-Loop Feedback Learner:
  * Matches predicted loading plans against actual DB loading plans (Container + Shipments),
- * calculates Precision / Recall / F1 / Split Quantity Accuracy / CBM & Weight Error,
- * and updates LoadingPlanModelState.feedbackCalibration so future predictions keep getting sharper!
+ * covering ALL 3 real-world outcomes: Exact Match, Partial Overlap, and Completely Different (0% overlap).
+ * Updates feedbackCalibration, featureWeights, GNN co-loading edges, and RL Q-table so future predictions keep self-correcting!
  */
 export async function matchAndLearnFromActualPlans(options?: {
   predictionId?: string;
   actualContainerAlias?: string;
+  actualContainerAliases?: string[];
+  allowDivergentGroupMatch?: boolean;
 }) {
   const modelState = await getOrInitModelState();
 
+  const explicitAliasList = Array.from(
+    new Set(
+      [
+        ...(options?.actualContainerAlias ? [options.actualContainerAlias] : []),
+        ...(options?.actualContainerAliases || []),
+      ]
+        .map((a) => String(a || '').trim().toUpperCase())
+        .filter(Boolean)
+    )
+  );
+  const explicitAliasSet = new Set(explicitAliasList);
+  const allowDivergent = Boolean(options?.allowDivergentGroupMatch || explicitAliasSet.size > 0);
+
   const predQuery: any = options?.predictionId
     ? { _id: options.predictionId }
-    : { status: { $in: ['Predicted', 'Applied'] } };
+    : explicitAliasList.length > 0
+      ? {
+          $or: [
+            { status: { $in: ['Predicted', 'Applied'] } },
+            { status: 'Matched', appliedContainer: { $in: explicitAliasList } },
+          ],
+        }
+      : { status: { $in: ['Predicted', 'Applied'] } };
 
-  const predictions = await LoadingPlanPrediction.find(predQuery).sort({ createdAt: -1 }).limit(25);
+  const predictions = await LoadingPlanPrediction.find(predQuery).sort({ createdAt: -1 }).limit(30);
   if (predictions.length === 0) {
     return { matchedCount: 0, results: [], modelState };
   }
 
-  const allContainers = await Container.find({}).sort({ createdAt: -1 }).limit(60).lean();
-  const containerNames = (allContainers as any[]).map((c) => c.container);
-  const allShipments = await Shipment.find({ container: { $in: containerNames } }).lean();
+  const SHIPMENT_FEEDBACK_SELECT =
+    'container receipt warehouse quantity weight volume commodity english chinese type mainMarka remarks notes isLabblerGoods';
+
+  const allContainers =
+    explicitAliasList.length > 0 && !options?.predictionId
+      ? await Container.find({ container: { $in: explicitAliasList } })
+          .select('container warehouse createdAt updatedAt')
+          .lean()
+      : await Container.find({})
+          .sort({ createdAt: -1 })
+          .limit(35)
+          .select('container warehouse createdAt updatedAt')
+          .lean();
+
+  const containerNames = Array.from(
+    new Set([
+      ...(allContainers as any[]).map((c) => c.container),
+      ...explicitAliasList,
+    ])
+  ).filter(Boolean);
+  const allShipments =
+    containerNames.length > 0
+      ? await Shipment.find({ container: { $in: containerNames } })
+          .select(SHIPMENT_FEEDBACK_SELECT)
+          .lean()
+      : [];
 
   const shipsByCont = new Map<string, any[]>();
   for (const s of allShipments as any[]) {
@@ -1772,18 +1943,22 @@ export async function matchAndLearnFromActualPlans(options?: {
     shipsByCont.get(k)!.push(s);
   }
 
-  const cal = modelState.feedbackCalibration || {
+  const cal = {
     itemLoadBias: {},
     itemSplitRatioOverride: {},
     markaLoadBias: {},
     categorySplitBias: {},
+    categoryLoadBias: {},
+    warehouseLoadBias: {},
     fifoWeightMultiplier: 1.0,
     cbmTargetAdjustment: 0.0,
     riskyShareAdjustment: 0.0,
     recentMatchLogs: [],
+    ...(modelState.feedbackCalibration || {}),
   };
 
   const results: any[] = [];
+  const claimedContainerAliases = new Set<string>();
 
   for (const pred of predictions) {
     const predItems = (pred.items || []) as IPredictedLoadingItem[];
@@ -1802,31 +1977,58 @@ export async function matchAndLearnFromActualPlans(options?: {
         (c) => String(c.container || '').toUpperCase() === options.actualContainerAlias!.trim().toUpperCase()
       );
       matchMethod = 'manual_matched';
-    } else if (pred.appliedContainer) {
+    } else if (pred.appliedContainer && (explicitAliasSet.size === 0 || explicitAliasSet.has(String(pred.appliedContainer).trim().toUpperCase()))) {
       targetContainerDoc = (allContainers as any[]).find(
         (c) => String(c.container || '').toUpperCase() === String(pred.appliedContainer).trim().toUpperCase()
       );
       matchMethod = 'applied_direct';
     } else {
-      // Find best actual container in the SAME warehouse group with highest receipt overlap
-      let bestOverlap = 0;
-      for (const c of allContainers as any[]) {
+      // Priority 1: Check explicit recently uploaded/edited containers in the SAME warehouse group first, then all containers
+      const candidateContainers = (allContainers as any[]).filter((c) => {
+        const aliasUpper = String(c.container || '').trim().toUpperCase();
+        if (!aliasUpper || claimedContainerAliases.has(aliasUpper)) return false;
         const cGroup = resolveWarehouseGroup(c.warehouse || '').groupKey;
-        if (cGroup !== pred.warehouseGroup) continue;
+        if (cGroup !== pred.warehouseGroup) return false;
+        const cShips = shipsByCont.get(aliasUpper) || [];
+        return cShips.length > 0;
+      });
+
+      const poolToCheck =
+        explicitAliasSet.size > 0
+          ? candidateContainers.filter((c) => explicitAliasSet.has(String(c.container || '').trim().toUpperCase()))
+          : candidateContainers;
+
+      let bestOverlap = -1;
+      let bestDoc: any = null;
+      for (const c of poolToCheck) {
         const cShips = shipsByCont.get(String(c.container || '').toUpperCase()) || [];
-        if (cShips.length === 0) continue;
         let overlap = 0;
         for (const s of cShips) {
           if (predReceiptMap.has(String(s.receipt || '').trim().toUpperCase())) overlap++;
         }
         if (overlap > bestOverlap) {
           bestOverlap = overlap;
-          targetContainerDoc = c;
+          bestDoc = c;
         }
       }
-      // Require at least 2 overlapping receipts (or >= 25% of predicted items) for auto-match
-      if (!targetContainerDoc || (bestOverlap < 2 && bestOverlap < predItems.length * 0.25)) {
-        continue;
+
+      const hasOverlapMatch = bestDoc && (bestOverlap >= 2 || bestOverlap >= Math.max(1, predItems.length * 0.25));
+      if (hasOverlapMatch) {
+        targetContainerDoc = bestDoc;
+        matchMethod = explicitAliasSet.size > 0 ? 'manual_matched' : 'auto_matched';
+      } else if (allowDivergent && poolToCheck.length > 0) {
+        // Case 3: Completely different plan (0% or tiny overlap) uploaded/created after prediction in SAME warehouseGroup
+        const predTimeMs = new Date(pred.createdAt || Date.now()).getTime();
+        const divergentCandidate = poolToCheck.find((c) => {
+          const cAliasUpper = String(c.container || '').trim().toUpperCase();
+          if (explicitAliasSet.has(cAliasUpper)) return true;
+          const cTimeMs = new Date(c.updatedAt || c.createdAt || 0).getTime();
+          return cTimeMs >= predTimeMs && Date.now() - predTimeMs <= 14 * 86400 * 1000;
+        });
+        if (divergentCandidate) {
+          targetContainerDoc = divergentCandidate;
+          matchMethod = explicitAliasSet.size > 0 ? 'manual_matched' : 'auto_matched';
+        }
       }
     }
 
@@ -1834,11 +2036,13 @@ export async function matchAndLearnFromActualPlans(options?: {
     const actualAlias = String(targetContainerDoc.container || '').toUpperCase();
     const actualShips = shipsByCont.get(actualAlias) || [];
     if (actualShips.length === 0) continue;
+    claimedContainerAliases.add(actualAlias);
 
     const actualReceiptMap = new Map<string, { qty: number; cbm: number; wt: number; doc: any }>();
     let actualTotalCbm = 0;
     let actualTotalWt = 0;
     let actualTotalCtn = 0;
+    let actualRiskyCbm = 0;
 
     for (const s of actualShips) {
       const rKey = String(s.receipt || '').trim().toUpperCase();
@@ -1848,6 +2052,9 @@ export async function matchAndLearnFromActualPlans(options?: {
       actualTotalCbm += cbm;
       actualTotalWt += wt;
       actualTotalCtn += q;
+      if (normalizeCargoType(s.type) !== 'normal') {
+        actualRiskyCbm += cbm;
+      }
       const prev = actualReceiptMap.get(rKey);
       if (prev) {
         prev.qty += q;
@@ -1869,6 +2076,8 @@ export async function matchAndLearnFromActualPlans(options?: {
       const act = actualReceiptMap.get(rKey);
       const itemKey = `${pred.warehouseGroup}::${rKey}`;
       const mkKey = String(pItem.mainMarka || 'GENERIC').toUpperCase().trim().slice(0, 24);
+      const pCat = evaluateItemCustomsRisk({ commodity: pItem.commodity, english: pItem.english, type: pItem.cargoType }).itemCategory;
+      const pWh = String(pItem.warehouse || '').trim().toUpperCase();
 
       if (act) {
         tp++;
@@ -1894,6 +2103,7 @@ export async function matchAndLearnFromActualPlans(options?: {
           cal.itemLoadBias[itemKey] = Math.min(1.2, Number(cal.itemLoadBias[itemKey] || 0) + 0.25);
         }
         cal.markaLoadBias[mkKey] = Math.min(0.8, Number(cal.markaLoadBias[mkKey] || 0) + 0.1);
+        cal.categoryLoadBias[pCat] = Math.min(0.7, Number(cal.categoryLoadBias[pCat] || 0) + 0.06);
       } else {
         extraPredictedReceipts.push({
           receipt: pItem.receipt,
@@ -1902,15 +2112,19 @@ export async function matchAndLearnFromActualPlans(options?: {
           plannedQty: pItem.plannedQty,
           plannedCbm: pItem.plannedCbm,
         });
-        // Mildly penalize items ML picked that user skipped
-        cal.itemLoadBias[itemKey] = Math.max(-1.2, Number(cal.itemLoadBias[itemKey] || 0) - 0.3);
-        learnedAdjustments.push(`Reduced priority bias for deferred #${pItem.receipt}`);
+        // Penalize items, categories, and warehouses ML picked that user bypassed
+        cal.itemLoadBias[itemKey] = Math.max(-1.2, Number(cal.itemLoadBias[itemKey] || 0) - 0.35);
+        cal.categoryLoadBias[pCat] = Math.max(-0.7, Number(cal.categoryLoadBias[pCat] || 0) - 0.07);
+        if (pWh) cal.warehouseLoadBias[pWh] = Math.max(-0.5, Number(cal.warehouseLoadBias[pWh] || 0) - 0.05);
+        learnedAdjustments.push(`Reduced priority bias for deferred #${pItem.receipt} (${pCat})`);
       }
     }
 
     for (const [rKey, act] of actualReceiptMap.entries()) {
       if (!predReceiptMap.has(rKey)) {
         const s = act.doc;
+        const aCat = evaluateItemCustomsRisk({ commodity: s.commodity, english: s.english, type: s.type }).itemCategory;
+        const aWh = String(s.warehouse || '').trim().toUpperCase();
         missedReceipts.push({
           receipt: s.receipt,
           warehouse: s.warehouse || '',
@@ -1921,10 +2135,12 @@ export async function matchAndLearnFromActualPlans(options?: {
           cargoType: normalizeCargoType(s.type),
         });
         const itemKey = `${pred.warehouseGroup}::${rKey}`;
-        cal.itemLoadBias[itemKey] = Math.min(1.5, Number(cal.itemLoadBias[itemKey] || 0) + 0.4);
+        cal.itemLoadBias[itemKey] = Math.min(1.5, Number(cal.itemLoadBias[itemKey] || 0) + 0.45);
         const mkKey = String(s.mainMarka || 'GENERIC').toUpperCase().trim().slice(0, 24);
         cal.markaLoadBias[mkKey] = Math.min(0.8, Number(cal.markaLoadBias[mkKey] || 0) + 0.15);
-        learnedAdjustments.push(`Boosted selection bias for user-picked #${s.receipt} (${s.english || s.commodity || 'Cargo'})`);
+        cal.categoryLoadBias[aCat] = Math.min(0.7, Number(cal.categoryLoadBias[aCat] || 0) + 0.1);
+        if (aWh) cal.warehouseLoadBias[aWh] = Math.min(0.5, Number(cal.warehouseLoadBias[aWh] || 0) + 0.07);
+        learnedAdjustments.push(`Boosted priority bias for user-picked #${s.receipt} (${s.english || s.commodity || aCat})`);
       }
     }
 
@@ -1935,6 +2151,12 @@ export async function matchAndLearnFromActualPlans(options?: {
       qtyMatchScores.length > 0
         ? Math.round((qtyMatchScores.reduce((a, b) => a + b, 0) / qtyMatchScores.length) * 1000) / 10
         : 0;
+    const discrepancyTier =
+      f1 >= 90 && quantityMatchPct >= 90
+        ? 'EXACT_MATCH'
+        : tp > 0
+          ? 'PARTIAL_MATCH'
+          : 'COMPLETELY_DIFFERENT';
 
     const predCbm = Number(pred.predictedTotals?.totalCbm || 67.7);
     const predWt = Number(pred.predictedTotals?.totalPayloadKg || 0);
@@ -1942,14 +2164,25 @@ export async function matchAndLearnFromActualPlans(options?: {
     const weightDiffKg = Math.round((actualTotalWt - predWt) * 10) / 10;
 
     // Update CBM target nudge if actual containers consistently pack slightly higher/lower
-    if (actualTotalCbm >= 55 && actualTotalCbm <= 72) {
+    if (actualTotalCbm >= 52 && actualTotalCbm <= 72) {
       cal.cbmTargetAdjustment = Math.max(-1.5, Math.min(1.2, Math.round(((Number(cal.cbmTargetAdjustment || 0) * 0.7) + (actualTotalCbm - 67.7) * 0.3) * 100) / 100));
     }
+
+    // Calibrate FIFO strictness and risky cargo appetite from real user selection patterns
+    if (discrepancyTier === 'COMPLETELY_DIFFERENT') {
+      cal.fifoWeightMultiplier = Math.max(0.65, Math.round((Number(cal.fifoWeightMultiplier || 1.0) * 0.9 + 0.75 * 0.1) * 1000) / 1000);
+      learnedAdjustments.push(`Adjusted FIFO weight (${cal.fifoWeightMultiplier}x) after completely different actual plan`);
+    } else if (discrepancyTier === 'EXACT_MATCH') {
+      cal.fifoWeightMultiplier = Math.min(1.25, Math.round((Number(cal.fifoWeightMultiplier || 1.0) * 0.9 + 1.05 * 0.1) * 1000) / 1000);
+    }
+    const predRiskPct = Number(pred.predictedTotals?.riskyCbmPct || 0) / 100;
+    const actRiskPct = actualRiskyCbm / Math.max(1, actualTotalCbm);
+    cal.riskyShareAdjustment = Math.max(-0.08, Math.min(0.08, Math.round(((Number(cal.riskyShareAdjustment || 0) * 0.75) + (actRiskPct - predRiskPct) * 0.25) * 1000) / 1000));
 
     const cbmAcc = Math.max(0, 100 - Math.abs(cbmDiff) * 5);
     const overallAccuracyPct = Math.round((f1 * 0.45 + quantityMatchPct * 0.35 + cbmAcc * 0.2) * 10) / 10;
 
-    // Online Reinforcement Learning Bellman TD Q-table Update from real-world match feedback!
+    // Online Reinforcement Learning Bellman TD Q-table Update from BOTH predicted picks AND missed user picks!
     const rlPol = modelState.rlPolicy || { algorithm: 'Contextual_Q_Learning_UCB', alpha: 0.2, gamma: 0.85, epsilon: 0.08, episodesTrained: 0, avgReward: 1.5, qTable: {}, stateActionCounts: {} };
     rlPol.qTable = rlPol.qTable || {};
     rlPol.stateActionCounts = rlPol.stateActionCounts || {};
@@ -1965,15 +2198,18 @@ export async function matchAndLearnFromActualPlans(options?: {
       rlPol.qTable[qaKey] = Math.round((oldQ + rlAlpha * (stepReward - oldQ)) * 10000) / 10000;
       rlPol.stateActionCounts[qaKey] = Number(rlPol.stateActionCounts[qaKey] || 0) + 1;
     }
-    rlPol.episodesTrained = Number(rlPol.episodesTrained || 0) + 1;
-    rlPol.avgReward = Math.round((Number(rlPol.avgReward || 1.5) * 0.85 + epReward * 0.15) * 1000) / 1000;
-    modelState.rlPolicy = rlPol;
-    learnedAdjustments.push(`RL Policy updated (Episode #${rlPol.episodesTrained}, Reward ${epReward})`);
+    // Also update featureWeights, GNN edges, and RL positive rewards from the user's actual picked cargo
+    reinforceActualContainerPatterns(modelState, cal, pred.warehouseGroup, actualShips, actualReceiptMap, 1.15);
+
+    modelState.rlPolicy.episodesTrained = Number(modelState.rlPolicy.episodesTrained || 0) + 1;
+    modelState.rlPolicy.avgReward = Math.round((Number(modelState.rlPolicy.avgReward || 1.5) * 0.85 + epReward * 0.15) * 1000) / 1000;
+    learnedAdjustments.push(`RL + FeatureWeights updated [${discrepancyTier}] (Episode #${modelState.rlPolicy.episodesTrained}, Reward ${epReward})`);
 
     pred.feedbackMatch = {
       matchedContainer: actualAlias,
       matchedAt: new Date(),
       matchMethod,
+      discrepancyTier,
       receiptPrecision: precision,
       receiptRecall: recall,
       receiptF1: f1,
@@ -1990,7 +2226,7 @@ export async function matchAndLearnFromActualPlans(options?: {
       missedReceipts,
       extraPredictedReceipts,
       splitDiffs,
-      learnedAdjustments: learnedAdjustments.slice(0, 12),
+      learnedAdjustments: learnedAdjustments.slice(0, 14),
     };
     pred.status = 'Matched';
     pred.appliedContainer = actualAlias;
@@ -2004,7 +2240,7 @@ export async function matchAndLearnFromActualPlans(options?: {
         warehouseGroup: pred.warehouseGroup,
         f1Pct: f1,
         overallAccuracyPct,
-        notes: `Matched ${tp} items (F1 ${f1}%, Qty ${quantityMatchPct}%, CBM diff ${cbmDiff >= 0 ? '+' : ''}${cbmDiff})`,
+        notes: `[${discrepancyTier.replace('_', ' ')}] Matched ${tp}/${actualReceiptMap.size} items (F1 ${f1}%, Qty ${quantityMatchPct}%, CBM diff ${cbmDiff >= 0 ? '+' : ''}${cbmDiff})`,
       },
       ...(Array.isArray(cal.recentMatchLogs) ? cal.recentMatchLogs.slice(0, 19) : []),
     ];
@@ -2013,6 +2249,7 @@ export async function matchAndLearnFromActualPlans(options?: {
       predictionId: String(pred._id),
       predictedAlias: pred.suggestedPlanAlias,
       matchedContainer: actualAlias,
+      discrepancyTier,
       warehouseGroup: pred.warehouseGroup,
       f1Pct: f1,
       quantityMatchPct,
@@ -2034,7 +2271,11 @@ export async function matchAndLearnFromActualPlans(options?: {
         $set: {
           confirmedFeedbackCount: matchedAll.length,
           feedbackCalibration: cal,
+          featureWeights: modelState.featureWeights,
+          gnnModel: modelState.gnnModel,
           rlPolicy: modelState.rlPolicy,
+          trainedAt: new Date(),
+          lastAutoLearnedAt: new Date(),
           'metrics.avgMatchedF1Pct': f1Vals.length ? Math.round((f1Vals.reduce((a, b) => a + b, 0) / f1Vals.length) * 10) / 10 : null,
           'metrics.avgMatchedAccuracyPct': accVals.length ? Math.round((accVals.reduce((a, b) => a + b, 0) / accVals.length) * 10) / 10 : null,
           'metrics.rlAvgEpisodeReward': modelState.rlPolicy?.avgReward,
@@ -2047,4 +2288,138 @@ export async function matchAndLearnFromActualPlans(options?: {
 
   const updatedState = await LoadingPlanModelState.findOne({ modelKey: 'primary_loading_plan_model' }).lean();
   return { matchedCount: results.length, results, modelState: updatedState };
+}
+
+/**
+ * Continuous Self-Learning Entry Point:
+ * Triggered automatically whenever loading plans are uploaded (Excel), created/modified
+ * (allocate/deallocate/unload/finalize), or synced.
+ * 1) Compares against active/matched Predicted Plans (Exact Match, Partial Match, or Completely Different 0% overlap)
+ * 2) Directly reinforces historical FeatureWeights, GNN co-loading edges, and RL policy from uploaded actual containers
+ * 3) Triggers a fast TF.js weight recalibration when feedback/plan changes occurred
+ */
+export async function learnFromUploadedOrUpdatedPlans(options: {
+  containerAliases?: string[];
+  sourceAction?: string;
+  skipTfRetrain?: boolean;
+}) {
+  const aliases = Array.from(
+    new Set((options.containerAliases || []).map((a) => String(a || '').trim().toUpperCase()).filter(Boolean))
+  );
+
+  // Step 1: Closed-loop comparison vs predicted plans (Exact / Partial / Completely Different)
+  const matchRes = await matchAndLearnFromActualPlans({
+    actualContainerAliases: aliases,
+    allowDivergentGroupMatch: true,
+  });
+
+  // Step 2: Direct incremental pattern learning from actual containers in DB (even if no prediction existed)
+  if (aliases.length > 0) {
+    const modelState = await getOrInitModelState();
+    const cal = {
+      itemLoadBias: {},
+      itemSplitRatioOverride: {},
+      markaLoadBias: {},
+      categorySplitBias: {},
+      categoryLoadBias: {},
+      warehouseLoadBias: {},
+      fifoWeightMultiplier: 1.0,
+      cbmTargetAdjustment: 0.0,
+      riskyShareAdjustment: 0.0,
+      recentMatchLogs: [],
+      ...(modelState.feedbackCalibration || {}),
+    };
+
+    const targetContainers = await Container.find({ container: { $in: aliases } })
+      .select('container warehouse createdAt updatedAt')
+      .lean();
+    const targetShips = await Shipment.find({ container: { $in: aliases } })
+      .select('container receipt warehouse quantity weight volume commodity english chinese type mainMarka remarks notes isLabblerGoods')
+      .lean();
+
+    const shipsByCont = new Map<string, any[]>();
+    for (const s of targetShips as any[]) {
+      const k = String(s.container || '').trim().toUpperCase();
+      if (!shipsByCont.has(k)) shipsByCont.set(k, []);
+      shipsByCont.get(k)!.push(s);
+    }
+
+    let learnedContainersCount = 0;
+    for (const c of targetContainers as any[]) {
+      const cAlias = String(c.container || '').trim().toUpperCase();
+      const cShips = shipsByCont.get(cAlias) || [];
+      if (cShips.length === 0) continue;
+
+      learnedContainersCount++;
+      const cGroup = resolveWarehouseGroup(c.warehouse || cShips[0]?.warehouse || '').groupKey;
+      const actualReceiptMap = new Map<string, { qty: number; cbm: number; wt: number; doc: any }>();
+      let cbmSum = 0;
+      for (const s of cShips) {
+        const rKey = String(s.receipt || '').trim().toUpperCase();
+        const q = parseInt(String(s.quantity || '0'), 10) || 0;
+        const cbm = parseMetricNumber(s.volume);
+        const wt = parseMetricNumber(s.weight);
+        cbmSum += cbm;
+        const prev = actualReceiptMap.get(rKey);
+        if (prev) {
+          prev.qty += q;
+          prev.cbm += cbm;
+          prev.wt += wt;
+        } else {
+          actualReceiptMap.set(rKey, { qty: q, cbm, wt, doc: s });
+        }
+      }
+
+      if (cbmSum >= 52 && cbmSum <= 72) {
+        cal.cbmTargetAdjustment = Math.max(
+          -1.5,
+          Math.min(1.2, Math.round(((Number(cal.cbmTargetAdjustment || 0) * 0.85) + (cbmSum - 67.7) * 0.15) * 100) / 100)
+        );
+      }
+      reinforceActualContainerPatterns(modelState, cal, cGroup, cShips, actualReceiptMap, 1.0);
+    }
+
+    if (learnedContainersCount > 0) {
+      const [totalContainersCount, totalShipmentsCount] = await Promise.all([
+        Container.countDocuments({}),
+        Shipment.countDocuments({}),
+      ]);
+      await LoadingPlanModelState.findOneAndUpdate(
+        { modelKey: 'primary_loading_plan_model' },
+        {
+          $set: {
+            historicalContainersAnalyzed: totalContainersCount,
+            historicalShipmentsAnalyzed: totalShipmentsCount,
+            feedbackCalibration: cal,
+            featureWeights: modelState.featureWeights,
+            gnnModel: modelState.gnnModel,
+            rlPolicy: modelState.rlPolicy,
+            trainedAt: new Date(),
+            lastAutoLearnedAt: new Date(),
+            lastAutoLearnSource: options.sourceAction || 'auto_plan_sync',
+            source: 'closed_loop_feedback',
+          },
+        }
+      );
+    }
+  }
+
+  // Step 3: Fast bounded TF.js neural network weights refresh if plans matched or changed
+  if (!options.skipTfRetrain && (matchRes.matchedCount > 0 || aliases.length > 0)) {
+    try {
+      await Promise.race([
+        trainAndPersistTfModel(),
+        new Promise((resolve) => setTimeout(resolve, 2500)),
+      ]);
+    } catch {
+      // Non-fatal: tabular ensemble, feedbackCalibration, GNN, and RL updates are already persisted
+    }
+  }
+
+  return {
+    matchedCount: matchRes.matchedCount,
+    matchResults: matchRes.results,
+    learnedAliasesCount: aliases.length,
+    sourceAction: options.sourceAction || 'auto_plan_sync',
+  };
 }

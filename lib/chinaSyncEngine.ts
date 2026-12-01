@@ -141,9 +141,12 @@ export async function runChinaWarehouseSync(
         const cleanMark = translateMark(item.mark) || item.mark || '';
 
         // ---------------------------------------------------------------------
-        // CASE A: NEW RECEIPT -> Save into DB
+        // CASE A: NEW RECEIPT -> Save into DB (skip 0 inward quantity records)
         // ---------------------------------------------------------------------
         if (!existing) {
+          if (!item.actualQuantity || item.actualQuantity <= 0) {
+            continue;
+          }
           const uploadBatchId = `SYNC-AUTO-${Date.now()}`;
           const isVerified = mode === 'verify_24h' || mode === 'audit_sunday';
 

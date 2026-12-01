@@ -516,6 +516,14 @@ export async function POST(req: NextRequest) {
           });
         }
 
+        if (totalQty <= 0) {
+          missingDetails.push({
+            row: item.index + 1,
+            reason: `Receipt '${item.receiptVal}' skipped: inward quantity must be greater than 0.`,
+          });
+          continue;
+        }
+
         const primaryRow = item.row;
         const partyVal = partyHeader && primaryRow[partyHeader] !== undefined && String(primaryRow[partyHeader]).trim()
           ? String(primaryRow[partyHeader]).trim()
@@ -1410,10 +1418,26 @@ export async function POST(req: NextRequest) {
       },
     });
 
+    // Continuous Self-Learning: compare uploaded plan vs any active/recent ML Predictions
+    // (Exact Match, Partial Match, or Completely Different) & reinforce historical ML weights
+    let mlAutoLearn: any = null;
+    if (distinctUploadContainers.length > 0) {
+      try {
+        const { learnFromUploadedOrUpdatedPlans } = await import('@/lib/loadingPlanMlEngine');
+        mlAutoLearn = await learnFromUploadedOrUpdatedPlans({
+          containerAliases: distinctUploadContainers,
+          sourceAction: `excel_plan_upload_${importMode || 'add'}`,
+        });
+      } catch (mlErr: any) {
+        console.warn('[Upload Plan Auto-Learn] Non-fatal:', mlErr?.message);
+      }
+    }
+
     // JSONCargo API is NOT called during upload to preserve API quota and prevent timeouts.
     return NextResponse.json({
       success: true,
       uploadId: uploadBatchId,
+      mlAutoLearn,
       message: importMode === 'update'
         ? `Loading Plan Processed: ${countInserted} new records inserted, ${countModified} updated.` + (detectedMismatches.length > 0 ? ` (${detectedMismatches.length} discrepancies routed to Sales Head Exception Report).` : '')
         : `Loading Plan Processed: Successfully added ${countInserted || bulkOperations.length} cargo records with actual quantities to internal container plan(s).` + (detectedMismatches.length > 0 ? ` (${detectedMismatches.length} discrepancies routed to Sales Head Exception Report).` : ''),

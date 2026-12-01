@@ -545,6 +545,16 @@ export async function POST(req: NextRequest) {
         eta: targetContainer.eta || targetContainer.destinationDate,
       }).catch((err) => console.error('[LoadingPlan] Telegram loaded error:', err));
 
+      // Continuous self-learning on manual allocation (fast update without blocking UI on TF epochs)
+      try {
+        const { learnFromUploadedOrUpdatedPlans } = await import('@/lib/loadingPlanMlEngine');
+        await learnFromUploadedOrUpdatedPlans({
+          containerAliases: [targetContainer.container],
+          sourceAction: 'manual_allocate_split',
+          skipTfRetrain: true,
+        });
+      } catch {}
+
       return NextResponse.json({
         success: true,
         message: `Loaded ${qtyToLoad} units of receipt '${whReceipt.receipt}' (${whReceipt.warehouse}) into ${targetContainer.container}. (${whReceipt.remainingQuantity} remaining in ${whReceipt.warehouse} warehouse)`,
@@ -656,6 +666,16 @@ export async function POST(req: NextRequest) {
         }
       );
 
+      // Continuous self-learning calibration when an item is removed/adjusted from a plan
+      try {
+        const { learnFromUploadedOrUpdatedPlans } = await import('@/lib/loadingPlanMlEngine');
+        await learnFromUploadedOrUpdatedPlans({
+          containerAliases: [containerAlias],
+          sourceAction: 'manual_deallocate',
+          skipTfRetrain: true,
+        });
+      } catch {}
+
       return NextResponse.json({
         success: true,
         message: `Removed ${qtyRestored} units of '${receiptNum}' (${whReceipt?.warehouse || shipment.warehouse || 'WH'}) from ${containerAlias}. Restored to warehouse stock.`,
@@ -746,6 +766,15 @@ export async function POST(req: NextRequest) {
           },
         }
       );
+
+      // Continuous self-learning recalibration when container is unloaded back to stock
+      try {
+        const { learnFromUploadedOrUpdatedPlans } = await import('@/lib/loadingPlanMlEngine');
+        await learnFromUploadedOrUpdatedPlans({
+          containerAliases: [cleanAlias],
+          sourceAction: 'manual_unload_container',
+        });
+      } catch {}
 
       return NextResponse.json({
         success: true,
@@ -889,10 +918,14 @@ export async function POST(req: NextRequest) {
         { $set: updateShipmentPayload }
       );
 
-      // Non-blocking closed-loop ML feedback trigger when a loading plan is finalized/allotted
-      import('@/lib/loadingPlanMlEngine')
-        .then((m) => m.matchAndLearnFromActualPlans({ actualContainerAlias: targetContainer.container }))
-        .catch(() => {});
+      // Awaited safe closed-loop ML feedback + continuous learning trigger when a loading plan is finalized/allotted
+      try {
+        const { learnFromUploadedOrUpdatedPlans } = await import('@/lib/loadingPlanMlEngine');
+        await learnFromUploadedOrUpdatedPlans({
+          containerAliases: [targetContainer.container],
+          sourceAction: 'finalize_and_allot',
+        });
+      } catch {}
 
       return NextResponse.json({
         success: true,

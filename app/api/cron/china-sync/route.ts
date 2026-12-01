@@ -39,10 +39,25 @@ async function handleChinaSync(req: NextRequest) {
       daysBack,
     });
 
+    // Continuous ML background refresh: match any actual plans (same/partial/different) + retrain ensemble & TF.js
+    let mlSyncSummary: any = null;
+    try {
+      const { matchAndLearnFromActualPlans, trainLoadingPlanModelInTs, trainAndPersistTfModel } = await import(
+        '@/lib/loadingPlanMlEngine'
+      );
+      const feedbackRes = await matchAndLearnFromActualPlans({ allowDivergentGroupMatch: true }).catch(() => null);
+      await trainLoadingPlanModelInTs().catch(() => null);
+      await trainAndPersistTfModel().catch(() => null);
+      mlSyncSummary = { matchedPlans: feedbackRes?.matchedCount || 0 };
+    } catch (mlErr: any) {
+      console.warn('[Cron China Sync] Non-fatal ML auto-learn error:', mlErr?.message);
+    }
+
     return NextResponse.json({
       success: true,
       message: 'China Warehouse Auto-Sync Completed',
       data: result,
+      mlSyncSummary,
     });
   } catch (err: any) {
     console.error('[Cron China Sync] Error:', err);

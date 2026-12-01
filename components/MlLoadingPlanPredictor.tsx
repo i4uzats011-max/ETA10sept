@@ -465,9 +465,87 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
     }
   };
 
-  const handleDownloadPredictionExcel = (pred: any) => {
+  const handleDownloadPredictionExcel = (pred: any, mode: 'upload' | 'detailed' = 'upload') => {
     try {
       const items = Array.isArray(pred?.items) ? pred.items : [];
+      const targetContainerAlias = (
+        applyAliasMap[pred._id] ||
+        pred.appliedContainer ||
+        pred.suggestedPlanAlias ||
+        'ML_PLAN'
+      )
+        .trim()
+        .toUpperCase();
+
+      if (mode === 'upload') {
+        const uploadHeaders = [
+          'stockstatus',
+          'warehouse',
+          'date',
+          'Warehouse entry',
+          'Receipt',
+          'quantity',
+          'weight',
+          'volumem³',
+          'commodity',
+          'packaging',
+          'mark',
+          'plate',
+          'phone',
+          'delivery',
+          'type',
+          'Container No. ',
+          'Container No. (Actual)',
+        ];
+
+        const uploadRows = items
+          .map((it: any) => {
+            const editKey = `${pred._id}_${it.receiptId}`;
+            const curQty = editedQtyMap[editKey] !== undefined ? editedQtyMap[editKey] : it.plannedQty;
+            if (!curQty || curQty <= 0) return null;
+            const scale = it.plannedQty > 0 ? curQty / it.plannedQty : 0;
+            const curCbm = Math.round((it.plannedCbm || 0) * scale * 1000) / 1000;
+            const curWt = Math.round((it.plannedWeightKg || 0) * scale * 100) / 100;
+            const markVal = [it.mainMarka, it.subMarka].filter(Boolean).join(' / ');
+            return {
+              stockstatus: '库存中',
+              warehouse: it.warehouse || '',
+              date: it.date || '',
+              'Warehouse entry': it.warehouse || '',
+              Receipt: it.receipt || '',
+              quantity: curQty,
+              weight: curWt,
+              'volumem³': curCbm,
+              commodity: it.chinese || it.english || it.commodity || '',
+              packaging: it.packaging || 'Carton',
+              mark: markVal,
+              plate: '',
+              phone: '',
+              delivery: it.party && it.party !== 'General Party' ? it.party : '',
+              type: it.cargoType || 'normal',
+              'Container No. ': targetContainerAlias,
+              'Container No. (Actual)': '',
+            };
+          })
+          .filter(Boolean);
+
+        const ws = XLSX.utils.json_to_sheet(
+          uploadRows.length > 0 ? uploadRows : [{}],
+          { header: uploadHeaders }
+        );
+        ws['!cols'] = [
+          { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 16 },
+          { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 24 }, { wch: 14 },
+          { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 18 }, { wch: 12 },
+          { wch: 18 }, { wch: 24 },
+        ];
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, 'Loading_Plan_Upload');
+        const safeAlias = targetContainerAlias.replace(/[^a-zA-Z0-9_-]/g, '_');
+        XLSX.writeFile(wb, `Loading_Plan_${safeAlias}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+        return;
+      }
+
       const rows = items.map((it: any, i: number) => {
         const editKey = `${pred._id}_${it.receiptId}`;
         const curQty = editedQtyMap[editKey] !== undefined ? editedQtyMap[editKey] : it.plannedQty;
@@ -476,7 +554,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
         const curWt = Math.round((it.plannedWeightKg || 0) * scale * 100) / 100;
         return {
           'S.No': i + 1,
-          'Plan Alias': pred.suggestedPlanAlias,
+          'Plan Alias': targetContainerAlias,
           'Warehouse Group': pred.warehouseGroup,
           'Warehouse': it.warehouse,
           'Receipt No': it.receipt,
@@ -510,13 +588,13 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
       const exportRows =
         rows.length > 0
           ? rows
-          : [{ Notice: `No cargo items in predicted plan ${pred?.suggestedPlanAlias || ''}` }];
+          : [{ Notice: `No cargo items in predicted plan ${targetContainerAlias}` }];
 
       const ws = XLSX.utils.json_to_sheet(exportRows);
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, 'Predicted_Loading_Plan');
-      const safeAlias = String(pred?.suggestedPlanAlias || 'ML_Loading_Plan').replace(/[^a-zA-Z0-9_-]/g, '_');
-      XLSX.writeFile(wb, `${safeAlias}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      const safeAlias = targetContainerAlias.replace(/[^a-zA-Z0-9_-]/g, '_');
+      XLSX.writeFile(wb, `${safeAlias}_ML_Report_${new Date().toISOString().slice(0, 10)}.xlsx`);
     } catch (err: any) {
       setBannerMsg({ type: 'error', text: err?.message || 'Failed to download predicted Excel sheet' });
     }
@@ -700,14 +778,21 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
             </div>
           </div>
           <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
-            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Feedback Matches</div>
+            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold flex items-center justify-between">
+              <span>Auto-Learn Feedback</span>
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-bold">AUTO ON</span>
+            </div>
             <div className="text-lg font-black text-pink-300 font-mono">
               {modelState?.confirmedFeedbackCount || 0}{' '}
               {metrics.avgMatchedAccuracyPct ? (
                 <span className="text-xs font-bold text-emerald-300">({metrics.avgMatchedAccuracyPct}%)</span>
               ) : null}
             </div>
-            <div className="text-[10px] text-slate-400">Closed-loop learning</div>
+            <div className="text-[10px] text-slate-400 truncate" title="Automatically learns from every uploaded or modified plan (Exact Match, Partial Overlap, or Completely Different)">
+              {modelState?.lastAutoLearnedAt
+                ? `Synced ${new Date(modelState.lastAutoLearnedAt).toLocaleDateString()}`
+                : 'Learns on Same / Partial / Diff'}
+            </div>
           </div>
         </div>
       </div>
@@ -1160,11 +1245,22 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
 
                     <button
                       type="button"
-                      onClick={() => handleDownloadPredictionExcel(activePrediction)}
+                      onClick={() => handleDownloadPredictionExcel(activePrediction, 'upload')}
                       className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition"
+                      title="Download in exact Official Loading Plan Upload Template format (.xlsx)"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      <span>Download Excel</span>
+                      <span>Download Excel (Upload Format)</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadPredictionExcel(activePrediction, 'detailed')}
+                      className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold shadow-xs transition"
+                      title="Download detailed ML & Customs analysis sheet"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      <span>ML Details</span>
                     </button>
 
                     <button

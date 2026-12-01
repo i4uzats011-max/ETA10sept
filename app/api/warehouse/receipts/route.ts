@@ -35,7 +35,7 @@ export async function GET(req: NextRequest) {
   try {
     await connectToDatabase();
 
-    const query: Record<string, any> = {};
+    const query: Record<string, any> = { quantity: { $gt: 0 } };
 
     if (warehouse && warehouse !== 'ALL') {
       query.warehouse = new RegExp(`^${warehouse.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
@@ -77,7 +77,7 @@ export async function GET(req: NextRequest) {
         .skip(skip)
         .limit(limit)
         .lean(),
-      WarehouseReceipt.distinct('warehouse'),
+      WarehouseReceipt.distinct('warehouse', { quantity: { $gt: 0 } }),
     ]);
 
     // Attach active container allocations to each receipt using indexed $in queries (never O(N) RegExp $or!)
@@ -689,6 +689,12 @@ export async function POST(req: NextRequest) {
     }
 
     // Create new
+    if (effectiveQuantity <= 0) {
+      return NextResponse.json(
+        { error: 'Inward quantity must be greater than 0. Entries with 0 inward quantity are not allowed.' },
+        { status: 400 }
+      );
+    }
     const isPlanAllocation = Boolean(loadIntoPlan && cleanPlan);
     const initialLoaded = isPlanAllocation ? effectiveQuantity : 0;
     const initialRemaining = isPlanAllocation ? 0 : effectiveQuantity;

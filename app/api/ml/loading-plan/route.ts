@@ -435,7 +435,9 @@ export async function POST(req: NextRequest) {
         await trainLoadingPlanModelInTs();
       }
       await trainAndPersistTfModel().catch((e) => console.warn('[TF.js Train] Non-fatal:', e?.message));
-      await matchAndLearnFromActualPlans().catch((e) => console.warn('[Feedback Match] Non-fatal:', e?.message));
+      await matchAndLearnFromActualPlans({ allowDivergentGroupMatch: true }).catch((e) =>
+        console.warn('[Feedback Match] Non-fatal:', e?.message)
+      );
       const modelState = await getOrInitModelState();
       return NextResponse.json({
         success: true,
@@ -511,6 +513,7 @@ export async function POST(req: NextRequest) {
       const matchResult = await matchAndLearnFromActualPlans({
         predictionId: body.predictionId,
         actualContainerAlias: body.actualContainerAlias,
+        allowDivergentGroupMatch: true,
       });
       return NextResponse.json({
         success: true,
