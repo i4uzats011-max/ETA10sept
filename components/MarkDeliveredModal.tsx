@@ -28,7 +28,8 @@ export default function MarkDeliveredModal() {
 
       setLoadingItems(true);
       setExcludedReceipts(new Set());
-      fetch('/api/loading-plan')
+      const targetContainer = activeContainerForDelivery.container || activeContainerForDelivery.containerNumber || '';
+      fetch(`/api/loading-plan?container=${encodeURIComponent(targetContainer)}&limit=5`)
         .then((res) => res.json())
         .then((data) => {
           if (data?.plans) {

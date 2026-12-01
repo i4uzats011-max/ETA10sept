@@ -30,6 +30,7 @@ export async function GET(req: NextRequest) {
   const status = searchParams.get('status')?.trim();
   const search = searchParams.get('search')?.trim();
   const limitParam = searchParams.get('limit');
+  const pageParam = searchParams.get('page');
 
   try {
     await connectToDatabase();
@@ -62,14 +63,22 @@ export async function GET(req: NextRequest) {
       ];
     }
 
-    const limit = limitParam ? Math.min(parseInt(limitParam, 10), 50000) : 20000;
-    const receipts = await WarehouseReceipt.find(query)
-      .select(
-        'receipt party warehouse warehouseEntry date quantity loadedQuantity remainingQuantity weight loadedWeight remainingWeight volume loadedVolume remainingVolume commodity chinese english packaging mainMarka subMarka items status stockstatus deliveryDate isDelivered notes remarks isLabblerGoods rate rateFixed totalCost cost goodsItems uploadedAt phone'
-      )
-      .sort({ uploadedAt: -1 })
-      .limit(limit)
-      .lean();
+    const page = Math.max(1, parseInt(pageParam || '1', 10) || 1);
+    const limit = Math.min(Math.max(1, parseInt(limitParam || '250', 10) || 250), 1500);
+    const skip = (page - 1) * limit;
+
+    const [totalCount, receipts, distinctWarehouses] = await Promise.all([
+      WarehouseReceipt.countDocuments(query),
+      WarehouseReceipt.find(query)
+        .select(
+          'receipt party warehouse warehouseEntry date quantity loadedQuantity remainingQuantity weight loadedWeight remainingWeight volume loadedVolume remainingVolume commodity chinese english packaging mainMarka subMarka items status stockstatus deliveryDate isDelivered notes remarks isLabblerGoods rate rateFixed totalCost cost goodsItems uploadedAt phone'
+        )
+        .sort({ uploadedAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      WarehouseReceipt.distinct('warehouse'),
+    ]);
 
     // Attach active container allocations to each receipt using indexed $in queries (never O(N) RegExp $or!)
     const receiptIds = receipts.map((r: any) => r._id);
@@ -201,13 +210,19 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    // Also get distinct warehouse list to populate dropdown
-    const distinctWarehouses = await WarehouseReceipt.distinct('warehouse');
     distinctWarehouses.sort();
 
     return NextResponse.json({
       success: true,
       count: enhancedReceipts.length,
+      totalCount,
+      pagination: {
+        page,
+        limit,
+        totalCount,
+        totalPages: Math.max(1, Math.ceil(totalCount / limit)),
+        hasMore: skip + enhancedReceipts.length < totalCount,
+      },
       receipts: enhancedReceipts,
       warehouses: distinctWarehouses.filter(Boolean),
     });

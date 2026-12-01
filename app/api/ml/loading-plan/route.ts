@@ -8,6 +8,7 @@ import Container from '@/models/Container';
 import Shipment from '@/models/Shipment';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
 import LoadingPlanPrediction from '@/models/LoadingPlanPrediction';
+import LoadingPlanModelState from '@/models/LoadingPlanModelState';
 import { parseMetricNumber } from '@/lib/metricUtils';
 import { computeContainerStatus } from '@/lib/containerStatus';
 import { executeDualAiCompletion } from '@/lib/dualAiService';
@@ -21,7 +22,7 @@ import {
   trainAndPersistTfModel,
   trainLoadingPlanModelInTs,
 } from '@/lib/loadingPlanMlEngine';
-import { resolveWarehouseGroup } from '@/lib/customsRulesEngine';
+import { evaluateItemCustomsRisk, resolveWarehouseGroup } from '@/lib/customsRulesEngine';
 
 const execFileAsync = promisify(execFile);
 
@@ -33,7 +34,16 @@ function sanitizeModelStateForClient(modelState: any) {
   const { nlpModel, rlPolicy, gnnModel, clusteringModel, anomalyDetection, tfModelWeights, featureWeights, ...rest } = modelState;
   return {
     ...rest,
-    tfModelWeights: tfModelWeights ? { modelVersion: tfModelWeights.modelVersion || 'tfjs-loading-risk-v1.0', trainedAt: tfModelWeights.trainedAt } : null,
+    featureWeights: featureWeights
+      ? {
+          typeLoadRates: featureWeights.typeLoadRates || {},
+          categoryLoadRates: featureWeights.categoryLoadRates || {},
+          warehouseLoadRates: featureWeights.warehouseLoadRates || {},
+        }
+      : undefined,
+    tfModelWeights: tfModelWeights
+      ? { modelVersion: tfModelWeights.modelVersion || 'tfjs-loading-risk-v1.0', trainedAt: tfModelWeights.trainedAt }
+      : null,
   };
 }
 
@@ -115,13 +125,176 @@ export async function GET(req: NextRequest) {
   try {
     await connectToDatabase();
     const { searchParams } = new URL(req.url);
-    const includeStock = searchParams.get('includeStock') !== 'false';
+    const trainedContainer = searchParams.get('trainedContainer')?.trim();
+    const trainedHistory = searchParams.get('trainedHistory') === '1';
 
-    const modelState = await getOrInitModelState();
-    const [predictions, recentContainers] = await Promise.all([
-      LoadingPlanPrediction.find({}).sort({ createdAt: -1 }).limit(30).lean(),
-      Container.find({}).sort({ loadingDate: -1, createdAt: -1 }).limit(25).select('container warehouse loadingDate planStatus shipmentCount totalQuantity').lean(),
-    ]);
+    // On-demand full manifest review/download for a specific historical trained loading plan
+    if (trainedContainer) {
+      const escaped = trainedContainer.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(`^${escaped}$`, 'i');
+      const [containerDoc, shipments] = await Promise.all([
+        Container.findOne({ $or: [{ container: regex }, { containerNumber: regex }] })
+          .select('container containerNumber shippingLine warehouse loadingDate startDate planStatus shipmentCount totalQuantity totalVolume totalWeight isDelivered deliveryDate eta')
+          .lean() as Promise<any>,
+        Shipment.find({ container: regex })
+          .select('receipt receiptId warehouse date loadingDate party mainMarka subMarka packaging commodity english chinese quantity originalTotalQuantity isSplit weight volume type remarks isLabblerGoods status')
+          .sort({ date: 1, receipt: 1 })
+          .lean() as Promise<any[]>,
+      ]);
+
+      let totalCbm = 0;
+      let totalWeightKg = 0;
+      let totalCartons = 0;
+      let splitCount = 0;
+      let riskyCount = 0;
+
+      const items = shipments.map((s: any, idx: number) => {
+        const qty = parseInt(String(s.quantity || '0'), 10) || 0;
+        const origQty = Math.max(qty, parseInt(String(s.originalTotalQuantity || qty), 10) || qty);
+        const cbm = parseMetricNumber(s.volume);
+        const wt = parseMetricNumber(s.weight);
+        totalCartons += qty;
+        totalCbm += cbm;
+        totalWeightKg += wt;
+        const isSplit = Boolean(s.isSplit || qty < origQty);
+        if (isSplit) splitCount++;
+
+        const evalRes = evaluateItemCustomsRisk({
+          commodity: s.commodity,
+          english: s.english,
+          chinese: s.chinese,
+          remarks: s.remarks,
+          type: s.type,
+          isLabblerGoods: s.isLabblerGoods,
+          mainMarka: s.mainMarka,
+          warehouse: s.warehouse,
+          remainingQuantity: qty,
+          quantity: origQty,
+        });
+        if (evalRes.isRisky) riskyCount++;
+
+        return {
+          sNo: idx + 1,
+          receipt: s.receipt,
+          warehouse: s.warehouse || containerDoc?.warehouse || '',
+          date: s.date || '',
+          party: s.party || '',
+          mainMarka: s.mainMarka || '',
+          subMarka: s.subMarka || '',
+          packaging: s.packaging || 'Carton',
+          commodity: s.english || s.commodity || '',
+          chinese: s.chinese || '',
+          itemUse: evalRes.itemUse,
+          hsnCode: evalRes.hsnCode,
+          cargoType: evalRes.cargoType,
+          riskLevel: evalRes.riskLevel,
+          riskScore: evalRes.riskScore,
+          indiaCustomsRule: evalRes.indiaCustomsRule,
+          chinaCustomsRule: evalRes.chinaCustomsRule,
+          quantity: qty,
+          originalTotalQuantity: origQty,
+          isSplit,
+          cbm: Math.round(cbm * 1000) / 1000,
+          weightKg: Math.round(wt * 100) / 100,
+          remarks: s.remarks || '',
+        };
+      });
+
+      const whGroup = resolveWarehouseGroup(containerDoc?.warehouse || items[0]?.warehouse || '');
+      return NextResponse.json({
+        success: true,
+        trainedPlan: {
+          container: containerDoc?.container || trainedContainer,
+          containerNumber: containerDoc?.containerNumber || '',
+          shippingLine: containerDoc?.shippingLine || '',
+          warehouse: containerDoc?.warehouse || items[0]?.warehouse || '',
+          warehouseGroup: whGroup.groupKey,
+          groupLabel: whGroup.label,
+          loadingDate: containerDoc?.loadingDate || containerDoc?.startDate || '',
+          planStatus: containerDoc?.planStatus || (containerDoc?.isDelivered ? 'Delivered' : 'Loaded'),
+          totalCartons,
+          totalCbm: Math.round(totalCbm * 100) / 100,
+          totalWeightKg: Math.round(totalWeightKg * 10) / 10,
+          itemCount: items.length,
+          splitCount,
+          riskyCount,
+          items,
+        },
+      });
+    }
+
+    // Paginated list of historical trained loading plans
+    if (trainedHistory) {
+      const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
+      const limit = Math.min(Math.max(1, parseInt(searchParams.get('limit') || '20', 10) || 20), 60);
+      const search = searchParams.get('search')?.trim();
+      const skip = (page - 1) * limit;
+
+      const cQuery: Record<string, any> = { shipmentCount: { $gt: 0 } };
+      if (search) {
+        const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const regex = new RegExp(escaped, 'i');
+        cQuery.$or = [{ container: regex }, { containerNumber: regex }, { warehouse: regex }, { shippingLine: regex }];
+      }
+
+      const [totalCount, docs] = await Promise.all([
+        Container.countDocuments(cQuery),
+        Container.find(cQuery)
+          .select('container containerNumber shippingLine warehouse loadingDate startDate planStatus shipmentCount totalQuantity totalVolume totalWeight isDelivered')
+          .sort({ loadingDate: -1, createdAt: -1 })
+          .skip(skip)
+          .limit(limit)
+          .lean(),
+      ]);
+
+      return NextResponse.json({
+        success: true,
+        trainedContainers: (docs as any[]).map((c) => ({
+          container: c.container,
+          containerNumber: c.containerNumber || '',
+          shippingLine: c.shippingLine || '',
+          warehouse: c.warehouse || '',
+          warehouseGroup: resolveWarehouseGroup(c.warehouse || '').groupKey,
+          loadingDate: c.loadingDate || c.startDate || '',
+          planStatus: c.planStatus || (c.isDelivered ? 'Delivered' : 'Planning'),
+          shipmentCount: c.shipmentCount || 0,
+          totalQuantity: c.totalQuantity || 0,
+          totalVolume: c.totalVolume || '',
+          totalWeight: c.totalWeight || '',
+        })),
+        pagination: {
+          page,
+          limit,
+          totalCount,
+          totalPages: Math.max(1, Math.ceil(totalCount / limit)),
+          hasMore: skip + docs.length < totalCount,
+        },
+      });
+    }
+
+    const includeStock = searchParams.get('includeStock') !== 'false';
+    const stockOnly = searchParams.get('stockOnly') === '1';
+
+    let modelState: any = null;
+    if (!includeStock) {
+      modelState = await LoadingPlanModelState.findOne({ modelKey: 'primary_loading_plan_model' })
+        .select('-nlpModel -rlPolicy -gnnModel -clusteringModel -anomalyDetection -tfModelWeights.layerSpecs -featureWeights.logisticCoefficients -featureWeights.classifierFeatureImportances -featureWeights.splitRegressorImportances -featureWeights.markaLoadRates')
+        .lean();
+    }
+    if (!modelState) {
+      modelState = await getOrInitModelState();
+    }
+
+    const [predictions, recentContainers] = stockOnly
+      ? [[], []]
+      : await Promise.all([
+          LoadingPlanPrediction.find({}).sort({ createdAt: -1 }).limit(30).lean(),
+          Container.find({})
+            .sort({ loadingDate: -1, createdAt: -1 })
+            .limit(25)
+            .select('container containerNumber shippingLine warehouse loadingDate planStatus shipmentCount totalQuantity totalVolume totalWeight')
+            .lean(),
+        ]);
 
     let stockSummary: any = null;
     if (includeStock) {
@@ -216,12 +389,16 @@ export async function GET(req: NextRequest) {
       predictions,
       recentContainers: (recentContainers as any[]).map((c) => ({
         container: c.container,
+        containerNumber: c.containerNumber || '',
+        shippingLine: c.shippingLine || '',
         warehouse: c.warehouse,
         warehouseGroup: resolveWarehouseGroup(c.warehouse || '').groupKey,
         loadingDate: c.loadingDate || '',
         planStatus: c.planStatus || 'Planning',
         shipmentCount: c.shipmentCount || 0,
         totalQuantity: c.totalQuantity || 0,
+        totalVolume: c.totalVolume || '',
+        totalWeight: c.totalWeight || '',
       })),
     });
   } catch (error: any) {

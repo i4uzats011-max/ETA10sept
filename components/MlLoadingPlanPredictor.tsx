@@ -80,24 +80,172 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
   const [manualMatchContMap, setManualMatchContMap] = useState<Record<string, string>>({});
   const [showUnloadedPreviewGroup, setShowUnloadedPreviewGroup] = useState<string | null>(null);
 
+  // Trained Historical Loading Plans Browser, Review & Excel Download
+  const [showTrainedDataset, setShowTrainedDataset] = useState<boolean>(false);
+  const [trainedLoading, setTrainedLoading] = useState<boolean>(false);
+  const [trainedContainers, setTrainedContainers] = useState<any[]>([]);
+  const [trainedPagination, setTrainedPagination] = useState<{ page: number; totalPages: number; totalCount: number; hasMore: boolean } | null>(null);
+  const [trainedSearch, setTrainedSearch] = useState<string>('');
+  const [reviewedTrainedPlan, setReviewedTrainedPlan] = useState<any | null>(null);
+  const [reviewingTrainedAlias, setReviewingTrainedAlias] = useState<string | null>(null);
+
+  const fetchTrainedHistory = async (page = 1, search = trainedSearch) => {
+    setTrainedLoading(true);
+    try {
+      const q = new URLSearchParams({ trainedHistory: '1', page: String(page), limit: '15' });
+      if (search.trim()) q.set('search', search.trim());
+      const res = await fetch(`/api/ml/loading-plan?${q.toString()}`);
+      const data = await safeParseJson(res);
+      if (!res.ok) throw new Error(data.error || 'Failed to load trained plans');
+      setTrainedContainers(Array.isArray(data.trainedContainers) ? data.trainedContainers : []);
+      setTrainedPagination(data.pagination || null);
+    } catch (err: any) {
+      setBannerMsg({ type: 'error', text: err?.message || 'Failed to load trained dataset' });
+    } finally {
+      setTrainedLoading(false);
+    }
+  };
+
+  const handleReviewTrainedPlan = async (containerAlias: string) => {
+    setReviewingTrainedAlias(containerAlias);
+    try {
+      const res = await fetch(`/api/ml/loading-plan?trainedContainer=${encodeURIComponent(containerAlias)}`);
+      const data = await safeParseJson(res);
+      if (!res.ok) throw new Error(data.error || 'Failed to load trained plan details');
+      setReviewedTrainedPlan(data.trainedPlan || null);
+    } catch (err: any) {
+      setBannerMsg({ type: 'error', text: err?.message || 'Failed to load trained plan review' });
+    } finally {
+      setReviewingTrainedAlias(null);
+    }
+  };
+
+  const handleDownloadTrainedPlanExcel = async (containerAlias: string) => {
+    try {
+      let plan = reviewedTrainedPlan?.container === containerAlias ? reviewedTrainedPlan : null;
+      if (!plan) {
+        const res = await fetch(`/api/ml/loading-plan?trainedContainer=${encodeURIComponent(containerAlias)}`);
+        const data = await safeParseJson(res);
+        if (!res.ok) throw new Error(data.error || 'Failed to fetch trained plan for export');
+        plan = data.trainedPlan;
+      }
+      if (!plan) return;
+      const rows = (plan.items || []).map((it: any) => ({
+        'S.No': it.sNo,
+        'Container Alias': plan.container,
+        'Carrier Container': plan.containerNumber || '',
+        'Shipping Line': plan.shippingLine || '',
+        'Warehouse Group': plan.warehouseGroup,
+        'Warehouse': it.warehouse,
+        'Loading Date': plan.loadingDate || '',
+        'Receipt No': it.receipt,
+        'Receipt Date': it.date,
+        'Party': it.party,
+        'Main Marka': it.mainMarka,
+        'Sub Marka': it.subMarka,
+        'Item Name (EN)': it.commodity,
+        'Item Name (CN)': it.chinese,
+        'Item Use': it.itemUse,
+        'HSN Code': it.hsnCode,
+        'Packaging': it.packaging,
+        'Type': it.cargoType,
+        'Risk Level': it.riskLevel,
+        'Risk Score': it.riskScore,
+        'Loaded CTN': it.quantity,
+        'Original CTN': it.originalTotalQuantity,
+        'Partial Split': it.isSplit ? 'YES' : 'NO',
+        'CBM': it.cbm,
+        'Weight (KG)': it.weightKg,
+        'India Customs Rule': it.indiaCustomsRule,
+        'China Export Rule': it.chinaCustomsRule,
+        'Remarks': it.remarks,
+      }));
+      const exportRows = rows.length > 0 ? rows : [{ Notice: `No items found in ${plan.container}` }];
+      const ws = XLSX.utils.json_to_sheet(exportRows);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Trained_Loading_Plan');
+      const safeAlias = String(plan.container || 'Trained_Plan').replace(/[^a-zA-Z0-9_-]/g, '_');
+      XLSX.writeFile(wb, `Trained_Plan_${safeAlias}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    } catch (err: any) {
+      setBannerMsg({ type: 'error', text: err?.message || 'Failed to export trained plan Excel' });
+    }
+  };
+
+  const handleDownloadTrainedDatasetSummaryExcel = () => {
+    try {
+      const wb = XLSX.utils.book_new();
+      const containersSource = trainedContainers.length > 0 ? trainedContainers : recentContainers;
+      const containerRows = containersSource.map((c: any, idx: number) => ({
+        'S.No': idx + 1,
+        'Container Alias': c.container,
+        'Carrier Container': c.containerNumber || '',
+        'Shipping Line': c.shippingLine || '',
+        'Warehouse': c.warehouse || '',
+        'Warehouse Group': c.warehouseGroup || '',
+        'Loading Date': c.loadingDate || '',
+        'Plan Status': c.planStatus || '',
+        'Items': c.shipmentCount || 0,
+        'Total CTN': c.totalQuantity || 0,
+        'Total CBM': c.totalVolume || '',
+        'Total Weight': c.totalWeight || '',
+      }));
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.json_to_sheet(containerRows.length ? containerRows : [{ Notice: 'No trained plans loaded' }]),
+        'Trained_Containers'
+      );
+
+      const typeRates = modelState?.featureWeights?.typeLoadRates || {};
+      const catRates = modelState?.featureWeights?.categoryLoadRates || {};
+      const whRates = modelState?.featureWeights?.warehouseLoadRates || {};
+      const rateRows: any[] = [];
+      for (const [k, v] of Object.entries(typeRates) as any[]) {
+        rateRows.push({ Dimension: 'Cargo Type', Key: k, LoadRate: v.loadRate, SplitRate: v.splitRate, AvgSplitFraction: v.avgSplitFraction, Samples: v.sampleCount });
+      }
+      for (const [k, v] of Object.entries(catRates) as any[]) {
+        rateRows.push({ Dimension: 'Category', Key: k, LoadRate: v.loadRate, SplitRate: v.splitRate, AvgSplitFraction: v.avgSplitFraction, Samples: v.sampleCount });
+      }
+      for (const [k, v] of Object.entries(whRates) as any[]) {
+        rateRows.push({ Dimension: 'Warehouse', Key: k, LoadRate: v.loadRate, SplitRate: '', AvgSplitFraction: '', Samples: v.sampleCount });
+      }
+      if (rateRows.length > 0) {
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rateRows), 'Trained_Model_Weights');
+      }
+
+      XLSX.writeFile(wb, `ML_Trained_Dataset_Summary_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    } catch (err: any) {
+      setBannerMsg({ type: 'error', text: err?.message || 'Failed to download trained dataset summary' });
+    }
+  };
+
   const fetchStatus = async (includeStock = true) => {
     setLoading(true);
     try {
-      const res = await fetch(`/api/ml/loading-plan${includeStock ? '' : '?includeStock=false'}`);
+      // Phase 1: Instant load of trained modelState + predicted plans + recent containers (<1s)
+      const res = await fetch('/api/ml/loading-plan?includeStock=false');
       const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to load ML predictor state');
       setModelState(data.modelState || null);
-      if (includeStock || data.stockSummary) {
-        setStockSummary(data.stockSummary || null);
-      }
       setPredictions(Array.isArray(data.predictions) ? data.predictions : []);
       setRecentContainers(Array.isArray(data.recentContainers) ? data.recentContainers : []);
       if (data.predictions?.length > 0 && !selectedPredictionId) {
         setSelectedPredictionId(data.predictions[0]._id);
       }
+      setLoading(false);
+
+      // Phase 2: Load unloaded warehouse stock summary asynchronously without blocking predictions
+      if (includeStock) {
+        fetch('/api/ml/loading-plan?stockOnly=1')
+          .then((r) => safeParseJson(r).then((d) => ({ ok: r.ok, d })))
+          .then(({ ok, d }) => {
+            if (ok && d?.stockSummary) {
+              setStockSummary(d.stockSummary);
+            }
+          })
+          .catch(() => {});
+      }
     } catch (err: any) {
       setBannerMsg({ type: 'error', text: err?.message || 'Failed to fetch ML state' });
-    } finally {
       setLoading(false);
     }
   };
@@ -1486,6 +1634,260 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
           )}
         </div>
       )}
+
+      {/* 5. Trained Historical Loading Plans & Dataset (View, Review & Download) */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h4 className="text-sm font-black text-slate-900 flex items-center space-x-2">
+              <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+              <span>
+                Trained Historical Loading Plans &amp; Dataset (
+                {modelState?.historicalContainersAnalyzed || recentContainers.length || 0} Plans &bull;{' '}
+                {modelState?.historicalShipmentsAnalyzed || 0} Shipments)
+              </span>
+            </h4>
+            <p className="text-[11px] text-slate-500">
+              View, review item-level manifests, and download Excel sheets for the historical loading plans used to train the ML model.
+            </p>
+          </div>
+          <div className="flex items-center flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadTrainedDatasetSummaryExcel}
+              className="flex items-center space-x-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Download Trained Summary (.xlsx)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !showTrainedDataset;
+                setShowTrainedDataset(next);
+                if (next && trainedContainers.length === 0) {
+                  fetchTrainedHistory(1, trainedSearch);
+                }
+              }}
+              className="flex items-center space-x-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm transition"
+            >
+              <Boxes className="w-3.5 h-3.5" />
+              <span>{showTrainedDataset ? 'Hide Trained Plans' : 'Browse & Review Trained Plans'}</span>
+            </button>
+          </div>
+        </div>
+
+        {showTrainedDataset && (
+          <div className="space-y-4 pt-2 border-t border-slate-100">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
+              <div className="flex items-center space-x-2 flex-1 max-w-md">
+                <input
+                  type="text"
+                  value={trainedSearch}
+                  onChange={(e) => setTrainedSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') fetchTrainedHistory(1, trainedSearch);
+                  }}
+                  placeholder="Search container alias, number, warehouse..."
+                  className="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-medium text-slate-800"
+                />
+                <button
+                  type="button"
+                  onClick={() => fetchTrainedHistory(1, trainedSearch)}
+                  disabled={trainedLoading}
+                  className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
+                >
+                  Search
+                </button>
+              </div>
+              {trainedPagination && (
+                <div className="flex items-center space-x-2 text-xs text-slate-600">
+                  <span>
+                    Page <strong>{trainedPagination.page}</strong> of <strong>{trainedPagination.totalPages}</strong> (
+                    {trainedPagination.totalCount} trained plans)
+                  </span>
+                  <button
+                    type="button"
+                    disabled={trainedLoading || trainedPagination.page <= 1}
+                    onClick={() => fetchTrainedHistory(trainedPagination.page - 1, trainedSearch)}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold disabled:opacity-40"
+                  >
+                    Prev
+                  </button>
+                  <button
+                    type="button"
+                    disabled={trainedLoading || !trainedPagination.hasMore}
+                    onClick={() => fetchTrainedHistory(trainedPagination.page + 1, trainedSearch)}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold disabled:opacity-40"
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {trainedLoading ? (
+              <div className="p-6 text-center text-xs text-slate-500">Loading trained loading plans...</div>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-100 text-slate-600 font-bold text-[11px] uppercase">
+                    <tr>
+                      <th className="p-2.5">Container Alias</th>
+                      <th className="p-2.5">Carrier No.</th>
+                      <th className="p-2.5">Warehouse</th>
+                      <th className="p-2.5">Loading Date</th>
+                      <th className="p-2.5 text-right">Items / CTN</th>
+                      <th className="p-2.5 text-right">CBM / Weight</th>
+                      <th className="p-2.5 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {trainedContainers.map((c: any) => (
+                      <tr key={c.container} className="hover:bg-slate-50">
+                        <td className="p-2.5 font-mono font-black text-indigo-700">{c.container}</td>
+                        <td className="p-2.5 font-mono text-slate-600">{c.containerNumber || '—'}</td>
+                        <td className="p-2.5">
+                          <span className="font-bold text-slate-800">{c.warehouse || '—'}</span>
+                          <span className="ml-1.5 text-[10px] text-slate-400">
+                            ({c.warehouseGroup === 'YIWU_GROUP' ? 'Yiwu' : c.warehouseGroup === 'GUANGZHOU_GROUP' ? 'GZ' : 'Other'})
+                          </span>
+                        </td>
+                        <td className="p-2.5 font-mono text-slate-600">{c.loadingDate || '—'}</td>
+                        <td className="p-2.5 text-right font-mono">
+                          {c.shipmentCount} lots / {Number(c.totalQuantity || 0).toLocaleString()} CTN
+                        </td>
+                        <td className="p-2.5 text-right font-mono">
+                          {c.totalVolume ? `${c.totalVolume} m³` : '—'} / {c.totalWeight ? `${c.totalWeight} kg` : '—'}
+                        </td>
+                        <td className="p-2.5 text-right whitespace-nowrap space-x-1.5">
+                          <button
+                            type="button"
+                            disabled={reviewingTrainedAlias === c.container}
+                            onClick={() => handleReviewTrainedPlan(c.container)}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-[11px] transition"
+                          >
+                            {reviewingTrainedAlias === c.container ? 'Loading...' : 'Review'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadTrainedPlanExcel(c.container)}
+                            className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] transition inline-flex items-center space-x-1"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Excel</span>
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {reviewedTrainedPlan && (
+              <div className="bg-slate-50 rounded-2xl border border-indigo-200 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h5 className="text-sm font-black text-slate-900 font-mono">
+                      Trained Plan Review: {reviewedTrainedPlan.container}{' '}
+                      {reviewedTrainedPlan.containerNumber ? `(${reviewedTrainedPlan.containerNumber})` : ''}
+                    </h5>
+                    <p className="text-[11px] text-slate-600">
+                      {reviewedTrainedPlan.groupLabel} &bull; {reviewedTrainedPlan.itemCount} items &bull;{' '}
+                      <strong>{reviewedTrainedPlan.totalCartons} CTN</strong> &bull;{' '}
+                      <strong>{reviewedTrainedPlan.totalCbm} CBM</strong> &bull;{' '}
+                      <strong>{reviewedTrainedPlan.totalWeightKg?.toLocaleString()} kg</strong> &bull;{' '}
+                      Splits: <strong>{reviewedTrainedPlan.splitCount}</strong> &bull; Risky Lots:{' '}
+                      <strong>{reviewedTrainedPlan.riskyCount}</strong>
+                    </p>
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadTrainedPlanExcel(reviewedTrainedPlan.container)}
+                      className="flex items-center space-x-1 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download Plan Excel</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReviewedTrainedPlan(null)}
+                      className="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-600 hover:bg-slate-100"
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+
+                <div className="max-h-80 overflow-auto border border-slate-200 rounded-xl bg-white">
+                  <table className="w-full text-[11px] text-left">
+                    <thead className="bg-slate-100 text-slate-600 font-bold sticky top-0">
+                      <tr>
+                        <th className="p-2">#</th>
+                        <th className="p-2">Receipt / Date</th>
+                        <th className="p-2">WH / Marka</th>
+                        <th className="p-2">Item Name &amp; HSN</th>
+                        <th className="p-2">Customs Risk</th>
+                        <th className="p-2 text-right">Loaded / Orig CTN</th>
+                        <th className="p-2 text-right">CBM / KG</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(reviewedTrainedPlan.items || []).map((it: any) => (
+                        <tr key={`${it.receipt}_${it.sNo}`} className="hover:bg-slate-50">
+                          <td className="p-2 font-mono text-slate-400">{it.sNo}</td>
+                          <td className="p-2 font-mono">
+                            <div className="font-bold text-indigo-700">#{it.receipt}</div>
+                            <div className="text-[10px] text-slate-400">{it.date || '—'}</div>
+                          </td>
+                          <td className="p-2">
+                            <div className="font-bold text-slate-800">{it.warehouse}</div>
+                            <div className="text-[10px] text-slate-500">{it.mainMarka || '—'}</div>
+                          </td>
+                          <td className="p-2">
+                            <div className="font-semibold text-slate-900">{it.commodity}</div>
+                            <div className="text-[10px] text-slate-500">
+                              {it.itemUse} &bull; HSN {it.hsnCode}
+                            </div>
+                          </td>
+                          <td className="p-2">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                it.cargoType === 'battery'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : it.cargoType === 'copy'
+                                  ? 'bg-purple-100 text-purple-800'
+                                  : it.cargoType === 'custom'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-emerald-100 text-emerald-800'
+                              }`}
+                            >
+                              {it.cargoType} ({it.riskScore})
+                            </span>
+                          </td>
+                          <td className="p-2 text-right font-mono">
+                            <strong>{it.quantity}</strong> / {it.originalTotalQuantity}
+                            {it.isSplit && (
+                              <span className="ml-1 px-1 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold">
+                                SPLIT
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-2 text-right font-mono whitespace-nowrap">
+                            {it.cbm} m³ / {it.weightKg} kg
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Recent Closed-Loop Match History */}
       {fbLogs.length > 0 && (

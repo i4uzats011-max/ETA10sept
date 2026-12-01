@@ -24,24 +24,63 @@ export async function GET(req: NextRequest) {
   try {
     await connectToDatabase();
 
-    // Fetch all containers / loading plans (lean projection excluding heavy jsonCargoData/apiCallHistory)
-    const containers = await Container.find({})
-      .select(
-        'container containerNumber shippingLine warehouse planStatus isFinalized finalizedAt allottedActualAt loadingDate shippedTo deliveryDate daysToDeliver isDelivered eta rawEta destinationDate etaBufferDays portDate remarks status lastApiSync etaUpdatedAt updatedAt apiCallCount apiCalled totalQuantity totalWeight totalVolume'
-      )
-      .sort({ updatedAt: -1, container: 1 })
-      .lean();
+    const { searchParams } = new URL(req.url);
+    const containerParam = searchParams.get('container')?.trim();
+    const statusParam = searchParams.get('status')?.trim().toLowerCase();
+    const searchParam = searchParams.get('search')?.trim();
+    const pageParam = searchParams.get('page');
+    const limitParam = searchParams.get('limit');
 
-    // Fetch all shipments grouped by container (lean projection excluding jsonCargoData)
-    const containerAliases = containers.map((c) => c.container);
-    const shipments = await Shipment.find({
-      container: { $in: containerAliases },
-    })
-      .select(
-        'receipt receiptId party container containerNumber shippingLine quantity originalTotalQuantity isSplit splitIndex weight volume commodity chinese english packaging mainMarka subMarka warehouse date loadingDate deliveryDate daysToDeliver isDelivered rawEta eta destinationDate etaBufferDays etaUpdatedAt status rate rateFixed totalCost cost remarks isLabblerGoods goodsItems'
-      )
-      .sort({ createdAt: -1 })
-      .lean();
+    const containerQuery: Record<string, any> = {};
+    if (containerParam) {
+      const escaped = containerParam.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const exactRegex = new RegExp(`^${escaped}$`, 'i');
+      containerQuery.$or = [{ container: exactRegex }, { containerNumber: exactRegex }];
+    }
+    if (statusParam === 'active') {
+      containerQuery.isDelivered = { $ne: true };
+    } else if (statusParam === 'delivered') {
+      containerQuery.isDelivered = true;
+    }
+    if (searchParam) {
+      const escaped = searchParam.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(escaped, 'i');
+      containerQuery.$and = [
+        ...(containerQuery.$and || []),
+        { $or: [{ container: regex }, { containerNumber: regex }, { warehouse: regex }, { shippingLine: regex }] },
+      ];
+    }
+
+    const page = Math.max(1, parseInt(pageParam || '1', 10) || 1);
+    const limit = Math.min(Math.max(1, parseInt(limitParam || '50', 10) || 50), 100);
+    const skip = (page - 1) * limit;
+
+    // Fetch paginated containers / loading plans (lean projection excluding heavy jsonCargoData/apiCallHistory)
+    const [totalCount, containers] = await Promise.all([
+      Container.countDocuments(containerQuery),
+      Container.find(containerQuery)
+        .select(
+          'container containerNumber shippingLine warehouse planStatus isFinalized finalizedAt allottedActualAt loadingDate shippedTo deliveryDate daysToDeliver isDelivered eta rawEta destinationDate etaBufferDays portDate remarks status lastApiSync etaUpdatedAt updatedAt apiCallCount apiCalled totalQuantity totalWeight totalVolume'
+        )
+        .sort({ updatedAt: -1, container: 1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+    ]);
+
+    // Fetch shipments ONLY for the current page's containers (lean projection excluding jsonCargoData)
+    const containerAliases = containers.map((c) => c.container).filter(Boolean);
+    const shipments =
+      containerAliases.length === 0
+        ? []
+        : await Shipment.find({
+            container: { $in: containerAliases },
+          })
+            .select(
+              'receipt receiptId party container containerNumber shippingLine quantity originalTotalQuantity isSplit splitIndex weight volume commodity chinese english packaging mainMarka subMarka warehouse date loadingDate deliveryDate daysToDeliver isDelivered rawEta eta destinationDate etaBufferDays etaUpdatedAt status rate rateFixed totalCost cost remarks isLabblerGoods goodsItems'
+            )
+            .sort({ createdAt: -1 })
+            .lean();
 
     const shipmentMap = new Map<string, any[]>();
     for (const s of shipments) {
@@ -139,6 +178,14 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       count: plans.length,
+      totalCount,
+      pagination: {
+        page,
+        limit,
+        totalCount,
+        totalPages: Math.max(1, Math.ceil(totalCount / limit)),
+        hasMore: skip + plans.length < totalCount,
+      },
       plans,
     });
   } catch (error: any) {

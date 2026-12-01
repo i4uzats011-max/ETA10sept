@@ -179,9 +179,19 @@ export interface UploadHistoryItem {
   uploadedAt: string;
 }
 
+export interface PaginationMeta {
+  page: number;
+  limit: number;
+  totalCount: number;
+  totalPages: number;
+  hasMore: boolean;
+}
+
 export interface LoadingPlanState {
   warehouseReceipts: WarehouseReceiptItem[];
   loadingPlans: LoadingPlanItem[];
+  receiptsPagination: PaginationMeta | null;
+  plansPagination: PaginationMeta | null;
   loading: boolean;
   error: string | null;
   selectedWarehouse: string;
@@ -206,6 +216,8 @@ export interface LoadingPlanState {
 const initialState: LoadingPlanState = {
   warehouseReceipts: [],
   loadingPlans: [],
+  receiptsPagination: null,
+  plansPagination: null,
   loading: false,
   error: null,
   selectedWarehouse: 'ALL',
@@ -236,39 +248,125 @@ async function safeParseJson(res: Response): Promise<any> {
   }
 }
 
-// 1. Fetch Warehouse Receipts
+// 1. Fetch Warehouse Receipts (paginated in <= 1,000-row chunks to stay safely below Vercel's 4.5 MB limit)
 export const fetchWarehouseReceipts = createAsyncThunk(
   'loadingPlan/fetchWarehouseReceipts',
   async (
-    params: { warehouse?: string; status?: string; search?: string } | undefined,
+    params: { warehouse?: string; status?: string; search?: string; page?: number; limit?: number; append?: boolean } | undefined,
     { rejectWithValue }
   ) => {
     try {
-      const query = new URLSearchParams();
-      if (params?.warehouse && params.warehouse !== 'ALL') query.set('warehouse', params.warehouse);
-      if (params?.status && params.status !== 'all') query.set('status', params.status);
-      if (params?.search) query.set('search', params.search);
-      query.set('limit', '20000');
+      const buildUrl = (page: number, limit: number) => {
+        const query = new URLSearchParams();
+        if (params?.warehouse && params.warehouse !== 'ALL') query.set('warehouse', params.warehouse);
+        if (params?.status && params.status !== 'all') query.set('status', params.status);
+        if (params?.search) query.set('search', params.search);
+        query.set('page', String(page));
+        query.set('limit', String(limit));
+        return `/api/warehouse/receipts?${query.toString()}`;
+      };
 
-      const res = await fetch(`/api/warehouse/receipts?${query.toString()}`);
-      const data = await safeParseJson(res);
-      if (!res.ok) throw new Error(data.error || 'Failed to fetch warehouse receipts');
-      return data.receipts as WarehouseReceiptItem[];
+      if (params?.page !== undefined) {
+        const res = await fetch(buildUrl(params.page, params.limit || 250));
+        const data = await safeParseJson(res);
+        if (!res.ok) throw new Error(data.error || 'Failed to fetch warehouse receipts');
+        return {
+          receipts: (data.receipts || []) as WarehouseReceiptItem[],
+          pagination: (data.pagination || null) as PaginationMeta | null,
+          append: Boolean(params.append),
+        };
+      }
+
+      // Default full-sync in bounded 1,000-row pages
+      const pageSize = 1000;
+      const firstRes = await fetch(buildUrl(1, pageSize));
+      const firstData = await safeParseJson(firstRes);
+      if (!firstRes.ok) throw new Error(firstData.error || 'Failed to fetch warehouse receipts');
+
+      let allReceipts: WarehouseReceiptItem[] = Array.isArray(firstData.receipts) ? [...firstData.receipts] : [];
+      const pagination: PaginationMeta | null = firstData.pagination || null;
+      const totalPages = pagination?.totalPages || 1;
+
+      for (let p = 2; p <= totalPages; p += 2) {
+        const batchPages = p + 1 <= totalPages ? [p, p + 1] : [p];
+        const batchResults = await Promise.all(
+          batchPages.map(async (pg) => {
+            const r = await fetch(buildUrl(pg, pageSize));
+            const d = await safeParseJson(r);
+            if (!r.ok) throw new Error(d.error || `Failed to fetch warehouse receipts page ${pg}`);
+            return (d.receipts || []) as WarehouseReceiptItem[];
+          })
+        );
+        for (const chunk of batchResults) allReceipts = allReceipts.concat(chunk);
+      }
+
+      return {
+        receipts: allReceipts,
+        pagination: pagination ? { ...pagination, page: totalPages, hasMore: false } : null,
+        append: false,
+      };
     } catch (err: any) {
       return rejectWithValue(err.message || 'Error fetching warehouse receipts');
     }
   }
 );
 
-// 2. Fetch Loading Plans
+// 2. Fetch Loading Plans (paginated in <= 60-container chunks to keep response payload small)
 export const fetchLoadingPlans = createAsyncThunk(
   'loadingPlan/fetchLoadingPlans',
-  async (_, { rejectWithValue }) => {
+  async (
+    params: { status?: string; search?: string; page?: number; limit?: number; append?: boolean } | void,
+    { rejectWithValue }
+  ) => {
     try {
-      const res = await fetch('/api/loading-plan');
-      const data = await safeParseJson(res);
-      if (!res.ok) throw new Error(data.error || 'Failed to fetch loading plans');
-      return data.plans as LoadingPlanItem[];
+      const opts = params || {};
+      const buildUrl = (page: number, limit: number) => {
+        const query = new URLSearchParams();
+        if (opts.status && opts.status !== 'all') query.set('status', opts.status);
+        if (opts.search) query.set('search', opts.search);
+        query.set('page', String(page));
+        query.set('limit', String(limit));
+        return `/api/loading-plan?${query.toString()}`;
+      };
+
+      if (opts.page !== undefined) {
+        const res = await fetch(buildUrl(opts.page, opts.limit || 50));
+        const data = await safeParseJson(res);
+        if (!res.ok) throw new Error(data.error || 'Failed to fetch loading plans');
+        return {
+          plans: (data.plans || []) as LoadingPlanItem[],
+          pagination: (data.pagination || null) as PaginationMeta | null,
+          append: Boolean(opts.append),
+        };
+      }
+
+      const pageSize = 60;
+      const firstRes = await fetch(buildUrl(1, pageSize));
+      const firstData = await safeParseJson(firstRes);
+      if (!firstRes.ok) throw new Error(firstData.error || 'Failed to fetch loading plans');
+
+      let allPlans: LoadingPlanItem[] = Array.isArray(firstData.plans) ? [...firstData.plans] : [];
+      const pagination: PaginationMeta | null = firstData.pagination || null;
+      const totalPages = pagination?.totalPages || 1;
+
+      for (let p = 2; p <= totalPages; p += 2) {
+        const batchPages = p + 1 <= totalPages ? [p, p + 1] : [p];
+        const batchResults = await Promise.all(
+          batchPages.map(async (pg) => {
+            const r = await fetch(buildUrl(pg, pageSize));
+            const d = await safeParseJson(r);
+            if (!r.ok) throw new Error(d.error || `Failed to fetch loading plans page ${pg}`);
+            return (d.plans || []) as LoadingPlanItem[];
+          })
+        );
+        for (const chunk of batchResults) allPlans = allPlans.concat(chunk);
+      }
+
+      return {
+        plans: allPlans,
+        pagination: pagination ? { ...pagination, page: totalPages, hasMore: false } : null,
+        append: false,
+      };
     } catch (err: any) {
       return rejectWithValue(err.message || 'Error fetching loading plans');
     }
@@ -846,7 +944,10 @@ export const loadingPlanSlice = createSlice({
     });
     builder.addCase(fetchWarehouseReceipts.fulfilled, (state, action) => {
       state.loading = false;
-      state.warehouseReceipts = action.payload;
+      state.receiptsPagination = action.payload.pagination;
+      state.warehouseReceipts = action.payload.append
+        ? [...state.warehouseReceipts, ...action.payload.receipts]
+        : action.payload.receipts;
     });
     builder.addCase(fetchWarehouseReceipts.rejected, (state, action) => {
       state.loading = false;
@@ -860,10 +961,13 @@ export const loadingPlanSlice = createSlice({
     });
     builder.addCase(fetchLoadingPlans.fulfilled, (state, action) => {
       state.loading = false;
-      state.loadingPlans = action.payload;
+      state.plansPagination = action.payload.pagination;
+      state.loadingPlans = action.payload.append
+        ? [...state.loadingPlans, ...action.payload.plans]
+        : action.payload.plans;
       // Also refresh activePlan if open
       if (state.activePlan) {
-        const found = action.payload.find((p) => p.container === state.activePlan?.container);
+        const found = state.loadingPlans.find((p) => p.container === state.activePlan?.container);
         if (found) state.activePlan = found;
       }
     });
