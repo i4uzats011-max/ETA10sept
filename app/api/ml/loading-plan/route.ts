@@ -517,6 +517,8 @@ export async function POST(req: NextRequest) {
         targetMaxPayloadKg: body.targetMaxPayloadKg !== undefined ? Number(body.targetMaxPayloadKg) : undefined,
         hardMaxPayloadKg: body.hardMaxPayloadKg !== undefined ? Number(body.hardMaxPayloadKg) : undefined,
         maxGrossWeightKg: body.maxGrossWeightKg !== undefined ? Number(body.maxGrossWeightKg) : undefined,
+        targetWeightDensityKgPerCbm:
+          body.targetWeightDensityKgPerCbm !== undefined ? Number(body.targetWeightDensityKgPerCbm) : undefined,
         fifoWeight: body.fifoWeight !== undefined ? Number(body.fifoWeight) : undefined,
         customerVelocityWeight: body.customerVelocityWeight !== undefined ? Number(body.customerVelocityWeight) : undefined,
         spaceWeightBalance: body.spaceWeightBalance !== undefined ? Number(body.spaceWeightBalance) : undefined,

@@ -357,6 +357,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
   const [targetCbm, setTargetCbm] = useState<number>(68.0);
   const [tareWeightKg, setTareWeightKg] = useState<number>(3750);
   const [targetMaxPayloadKg, setTargetMaxPayloadKg] = useState<number>(28000);
+  const [targetWeightDensityKgPerCbm, setTargetWeightDensityKgPerCbm] = useState<number>(253);
   const [hardMaxPayloadKg, setHardMaxPayloadKg] = useState<number>(28750);
   const [maxGrossWeightKg, setMaxGrossWeightKg] = useState<number>(32500);
   const [fifoWeight, setFifoWeight] = useState<number>(0.65);
@@ -370,7 +371,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
   const [batchApplying, setBatchApplying] = useState<boolean>(false);
   const [historicalBenchmarks, setHistoricalBenchmarks] = useState<any>(null);
   const [activeHelpParam, setActiveHelpParam] = useState<
-    'spaceWeight' | 'fifo' | 'riskCap' | 'fastCustomer' | 'spaceUtil' | 'weightUtil' | null
+    'spaceWeight' | 'fifo' | 'riskCap' | 'fastCustomer' | 'spaceUtil' | 'weightUtil' | 'weightDensity' | null
   >(null);
   const [paramPresetMode, setParamPresetMode] = useState<'histAvg' | 'median' | 'mode' | 'min' | 'max' | 'custom'>('histAvg');
   const [mandatoryParties, setMandatoryParties] = useState<string[]>([]);
@@ -547,6 +548,10 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
     setWeightUtilizationPct(rec.weightUtilizationPct ?? 100);
     setTargetCbm(rec.targetCbm ?? 68.0);
     setTargetMaxPayloadKg(rec.targetMaxPayloadKg ?? 28000);
+    setTargetWeightDensityKgPerCbm(
+      rec.targetWeightDensityKgPerCbm ??
+        Math.round((rec.targetMaxPayloadKg ?? 28000) / Math.max(1, rec.targetCbm ?? 68.0))
+    );
     setFifoWeight(rec.fifoWeight ?? 0.65);
     setMaxRiskyCbmRatio(rec.maxRiskyCbmRatio ?? 0.30);
     setCustomerVelocityWeight(rec.customerVelocityWeight ?? 0.35);
@@ -695,6 +700,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
           weightUtilizationPct,
           tareWeightKg,
           targetMaxPayloadKg,
+          targetWeightDensityKgPerCbm,
           hardMaxPayloadKg,
           maxGrossWeightKg,
           fifoWeight,
@@ -2317,9 +2323,9 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
           />
         </div>
 
-        {/* 3. Space Utilization % & Weight Utilization % Calibrated Scale Cards + Live Alerts + Static Stat Help Modal */}
+        {/* 3. Space Utilization %, Weight Utilization % & Weight Density Target Calibrated Scale Cards + Live Alerts + Static Stat Help Modal */}
         <div className="bg-slate-50 rounded-xl p-3.5 border border-slate-200 space-y-3">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             <HistoricalParameterScaleCard
               title="Desired Space Utilization (% of 68 CBM)"
               value={spaceUtilizationPct}
@@ -2383,6 +2389,34 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
               onOpenHelp={() => setActiveHelpParam('weightUtil')}
               onOpenChart={onOpenAnalyticsTab ? () => onOpenAnalyticsTab('warehouse-stock') : undefined}
             />
+
+            <HistoricalParameterScaleCard
+              title="Weight Density Target (kg/m³)"
+              value={targetWeightDensityKgPerCbm}
+              scaleMin={50}
+              scaleMax={600}
+              step={5}
+              unit=" kg/m³"
+              displayValue={`${targetWeightDensityKgPerCbm} kg/m³`}
+              histMin={Math.round(historicalBenchmarks?.spaceAndWeight?.weightDensity?.min || 62)}
+              histMinCount={historicalBenchmarks?.spaceAndWeight?.weightDensity?.minCount || 0}
+              histAvg={Math.round(historicalBenchmarks?.spaceAndWeight?.weightDensity?.avg || 253)}
+              histMedian={Math.round(historicalBenchmarks?.spaceAndWeight?.weightDensity?.median || 253)}
+              histMode={Math.round(historicalBenchmarks?.spaceAndWeight?.weightDensity?.mostFrequent || 240)}
+              histModeCount={historicalBenchmarks?.spaceAndWeight?.weightDensity?.mostFrequentCount || 0}
+              histMax={Math.round(historicalBenchmarks?.spaceAndWeight?.weightDensity?.max || 502)}
+              histStdDev={Math.round(historicalBenchmarks?.spaceAndWeight?.weightDensity?.stdDev || 84)}
+              onChange={(den) => {
+                setParamPresetMode('custom');
+                setTargetWeightDensityKgPerCbm(Math.max(50, Math.min(600, Math.round(den))));
+              }}
+              onPresetClick={(_, den) => {
+                setParamPresetMode('custom');
+                setTargetWeightDensityKgPerCbm(Math.max(50, Math.min(600, Math.round(den))));
+              }}
+              onOpenHelp={() => setActiveHelpParam('weightDensity')}
+              onOpenChart={onOpenAnalyticsTab ? () => onOpenAnalyticsTab('warehouse-stock') : undefined}
+            />
           </div>
 
           {/* Live Operational Alerts Strip */}
@@ -2420,6 +2454,8 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                       ? '#4 Fast-Moving Customer Velocity'
                       : activeHelpParam === 'spaceUtil'
                       ? 'Desired Space Utilization (%)'
+                      : activeHelpParam === 'weightDensity'
+                      ? 'Weight Density Target (kg/m³)'
                       : 'Desired Weight Utilization (%)'}
                   </h5>
                 </div>
@@ -2438,6 +2474,8 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                     ? historicalBenchmarks?.spaceAndWeight?.spaceUtilPct
                     : activeHelpParam === 'weightUtil'
                     ? historicalBenchmarks?.spaceAndWeight?.weightUtilPct
+                    : activeHelpParam === 'weightDensity'
+                    ? historicalBenchmarks?.spaceAndWeight?.weightDensity
                     : activeHelpParam === 'spaceWeight'
                     ? historicalBenchmarks?.spaceAndWeight?.cbm
                     : activeHelpParam === 'fifo'
@@ -2448,6 +2486,8 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                 const unit =
                   activeHelpParam === 'spaceWeight'
                     ? ' m³'
+                    : activeHelpParam === 'weightDensity'
+                    ? ' kg/m³'
                     : activeHelpParam === 'fifo'
                     ? ' days'
                     : '%';
@@ -2513,6 +2553,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                         <th className="p-2 text-right">Containers</th>
                         <th className="p-2 text-right">Space Mean / Med (m³)</th>
                         <th className="p-2 text-right">Weight Mean / Med (t)</th>
+                        <th className="p-2 text-right">Density Mean / Med</th>
                         <th className="p-2 text-right">FIFO Mean (Min ×N)</th>
                         <th className="p-2 text-right">Risk Mean / Mode</th>
                       </tr>
@@ -2527,6 +2568,9 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                           </td>
                           <td className="p-2 text-right text-emerald-300">
                             {((bw.weightKg?.avg || 0) / 1000).toFixed(1)}t / {((bw.weightKg?.median || 0) / 1000).toFixed(1)}t
+                          </td>
+                          <td className="p-2 text-right text-amber-200">
+                            {bw.weightDensity?.avg ?? 0} / {bw.weightDensity?.median ?? 0} kg/m³
                           </td>
                           <td className="p-2 text-right text-cyan-200">
                             {bw.fifoDays?.avg ?? 0}d (Min {bw.fifoDays?.min ?? 0}d ×{bw.fifoDays?.minCount ?? 0})

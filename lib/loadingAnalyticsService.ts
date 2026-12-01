@@ -226,6 +226,7 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
   const allWeightKg: number[] = [];
   const allSpacePct: number[] = [];
   const allWeightPct: number[] = [];
+  const allDensities: number[] = [];
   const allRiskPct: number[] = [];
   const allFifoDays: number[] = [];
 
@@ -236,6 +237,7 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
       weightKg: number[];
       spacePct: number[];
       weightPct: number[];
+      density: number[];
       riskPct: number[];
       fifoDays: number[];
     }
@@ -252,7 +254,7 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
     const ldMs = /^\d{4}-\d{2}-\d{2}$/.test(ldStr) ? new Date(ldStr + 'T00:00:00Z').getTime() : NaN;
     const whKey = canonicalizeMlWarehouseName(c.warehouse || 'UNKNOWN') || 'UNKNOWN';
     if (!perWh[whKey]) {
-      perWh[whKey] = { cbm: [], weightKg: [], spacePct: [], weightPct: [], riskPct: [], fifoDays: [] };
+      perWh[whKey] = { cbm: [], weightKg: [], spacePct: [], weightPct: [], density: [], riskPct: [], fifoDays: [] };
     }
 
     for (const s of cShips) {
@@ -289,7 +291,7 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
           allFifoDays.push(diff);
           const sWh = canonicalizeMlWarehouseName(s.warehouse || whKey) || whKey;
           if (!perWh[sWh]) {
-            perWh[sWh] = { cbm: [], weightKg: [], spacePct: [], weightPct: [], riskPct: [], fifoDays: [] };
+            perWh[sWh] = { cbm: [], weightKg: [], spacePct: [], weightPct: [], density: [], riskPct: [], fifoDays: [] };
           }
           perWh[sWh].fifoDays.push(diff);
         }
@@ -302,18 +304,21 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
     if (totCbm >= 20 && totCbm <= 76 && totWt >= 1000 && totWt <= 31000) {
       const sPct = Math.round((totCbm / 68.0) * 1000) / 10;
       const wPct = Math.round((totWt / 28000) * 1000) / 10;
+      const dens = Math.round(totWt / Math.max(1, totCbm));
       const rPct = cbm > 0 ? Math.round((riskyCbm / cbm) * 1000) / 10 : 0;
 
       allCbm.push(totCbm);
       allWeightKg.push(totWt);
       allSpacePct.push(sPct);
       allWeightPct.push(wPct);
+      allDensities.push(dens);
       allRiskPct.push(rPct);
 
       perWh[whKey].cbm.push(totCbm);
       perWh[whKey].weightKg.push(totWt);
       perWh[whKey].spacePct.push(sPct);
       perWh[whKey].weightPct.push(wPct);
+      perWh[whKey].density.push(dens);
       perWh[whKey].riskPct.push(rPct);
     }
   }
@@ -322,6 +327,7 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
   const wtStats = calcSummaryStats(allWeightKg, 0, 500);
   const spacePctStats = calcSummaryStats(allSpacePct, 1, 2);
   const weightPctStats = calcSummaryStats(allWeightPct, 1, 2);
+  const densityStats = calcSummaryStats(allDensities, 0, 20);
   const riskPctStats = calcSummaryStats(allRiskPct, 1, 5);
   const fifoStats = calcSummaryStats(allFifoDays, 1, 1);
 
@@ -351,6 +357,7 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
       weightKg: calcSummaryStats(d.weightKg, 0, 500),
       spaceUtilPct: calcSummaryStats(d.spacePct, 1, 2),
       weightUtilPct: calcSummaryStats(d.weightPct, 1, 2),
+      weightDensity: calcSummaryStats(d.density, 0, 20),
       riskPct: calcSummaryStats(d.riskPct, 1, 5),
       fifoDays: calcSummaryStats(d.fifoDays, 1, 1),
     }))
@@ -361,6 +368,7 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
   const defaultWeightUtilPct = weightPctStats.avg > 25 ? Math.max(50, Math.min(103, Math.round(weightPctStats.avg))) : 100;
   const defaultTargetCbm = Math.round(68.0 * (defaultSpaceUtilPct / 100) * 10) / 10;
   const defaultTargetWeightKg = Math.round(28000 * (defaultWeightUtilPct / 100));
+  const defaultWeightDensity = densityStats.avg > 50 ? Math.round(densityStats.avg) : Math.round(defaultTargetWeightKg / Math.max(1, defaultTargetCbm));
   const defaultRiskCapRatio =
     riskPctStats.avg > 0
       ? Math.max(0.1, Math.min(0.65, Math.round((riskPctStats.avg / 100) * 20) / 20))
@@ -383,6 +391,7 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
     weightUtilizationPct: minWeightPct,
     targetCbm: Math.round(68.0 * (minSpacePct / 100) * 10) / 10,
     targetMaxPayloadKg: Math.round(28000 * (minWeightPct / 100)),
+    targetWeightDensityKgPerCbm: densityStats.min > 50 ? Math.round(densityStats.min) : 160,
     fifoWeight: 0.35,
     maxRiskyCbmRatio: Math.max(0, Math.min(0.5, Math.round((riskPctStats.min / 100) * 20) / 20)),
     customerVelocityWeight: Math.max(0, Math.min(0.5, Math.round((partyRateStats.min / 200) * 20) / 20)),
@@ -394,6 +403,7 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
     weightUtilizationPct: modeWeightPct,
     targetCbm: Math.round(68.0 * (modeSpacePct / 100) * 10) / 10,
     targetMaxPayloadKg: Math.round(28000 * (modeWeightPct / 100)),
+    targetWeightDensityKgPerCbm: densityStats.mostFrequent > 50 ? Math.round(densityStats.mostFrequent) : defaultWeightDensity,
     fifoWeight: fifoStats.mostFrequent <= 5 ? 0.8 : 0.65,
     maxRiskyCbmRatio: Math.max(0.05, Math.min(0.7, Math.round((riskPctStats.mostFrequent / 100) * 20) / 20)),
     customerVelocityWeight: Math.max(0.15, Math.min(0.85, Math.round((partyRateStats.mostFrequent / 120) * 20) / 20)),
@@ -413,6 +423,7 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
     weightUtilizationPct: medianWeightPct,
     targetCbm: Math.round(68.0 * (medianSpacePct / 100) * 10) / 10,
     targetMaxPayloadKg: Math.round(28000 * (medianWeightPct / 100)),
+    targetWeightDensityKgPerCbm: densityStats.median > 50 ? Math.round(densityStats.median) : defaultWeightDensity,
     fifoWeight: 0.65,
     maxRiskyCbmRatio: Math.max(0.05, Math.min(0.65, Math.round((riskPctStats.median / 100) * 20) / 20)),
     customerVelocityWeight: partyRateStats.median > 0 ? Math.max(0.15, Math.min(0.75, Math.round((partyRateStats.median / 150) * 20) / 20)) : 0.35,
@@ -427,6 +438,7 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
     weightUtilizationPct: maxWeightPct,
     targetCbm: Math.round(68.0 * (maxSpacePct / 100) * 10) / 10,
     targetMaxPayloadKg: Math.round(28000 * (maxWeightPct / 100)),
+    targetWeightDensityKgPerCbm: densityStats.max > 50 ? Math.round(densityStats.max) : 412,
     fifoWeight: 0.95,
     maxRiskyCbmRatio: Math.max(0.25, Math.min(1.0, Math.round((riskPctStats.max / 100) * 20) / 20)),
     customerVelocityWeight: partyRateStats.max > 0 ? Math.max(0.5, Math.min(1.0, Math.round((partyRateStats.max / 100) * 20) / 20)) : 0.85,
@@ -436,7 +448,7 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
   const alerts: string[] = [];
   if (cbmStats.count > 0) {
     alerts.push(
-      `Space Avg is ${cbmStats.avg} m³ (${spacePctStats.avg}% of 68m³, σ ±${cbmStats.stdDev}m³, Min ${cbmStats.min}m³ ×${cbmStats.minCount}) | Weight Avg is ${(wtStats.avg / 1000).toFixed(1)}t (${weightPctStats.avg}% of 28t, σ ±${(wtStats.stdDev / 1000).toFixed(1)}t).`
+      `Space Avg is ${cbmStats.avg} m³ (${spacePctStats.avg}% of 68m³, σ ±${cbmStats.stdDev}m³, Min ${cbmStats.min}m³ ×${cbmStats.minCount}) | Weight Avg is ${(wtStats.avg / 1000).toFixed(1)}t (${weightPctStats.avg}% of 28t) | Weight Density Avg: ${densityStats.avg} kg/m³ (Med ${densityStats.median}, Mode ${densityStats.mostFrequent} ×${densityStats.mostFrequentCount}, 28t/68m³ Ideal = 412 kg/m³).`
     );
   }
   if (fifoStats.count > 0) {
@@ -466,6 +478,7 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
       weightKg: wtStats,
       spaceUtilPct: spacePctStats,
       weightUtilPct: weightPctStats,
+      weightDensity: densityStats,
       avgDensityKgPerCbm: cbmStats.avg > 0 ? Math.round(wtStats.avg / cbmStats.avg) : 0,
     },
     fifo: fifoStats,
@@ -481,6 +494,7 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
       weightUtilizationPct: defaultWeightUtilPct,
       targetCbm: defaultTargetCbm,
       targetMaxPayloadKg: defaultTargetWeightKg,
+      targetWeightDensityKgPerCbm: defaultWeightDensity,
       fifoWeight: defaultFifoWeight,
       maxRiskyCbmRatio: defaultRiskCapRatio,
       customerVelocityWeight: defaultCustomerVelocityWeight,

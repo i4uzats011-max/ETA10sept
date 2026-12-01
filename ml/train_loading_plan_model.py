@@ -812,27 +812,45 @@ def main():
     }
 
     # ---------------------------------------------------------
-    # MODULE 5: Unsupervised Stacking Clustering (Dimensions + Weight + Item Type)
+    # MODULE 5: Unsupervised Stacking Clustering (Weight Density Primary + Size + Risk)
     # ---------------------------------------------------------
-    print("Training KMeans Dimension+Weight+Type Stacking Clusters...", flush=True)
+    print("Training KMeans Weight-Density + Size + Risk Stacking Clusters...", flush=True)
     df["log_cbm_ctn"] = np.log1p(df["cbm_per_ctn"].clip(0, 10))
     df["log_wt_ctn"] = np.log1p(df["wt_per_ctn"].clip(0, 5000))
     df["log_density"] = np.log1p(df["density_kg_per_cbm"].clip(0, 5000))
-    df["is_custom_f"] = (df["cargo_type"] == "custom").astype(float)
-    df["is_copy_f"] = (df["cargo_type"] == "copy").astype(float)
-    df["is_battery_f"] = (df["cargo_type"] == "battery").astype(float)
     df["risk_norm"] = df["risk_score"] / 100.0
 
-    clust_cols = ["log_cbm_ctn", "log_wt_ctn", "log_density", "risk_norm", "is_custom_f", "is_copy_f", "is_battery_f"]
+    # Emphasize Weight Density (kg/CBM) & Risk Separation while dampening carton-size variance for crisp stacking zones
+    clust_cols = ["log_density", "log_cbm_ctn", "risk_norm"]
+    clust_weights = [1.8, 0.2, 1.8]
     clust_mat = df[clust_cols].fillna(0.0).values
     clust_means = clust_mat.mean(axis=0)
     clust_stds = np.maximum(1e-3, clust_mat.std(axis=0))
-    clust_scaled = (clust_mat - clust_means) / clust_stds
+    clust_scaled = ((clust_mat - clust_means) / clust_stds) * np.array(clust_weights)
 
-    n_clusters = 6
-    kmeans = KMeans(n_clusters=n_clusters, n_init=12, random_state=42)
-    clust_labels = kmeans.fit_predict(clust_scaled)
-    sil_score = round(float(silhouette_score(clust_scaled, clust_labels, sample_size=min(2000, len(clust_scaled)), random_state=42)), 4)
+    best_k = 4
+    best_sil = -1.0
+    best_kmeans = None
+    best_labels = None
+    sample_n = min(2000, len(clust_scaled))
+    for k_cand in [3, 4, 5, 6]:
+        if len(clust_scaled) <= k_cand:
+            continue
+        km_cand = KMeans(n_clusters=k_cand, n_init=20, random_state=42)
+        lbl_cand = km_cand.fit_predict(clust_scaled)
+        if len(set(lbl_cand)) < 2:
+            continue
+        s_cand = float(silhouette_score(clust_scaled, lbl_cand, sample_size=sample_n, random_state=42))
+        if s_cand > best_sil:
+            best_sil = s_cand
+            best_k = k_cand
+            best_kmeans = km_cand
+            best_labels = lbl_cand
+
+    n_clusters = best_k if best_kmeans is not None else 4
+    kmeans = best_kmeans if best_kmeans is not None else KMeans(n_clusters=n_clusters, n_init=20, random_state=42).fit(clust_scaled)
+    clust_labels = best_labels if best_labels is not None else kmeans.labels_
+    sil_score = round(float(best_sil if best_sil > -1 else silhouette_score(clust_scaled, clust_labels, sample_size=sample_n, random_state=42)), 4)
 
     df["cluster_id"] = clust_labels
     clusters_info = []
@@ -879,8 +897,10 @@ def main():
         })
 
     clustering_model_summary = {
-        "nClusters": n_clusters,
+        "nClusters": int(n_clusters),
         "silhouetteScore": sil_score,
+        "featureCols": clust_cols,
+        "featureWeights": clust_weights,
         "featureMeans": [round(float(x), 5) for x in clust_means],
         "featureStds": [round(float(x), 5) for x in clust_stds],
         "clusters": clusters_info,

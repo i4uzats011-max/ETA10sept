@@ -41,6 +41,7 @@ export interface IPredictLoadingPlanOptions {
   maxRiskyCbmRatio?: number;
   mandatoryParties?: string[]; // Customer/Party names locked to be loaded first compulsorily
   mandatoryReceiptIds?: string[]; // Exact WarehouseReceipt IDs or receipt numbers locked to load first
+  targetWeightDensityKgPerCbm?: number; // Target cargo Weight Density (kg/m³, ideal 412 kg/m³ = 28t/68m³)
   containersPerGroup?: number; // exact number of containers user wants (1..10)
   createdBy?: string;
 }
@@ -327,8 +328,9 @@ function assignStackingCluster(
   const clusters: any[] = clusteringModel?.clusters || [];
   const means: number[] = clusteringModel?.featureMeans || [];
   const stds: number[] = clusteringModel?.featureStds || [];
+  const featureWeights: number[] = clusteringModel?.featureWeights || [];
 
-  if (clusters.length === 0 || means.length < 7 || stds.length < 7) {
+  if (clusters.length === 0 || means.length < 3 || stds.length < 3) {
     if (item.densityKgPerCbm >= 480 || item.wtPerCtn >= 45) {
       return { clusterId: 0, label: `Floor Heavy Base (${item.cargoType.toUpperCase()})`, stackingZone: 'FLOOR_HEAVY' };
     }
@@ -341,16 +343,23 @@ function assignStackingCluster(
     return { clusterId: 2, label: `Mid Standard Carton (${item.cargoType.toUpperCase()})`, stackingZone: 'MID_STANDARD' };
   }
 
-  const rawVec = [
-    Math.log1p(Math.max(0, Math.min(10, item.cbmPerCtn))),
-    Math.log1p(Math.max(0, Math.min(5000, item.wtPerCtn))),
-    Math.log1p(Math.max(0, Math.min(5000, item.densityKgPerCbm))),
-    item.riskScore / 100,
-    item.cargoType === 'custom' ? 1 : 0,
-    item.cargoType === 'copy' ? 1 : 0,
-    item.cargoType === 'battery' ? 1 : 0,
-  ];
-  const scaled = rawVec.map((v, i) => (v - means[i]) / Math.max(1e-3, stds[i]));
+  const rawVec =
+    means.length === 3
+      ? [
+          Math.log1p(Math.max(0, Math.min(5000, item.densityKgPerCbm))),
+          Math.log1p(Math.max(0, Math.min(10, item.cbmPerCtn))),
+          item.riskScore / 100,
+        ]
+      : [
+          Math.log1p(Math.max(0, Math.min(10, item.cbmPerCtn))),
+          Math.log1p(Math.max(0, Math.min(5000, item.wtPerCtn))),
+          Math.log1p(Math.max(0, Math.min(5000, item.densityKgPerCbm))),
+          item.riskScore / 100,
+          item.cargoType === 'custom' ? 1 : 0,
+          item.cargoType === 'copy' ? 1 : 0,
+          item.cargoType === 'battery' ? 1 : 0,
+        ];
+  const scaled = rawVec.map((v, i) => ((v - means[i]) / Math.max(1e-3, stds[i])) * (featureWeights[i] ?? 1));
 
   let bestCluster = clusters[0];
   let bestDist = Infinity;
@@ -1455,12 +1464,17 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
           const remPayloadSpace = effectivePayloadCeiling - curPayloadKg;
           if (remCbmSpace < 0.05 || remPayloadSpace < 10) break;
 
-          // Joint Space (CBM) + Weight (KG) 2D utilization target for current fill state
+          // Joint Space (CBM) + Weight (KG) + Target Weight Density 2D utilization target for current fill state
           const cbmRemainingRatio = Math.max(0.01, (targetCbm - curCbm) / Math.max(1, targetCbm));
           const wtRemainingRatio = Math.max(0.01, (targetMaxPayloadKg - curPayloadKg) / Math.max(1, targetMaxPayloadKg));
+          const derivedRemainingDensity = (targetMaxPayloadKg - curPayloadKg) / Math.max(0.5, targetCbm - curCbm);
+          const explicitDensity = Number(options.targetWeightDensityKgPerCbm || 0);
           const curIdealDensity = Math.max(
-            180,
-            Math.min(780, (targetMaxPayloadKg - curPayloadKg) / Math.max(0.5, targetCbm - curCbm))
+            160,
+            Math.min(
+              780,
+              explicitDensity > 0 ? derivedRemainingDensity * 0.45 + explicitDensity * 0.55 : derivedRemainingDensity
+            )
           );
 
           let bestItem: IEnrichedBalanceCandidate | null = null;

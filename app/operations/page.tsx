@@ -528,25 +528,37 @@ export default function OperationsPortalPage() {
   // ----------------------------------------------------
   const handleExportContainersExcel = () => {
     if (filteredFleetContainers.length === 0) return;
-    const exportRows = filteredFleetContainers.map((c, i) => ({
-      '#': i + 1,
-      'Container No.': c.container,
-      'Actual Carrier No.': c.containerNumber || '—',
-      'Container Status': c.status,
-      'Port Name': c.portName,
-      'Last Status / Remark': c.latestRemark?.remarks || '—',
-      'Remark Date': c.latestRemark?.date || '—',
-      'Remark By': c.latestRemark?.createdBy || '—',
-      ETA: c.eta,
-      'Port Date': c.portDate,
-      Destination: c.destination,
-      'Total CTN': c.totalCartons,
-      'Total CBM': c.totalVolume,
-      'Total Weight (KG)': c.totalWeight,
-      'Shipping Line': c.shippingLine,
-      'Loading Date': c.loadingDate,
-      'Total Taking Time (Days)': c.totalTakingDays !== null && c.totalTakingDays !== undefined ? `${c.totalTakingDays} Days` : '—',
-    }));
+    const exportRows = filteredFleetContainers.map((c, i) => {
+      const ru = c.itemRiskAndUtil || {};
+      return {
+        '#': i + 1,
+        'Container No.': c.container,
+        'Actual Carrier No.': c.containerNumber || '—',
+        'Container Status': c.status,
+        'Port Name': c.portName,
+        'Last Status / Remark': c.latestRemark?.remarks || '—',
+        'Remark Date': c.latestRemark?.date || '—',
+        'Remark By': c.latestRemark?.createdBy || '—',
+        ETA: c.eta,
+        'Port Date': c.portDate,
+        Destination: c.destination,
+        'Total CTN': c.totalCartons,
+        'Total CBM': c.totalVolume,
+        'Total Weight (KG)': c.totalWeight,
+        'Safe Items % (Count)': `${ru.safePct ?? 0}% (${ru.safeCount ?? 0}/${ru.totalItems ?? 0})`,
+        'Unsafe Items % (Count)': `${ru.unsafePct ?? 0}% (${ru.unsafeCount ?? 0}/${ru.totalItems ?? 0})`,
+        'Moderate Risk % (Count)': `${ru.moderatePct ?? 0}% (${ru.moderateCount ?? 0})`,
+        'Risky Items % (Count)': `${ru.riskyPct ?? 0}% (${ru.riskyCount ?? 0})`,
+        'Very Risky Items % (Count)': `${ru.veryRiskyPct ?? 0}% (${ru.veryRiskyCount ?? 0})`,
+        'BIS Required Items (Count / %)': `${ru.bisRequiredCount ?? 0} (${ru.bisRequiredPct ?? 0}%)`,
+        'CBM Utilized % / Less %': `${ru.cbmUsedPct ?? 0}% used / ${ru.cbmUnderutilizedPct ?? 0}% less`,
+        'Weight Utilized % / Less %': `${ru.weightUsedPct ?? 0}% used / ${ru.weightUnderutilizedPct ?? 0}% less`,
+        'Overall Efficiency (Utilization %)': `${ru.overallUtilizationPct ?? 0}% (${ru.overallUnderutilizedPct ?? 0}% less)`,
+        'Shipping Line': c.shippingLine,
+        'Loading Date': c.loadingDate,
+        'Total Taking Time (Days)': c.totalTakingDays !== null && c.totalTakingDays !== undefined ? `${c.totalTakingDays} Days` : '—',
+      };
+    });
 
     const ws = XLSX.utils.json_to_sheet(exportRows);
     const wb = XLSX.utils.book_new();
@@ -962,7 +974,7 @@ export default function OperationsPortalPage() {
   }
 
   return (
-    <div className="min-h-screen bg-[#f8fafc] flex flex-col text-slate-800 font-sans selection:bg-orange-500 selection:text-white">
+    <div className="min-h-screen w-full overflow-x-hidden bg-[#f8fafc] flex flex-col text-slate-800 font-sans selection:bg-orange-500 selection:text-white">
       {/* Toast Notification */}
       {copiedToast && (
         <div className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-xl shadow-2xl border border-orange-500 flex items-center space-x-2 text-xs font-semibold animate-in fade-in slide-in-from-bottom-2">
@@ -973,34 +985,34 @@ export default function OperationsPortalPage() {
 
       {/* Top Application Header */}
       <header className="bg-slate-900 text-white border-b border-slate-800 px-3 sm:px-5 py-2.5 shadow-md sticky top-0 z-40">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
           {/* Logo & Portal Title */}
-          <div className="flex items-center space-x-3 shrink-0">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-orange-500 to-amber-600 flex items-center justify-center font-bold text-white shadow-md shadow-orange-950/40">
-              <Boxes className="w-5 h-5" />
+          <div className="flex items-center space-x-2.5 min-w-0">
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-orange-500 to-amber-600 flex items-center justify-center font-bold text-white shadow-md shadow-orange-950/40 shrink-0">
+              <Boxes className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
-            <div>
-              <div className="flex items-center space-x-2">
-                <h1 className="font-bold text-sm tracking-wide text-white">
-                  US International Logistics — Operations Portal
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <h1 className="font-bold text-xs sm:text-sm tracking-wide text-white truncate">
+                  US International Logistics — Operations
                 </h1>
-                <span className="text-[10px] bg-orange-600 text-white font-mono uppercase px-2 py-0.5 rounded-full font-black tracking-wider shadow-xs">
+                <span className="text-[9px] sm:text-[10px] bg-orange-600 text-white font-mono uppercase px-1.5 sm:px-2 py-0.5 rounded-full font-black tracking-wider shadow-xs shrink-0">
                   Operations Head
                 </span>
-                <span className="text-[10px] bg-slate-800 text-slate-400 border border-slate-700 px-2 py-0.5 rounded-full font-mono flex items-center gap-1">
+                <span className="text-[9px] sm:text-[10px] bg-slate-800 text-slate-400 border border-slate-700 px-1.5 sm:px-2 py-0.5 rounded-full font-mono hidden sm:inline-flex items-center gap-1 shrink-0">
                   <Lock className="w-2.5 h-2.5 text-amber-400" />
                   View-Only
                 </span>
               </div>
               <div className="text-[11px] text-slate-400 hidden sm:block">
-                Container Status, Port Dates, ETA, Destination, Warehouse Inward & Public Tracking Inquiries
+                Container Status, Port Dates, ETA, Destination, Warehouse Inward &amp; Public Tracking Inquiries
               </div>
             </div>
           </div>
 
           {/* Navigation Tabs Bar */}
-          <div className="flex items-center flex-wrap gap-2 sm:gap-3 ml-auto">
-            <div className="bg-slate-800/90 p-0.5 rounded-xl flex items-center border border-slate-700 text-xs shrink-0 overflow-x-auto shadow-inner">
+          <div className="flex items-center flex-wrap gap-2 sm:gap-3 w-full lg:w-auto lg:ml-auto">
+            <div className="bg-slate-800/90 p-0.5 rounded-xl flex items-center border border-slate-700 text-xs w-full sm:w-auto max-w-full overflow-x-auto scrollbar-none shadow-inner">
               {/* Tab 1: Container Fleet Status */}
               <button
                 onClick={() => setActiveTab('containers')}
@@ -1138,19 +1150,19 @@ export default function OperationsPortalPage() {
             {/* Top Toolbar: Search, Filters, Stats & Export */}
             <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 space-y-3">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-200">
-                <div className="flex items-center space-x-3">
-                  <div className="w-10 h-10 rounded-xl bg-orange-100 text-orange-700 flex items-center justify-center font-bold">
+                <div className="flex items-center space-x-2.5 min-w-0">
+                  <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-orange-100 text-orange-700 flex items-center justify-center font-bold shrink-0">
                     <Ship className="w-5 h-5 text-orange-600" />
                   </div>
-                  <div>
-                    <h2 className="text-base font-black text-slate-900 flex items-center space-x-2">
+                  <div className="min-w-0">
+                    <h2 className="text-sm sm:text-base font-black text-slate-900 flex flex-wrap items-center gap-1.5 sm:gap-2">
                       <span>Operations Container Tracking Fleet</span>
-                      <span className="text-xs bg-orange-100 text-orange-800 font-mono font-bold px-2 py-0.5 rounded-full">
+                      <span className="text-[11px] sm:text-xs bg-orange-100 text-orange-800 font-mono font-bold px-2 py-0.5 rounded-full">
                         {filteredFleetContainers.length} of {fleetContainers.length} Containers
                       </span>
                     </h2>
-                    <p className="text-xs text-slate-500">
-                      Monitor live Container Status, Carrier Numbers, Port Names, Current Status Remarks, ETA, Port Dates, and Destinations.
+                    <p className="text-[11px] sm:text-xs text-slate-500">
+                      Live Container Status, Risk %, BIS Count, CBM/Weight Underutilization &amp; Efficiency.
                     </p>
                   </div>
                 </div>
@@ -1314,7 +1326,7 @@ export default function OperationsPortalPage() {
             <div className="bg-white rounded-2xl shadow-xs border border-slate-300 overflow-hidden">
               
               {/* MOBILE CARDS VIEW (< md screens) */}
-              <div className="block md:hidden p-3 space-y-3 bg-slate-50/70 max-h-[75vh] overflow-y-auto">
+              <div className="block md:hidden p-2.5 space-y-3 bg-slate-50/70">
                 {loadingFleet ? (
                   <div className="py-12 text-center text-slate-500 bg-white rounded-xl border border-slate-200">
                     <div className="flex flex-col items-center justify-center space-y-2">
@@ -1573,6 +1585,118 @@ export default function OperationsPortalPage() {
                           </div>
                         </div>
 
+                        {/* Item Risk Breakdown, BIS Compliance & Utilization Efficiency (Mobile Card Panel) */}
+                        {(() => {
+                          const ru = c.itemRiskAndUtil || {};
+                          const tot = ru.totalItems || 0;
+                          return (
+                            <div className="bg-slate-900 text-slate-100 rounded-xl p-2.5 space-y-2 border border-slate-800 text-[10px]">
+                              <div className="flex items-center justify-between gap-1.5 border-b border-slate-800 pb-1.5">
+                                <span className="font-black uppercase tracking-wide text-amber-300 text-[9.5px]">
+                                  Item Risk, BIS &amp; Efficiency ({tot} Items)
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full font-mono font-black text-[9.5px] ${
+                                    (ru.bisRequiredCount || 0) > 0
+                                      ? 'bg-purple-500/25 text-purple-200 border border-purple-400/50'
+                                      : 'bg-slate-800 text-slate-300 border border-slate-700'
+                                  }`}
+                                >
+                                  BIS Req: {ru.bisRequiredCount ?? 0} ({ru.bisRequiredPct ?? 0}%)
+                                </span>
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-1.5 font-mono">
+                                <div className="bg-emerald-950/70 border border-emerald-700/60 rounded-lg px-2 py-1 flex items-center justify-between">
+                                  <span className="text-emerald-300 font-bold">Safe</span>
+                                  <span className="font-black text-emerald-200">
+                                    {ru.safePct ?? 0}% ({ru.safeCount ?? 0})
+                                  </span>
+                                </div>
+                                <div className="bg-rose-950/70 border border-rose-700/60 rounded-lg px-2 py-1 flex items-center justify-between">
+                                  <span className="text-rose-300 font-bold">Unsafe</span>
+                                  <span className="font-black text-rose-200">
+                                    {ru.unsafePct ?? 0}% ({ru.unsafeCount ?? 0})
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-3 gap-1 font-mono text-[9.5px] text-center">
+                                <div className="bg-amber-950/60 border border-amber-700/50 rounded px-1.5 py-1">
+                                  <div className="text-amber-300 text-[8.5px] uppercase">Moderate</div>
+                                  <div className="font-black text-amber-100">
+                                    {ru.moderatePct ?? 0}% ({ru.moderateCount ?? 0})
+                                  </div>
+                                </div>
+                                <div className="bg-orange-950/60 border border-orange-700/50 rounded px-1.5 py-1">
+                                  <div className="text-orange-300 text-[8.5px] uppercase">Risky</div>
+                                  <div className="font-black text-orange-100">
+                                    {ru.riskyPct ?? 0}% ({ru.riskyCount ?? 0})
+                                  </div>
+                                </div>
+                                <div className="bg-red-950/70 border border-red-700/60 rounded px-1.5 py-1">
+                                  <div className="text-red-300 text-[8.5px] uppercase">Very Risky</div>
+                                  <div className="font-black text-red-100">
+                                    {ru.veryRiskyPct ?? 0}% ({ru.veryRiskyCount ?? 0})
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-1.5 font-mono text-[9.5px]">
+                                <div className="bg-slate-800/80 border border-slate-700 rounded-lg px-2 py-1">
+                                  <div className="text-slate-400 text-[8.5px] uppercase">CBM Less Used</div>
+                                  <div className="font-black text-cyan-300">
+                                    {ru.cbmUnderutilizedPct ?? 0}% less{' '}
+                                    <span className="text-slate-400 font-normal">
+                                      ({ru.cbmUsedPct ?? 0}% used)
+                                    </span>
+                                  </div>
+                                </div>
+                                <div className="bg-slate-800/80 border border-slate-700 rounded-lg px-2 py-1">
+                                  <div className="text-slate-400 text-[8.5px] uppercase">WT Less Used</div>
+                                  <div className="font-black text-amber-300">
+                                    {ru.weightUnderutilizedPct ?? 0}% less{' '}
+                                    <span className="text-slate-400 font-normal">
+                                      ({ru.weightUsedPct ?? 0}% used)
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="bg-slate-800/90 border border-slate-700 rounded-lg px-2 py-1.5">
+                                <div className="flex items-center justify-between font-mono text-[9.5px] mb-1">
+                                  <span className="text-slate-300 font-bold uppercase">
+                                    Overall Efficiency (कार्यक्षमता)
+                                  </span>
+                                  <span
+                                    className={`font-black ${
+                                      (ru.overallUtilizationPct ?? 0) >= 75
+                                        ? 'text-emerald-400'
+                                        : (ru.overallUtilizationPct ?? 0) >= 50
+                                        ? 'text-amber-300'
+                                        : 'text-rose-400'
+                                    }`}
+                                  >
+                                    {ru.overallUtilizationPct ?? 0}% Used ({ru.overallUnderutilizedPct ?? 0}% Gap)
+                                  </span>
+                                </div>
+                                <div className="w-full h-1.5 bg-slate-950 rounded-full overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full ${
+                                      (ru.overallUtilizationPct ?? 0) >= 75
+                                        ? 'bg-emerald-500'
+                                        : (ru.overallUtilizationPct ?? 0) >= 50
+                                        ? 'bg-amber-400'
+                                        : 'bg-rose-500'
+                                    }`}
+                                    style={{ width: `${Math.min(100, Math.max(0, ru.overallUtilizationPct ?? 0))}%` }}
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })()}
+
                         {/* Mobile Actions */}
                         <div className="flex items-center gap-2 pt-1">
                           <button
@@ -1581,7 +1705,7 @@ export default function OperationsPortalPage() {
                               e.stopPropagation();
                               handleOpenDrilldown(c.container);
                             }}
-                            className="flex-1 py-1.5 bg-orange-600 hover:bg-orange-700 text-white rounded-lg font-bold text-xs shadow-xs transition flex items-center justify-center space-x-1.5 cursor-pointer"
+                            className="flex-1 py-2.5 bg-orange-600 hover:bg-orange-700 text-white rounded-lg font-bold text-xs shadow-xs transition flex items-center justify-center space-x-1.5 cursor-pointer"
                           >
                             <Eye className="w-3.5 h-3.5" />
                             <span>Quick Cargo Sheet</span>
@@ -1595,7 +1719,7 @@ export default function OperationsPortalPage() {
                               setContainerViewMode('sheet');
                               executeLoadReceipts('container', undefined, [c.container], undefined);
                             }}
-                            className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold text-xs shadow-xs transition flex items-center space-x-1 cursor-pointer"
+                            className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold text-xs shadow-xs transition flex items-center space-x-1 cursor-pointer"
                           >
                             <FileSpreadsheet className="w-3.5 h-3.5" />
                             <span>Sheet</span>
@@ -1647,6 +1771,12 @@ export default function OperationsPortalPage() {
                           (CTN • CBM • WT)
                         </div>
                       </th>
+                      <th className="py-2 px-2.5 border-r border-slate-800 bg-slate-950 text-amber-200 font-bold min-w-[235px] max-w-[265px] align-middle">
+                        <div className="leading-tight text-[11px] uppercase">RISK %, BIS &amp; UTILIZATION 📊</div>
+                        <div className="text-[9px] font-semibold text-slate-400 mt-0.5">
+                          (SAFE • UNSAFE • BIS • LESS CBM/WT • EFF %)
+                        </div>
+                      </th>
                       <th className="py-3 px-3 text-center whitespace-nowrap bg-slate-950">
                         ACTION
                       </th>
@@ -1655,7 +1785,7 @@ export default function OperationsPortalPage() {
                   <tbody className="divide-y divide-slate-200">
                     {loadingFleet ? (
                       <tr>
-                        <td colSpan={7} className="py-12 text-center text-slate-500">
+                        <td colSpan={8} className="py-12 text-center text-slate-500">
                           <div className="flex flex-col items-center justify-center space-y-2">
                             <RefreshCw className="w-6 h-6 text-orange-500 animate-spin" />
                             <span className="text-xs font-semibold">Loading Container Fleet...</span>
@@ -1664,7 +1794,7 @@ export default function OperationsPortalPage() {
                       </tr>
                     ) : filteredFleetContainers.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="py-12 text-center text-slate-500">
+                        <td colSpan={8} className="py-12 text-center text-slate-500">
                           No containers found matching the filter criteria.
                         </td>
                       </tr>
@@ -1940,7 +2070,92 @@ export default function OperationsPortalPage() {
                               </div>
                             </td>
 
-                            {/* 6. ACTION (Quick Modal & Full Sheet) */}
+                            {/* 6. COMPREHENSIVE ITEM RISK %, BIS & UTILIZATION ANALYSIS */}
+                            <td className="py-2 px-2.5 border-r border-slate-200 min-w-[235px] max-w-[270px]">
+                              {(() => {
+                                const ru = c.itemRiskAndUtil || {};
+                                const tot = ru.totalItems || 0;
+                                return (
+                                  <div className="space-y-1 text-[10px] font-mono">
+                                    {/* Row 1: Safe vs Unsafe + BIS Req */}
+                                    <div className="flex flex-wrap items-center justify-between gap-1">
+                                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 font-black border border-emerald-300">
+                                        Safe: {ru.safePct ?? 0}% ({ru.safeCount ?? 0}/{tot})
+                                      </span>
+                                      <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-900 font-black border border-rose-300">
+                                        Unsafe: {ru.unsafePct ?? 0}% ({ru.unsafeCount ?? 0})
+                                      </span>
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded font-black border ${
+                                          (ru.bisRequiredCount ?? 0) > 0
+                                            ? 'bg-purple-100 text-purple-900 border-purple-300'
+                                            : 'bg-slate-100 text-slate-600 border-slate-200'
+                                        }`}
+                                        title="Items requiring India BIS / QCO compliance"
+                                      >
+                                        BIS: {ru.bisRequiredCount ?? 0} ({ru.bisRequiredPct ?? 0}%)
+                                      </span>
+                                    </div>
+
+                                    {/* Row 2: Tiered Breakdown (Moderate / Risky / Very Risky) */}
+                                    <div className="grid grid-cols-3 gap-1 text-[9.5px] text-center">
+                                      <div className="px-1 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900">
+                                        Mod: <span className="font-black">{ru.moderatePct ?? 0}%</span> ({ru.moderateCount ?? 0})
+                                      </div>
+                                      <div className="px-1 py-0.5 rounded bg-orange-50 border border-orange-200 text-orange-900">
+                                        Risky: <span className="font-black">{ru.riskyPct ?? 0}%</span> ({ru.riskyCount ?? 0})
+                                      </div>
+                                      <div className="px-1 py-0.5 rounded bg-red-50 border border-red-200 text-red-900">
+                                        V.Risky: <span className="font-black">{ru.veryRiskyPct ?? 0}%</span> ({ru.veryRiskyCount ?? 0})
+                                      </div>
+                                    </div>
+
+                                    {/* Row 3: Underutilized CBM % & Weight % */}
+                                    <div className="flex items-center justify-between gap-1.5 bg-slate-100 rounded px-1.5 py-0.5 border border-slate-200 text-[9.5px]">
+                                      <span className="text-slate-700" title={`${ru.cbmUsedPct ?? 0}% used of 68 CBM`}>
+                                        Less CBM: <strong className="text-cyan-700">{ru.cbmUnderutilizedPct ?? 0}%</strong>
+                                      </span>
+                                      <span className="text-slate-300">|</span>
+                                      <span className="text-slate-700" title={`${ru.weightUsedPct ?? 0}% used of 28,000 KG`}>
+                                        Less WT: <strong className="text-amber-700">{ru.weightUnderutilizedPct ?? 0}%</strong>
+                                      </span>
+                                    </div>
+
+                                    {/* Row 4: Overall Efficiency / Capacity Used % */}
+                                    <div className="flex items-center justify-between gap-1 text-[9.5px] pt-0.5">
+                                      <span className="font-sans font-bold text-slate-600 uppercase text-[9px]">
+                                        Efficiency (Util):
+                                      </span>
+                                      <span
+                                        className={`font-black ${
+                                          (ru.overallUtilizationPct ?? 0) >= 75
+                                            ? 'text-emerald-700'
+                                            : (ru.overallUtilizationPct ?? 0) >= 50
+                                            ? 'text-amber-700'
+                                            : 'text-rose-700'
+                                        }`}
+                                      >
+                                        {ru.overallUtilizationPct ?? 0}% Used ({ru.overallUnderutilizedPct ?? 0}% Gap)
+                                      </span>
+                                    </div>
+                                    <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                                      <div
+                                        className={`h-full rounded-full ${
+                                          (ru.overallUtilizationPct ?? 0) >= 75
+                                            ? 'bg-emerald-500'
+                                            : (ru.overallUtilizationPct ?? 0) >= 50
+                                            ? 'bg-amber-500'
+                                            : 'bg-rose-500'
+                                        }`}
+                                        style={{ width: `${Math.min(100, Math.max(0, ru.overallUtilizationPct ?? 0))}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                );
+                              })()}
+                            </td>
+
+                            {/* 7. ACTION (Quick Modal & Full Sheet) */}
                             <td
                               className="py-2.5 px-3 text-center whitespace-nowrap"
                               onClick={(e) => e.stopPropagation()}

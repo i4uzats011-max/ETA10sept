@@ -6,6 +6,7 @@ import WarehouseReceipt from '@/models/WarehouseReceipt';
 import { isOperationsHeadAuthenticated, isStaffOrAdminAuthenticated } from '@/lib/auth';
 import { parseReceiptDate, getEtaBucket, formatGlobalDate } from '@/lib/dateUtils';
 import { computeContainerStatus } from '@/lib/containerStatus';
+import { evaluateItemCustomsRisk, FORTY_FT_SPECS } from '@/lib/customsRulesEngine';
 
 export const dynamic = 'force-dynamic';
 
@@ -125,9 +126,23 @@ export async function GET(req: NextRequest) {
           _id: '$container',
           items: {
             $push: {
+              receipt: '$receipt',
               quantity: '$quantity',
               weight: '$weight',
               volume: '$volume',
+              commodity: '$commodity',
+              english: '$english',
+              chinese: '$chinese',
+              party: '$party',
+              type: '$type',
+              warehouse: '$warehouse',
+              remarks: '$remarks',
+              notes: '$notes',
+              salesRemarks: '$salesRemarks',
+              packaging: '$packaging',
+              mainMarka: '$mainMarka',
+              subMarka: '$subMarka',
+              isLabblerGoods: '$isLabblerGoods',
             },
           },
           shippedFrom: { $first: '$shippedFrom' },
@@ -147,10 +162,29 @@ export async function GET(req: NextRequest) {
       { $sort: { _id: 1 } },
     ]);
 
+    const whReceiptMetaDocs: any[] = await WarehouseReceipt.find(
+      {},
+      { receipt: 1, type: 1, remarks: 1, salesRemarks: 1, notes: 1, isLabblerGoods: 1 }
+    ).lean();
+    const whMetaMap = new Map<string, any>();
+    for (const w of whReceiptMetaDocs) {
+      if (w.receipt) {
+        whMetaMap.set(String(w.receipt).toLowerCase().trim(), w);
+      }
+    }
+
     for (const sc of distinctShipmentContainers) {
       let cartons = 0;
       let weight = 0;
       let volume = 0;
+      let totalItems = 0;
+      let safeCount = 0;
+      let moderateCount = 0;
+      let riskyCount = 0;
+      let veryRiskyCount = 0;
+      let bisRequiredCount = 0;
+      let riskScoreSum = 0;
+
       if (Array.isArray(sc.items)) {
         for (const it of sc.items) {
           const q = parseInt(String(it.quantity || 0).replace(/[^\d]/g, ''), 10) || 0;
@@ -159,11 +193,88 @@ export async function GET(req: NextRequest) {
           cartons += q;
           weight += w;
           volume += v;
+
+          const whMeta = it.receipt ? whMetaMap.get(String(it.receipt).toLowerCase().trim()) : null;
+          const ev = evaluateItemCustomsRisk({
+            commodity: it.commodity,
+            english: it.english,
+            chinese: it.chinese,
+            packaging: it.packaging,
+            mainMarka: it.mainMarka,
+            subMarka: it.subMarka,
+            party: it.party,
+            warehouse: it.warehouse,
+            type: it.type || whMeta?.type,
+            remarks: it.remarks || whMeta?.remarks,
+            notes: it.notes || whMeta?.notes,
+            salesRemarks: it.salesRemarks || whMeta?.salesRemarks,
+            isLabblerGoods: Boolean(it.isLabblerGoods || whMeta?.isLabblerGoods),
+            quantity: q,
+            weight: w,
+            volume: v,
+          });
+
+          totalItems += 1;
+          riskScoreSum += ev.riskScore;
+          if (ev.riskLevel === 'CRITICAL') {
+            veryRiskyCount += 1;
+          } else if (ev.riskLevel === 'HIGH') {
+            riskyCount += 1;
+          } else if (ev.riskLevel === 'MEDIUM') {
+            moderateCount += 1;
+          } else {
+            safeCount += 1;
+          }
+
+          if (
+            ev.itemCategory.endsWith('_BIS') ||
+            ev.itemCategory === 'BATTERY_POWER' ||
+            /\bBIS\b|QCO|IS-\d+/i.test(ev.indiaCustomsRule)
+          ) {
+            bisRequiredCount += 1;
+          }
         }
       }
       const key = String(sc._id).toUpperCase().trim();
       const roundedWeight = Math.round(weight * 100) / 100;
       const roundedVolume = Math.round(volume * 1000) / 1000;
+
+      const unsafeCount = totalItems - safeCount;
+      const toPct = (n: number, d: number) => (d > 0 ? Math.round((n / d) * 1000) / 10 : 0);
+      const cbmUsedPct = Math.round((roundedVolume / FORTY_FT_SPECS.targetCbm) * 1000) / 10;
+      const cbmUnderutilizedPct = Math.round(Math.max(0, 100 - cbmUsedPct) * 10) / 10;
+      const weightUsedPct = Math.round((roundedWeight / FORTY_FT_SPECS.recommendedMaxPayloadKg) * 1000) / 10;
+      const weightUnderutilizedPct = Math.round(Math.max(0, 100 - weightUsedPct) * 10) / 10;
+      const overallUtilizationPct =
+        Math.round(((Math.min(100, cbmUsedPct) + Math.min(100, weightUsedPct)) / 2) * 10) / 10;
+      const overallUnderutilizedPct = Math.round(Math.max(0, 100 - overallUtilizationPct) * 10) / 10;
+
+      const itemRiskAndUtil = {
+        totalItems,
+        avgRiskScore: totalItems > 0 ? Math.round((riskScoreSum / totalItems) * 10) / 10 : 0,
+        safeCount,
+        safePct: toPct(safeCount, totalItems),
+        unsafeCount,
+        unsafePct: toPct(unsafeCount, totalItems),
+        moderateCount,
+        moderatePct: toPct(moderateCount, totalItems),
+        riskyCount,
+        riskyPct: toPct(riskyCount, totalItems),
+        veryRiskyCount,
+        veryRiskyPct: toPct(veryRiskyCount, totalItems),
+        bisRequiredCount,
+        bisRequiredPct: toPct(bisRequiredCount, totalItems),
+        targetCbm: FORTY_FT_SPECS.targetCbm,
+        targetWeightKg: FORTY_FT_SPECS.recommendedMaxPayloadKg,
+        cbmUsedPct,
+        cbmUnderutilizedPct,
+        underutilizedCbm: Math.round(Math.max(0, FORTY_FT_SPECS.targetCbm - roundedVolume) * 100) / 100,
+        weightUsedPct,
+        weightUnderutilizedPct,
+        underutilizedWeightKg: Math.round(Math.max(0, FORTY_FT_SPECS.recommendedMaxPayloadKg - roundedWeight)),
+        overallUtilizationPct,
+        overallUnderutilizedPct,
+      };
 
       if (!containerMap.has(key)) {
         containerMap.set(key, {
@@ -182,6 +293,7 @@ export async function GET(req: NextRequest) {
           totalCartons: cartons,
           totalWeight: roundedWeight,
           totalVolume: roundedVolume,
+          itemRiskAndUtil,
           remarks: sc.containerRemarks || [],
         });
       } else {
@@ -189,6 +301,7 @@ export async function GET(req: NextRequest) {
         existing.totalCartons = cartons;
         existing.totalWeight = roundedWeight;
         existing.totalVolume = roundedVolume;
+        existing.itemRiskAndUtil = itemRiskAndUtil;
         existing.shipmentCount = sc.shipmentCount || existing.shipmentCount || 0;
         if (!existing.rawEta && sc.rawEta) existing.rawEta = sc.rawEta;
         if ((!existing.remarks || existing.remarks.length === 0) && sc.containerRemarks) {
@@ -376,6 +489,32 @@ export async function GET(req: NextRequest) {
         totalCartons: c.totalCartons || c.totalQuantity || 0,
         totalVolume: c.totalVolume || '0',
         totalWeight: c.totalWeight || '0',
+        itemRiskAndUtil: c.itemRiskAndUtil || {
+          totalItems: 0,
+          avgRiskScore: 0,
+          safeCount: 0,
+          safePct: 0,
+          unsafeCount: 0,
+          unsafePct: 0,
+          moderateCount: 0,
+          moderatePct: 0,
+          riskyCount: 0,
+          riskyPct: 0,
+          veryRiskyCount: 0,
+          veryRiskyPct: 0,
+          bisRequiredCount: 0,
+          bisRequiredPct: 0,
+          targetCbm: FORTY_FT_SPECS.targetCbm,
+          targetWeightKg: FORTY_FT_SPECS.recommendedMaxPayloadKg,
+          cbmUsedPct: 0,
+          cbmUnderutilizedPct: 100,
+          underutilizedCbm: FORTY_FT_SPECS.targetCbm,
+          weightUsedPct: 0,
+          weightUnderutilizedPct: 100,
+          underutilizedWeightKg: FORTY_FT_SPECS.recommendedMaxPayloadKg,
+          overallUtilizationPct: 0,
+          overallUnderutilizedPct: 100,
+        },
         shipmentCount: c.shipmentCount || 0,
         vesselName: c.vesselName || '',
         voyageNumber: c.voyageNumber || '',
