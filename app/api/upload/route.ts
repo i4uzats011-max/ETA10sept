@@ -125,7 +125,7 @@ export async function POST(req: NextRequest) {
 
     // 1. Container Column (Internal Container / Plan Alias)
     let containerHeader = getResolvedHeader('container', [
-      'container', 'containernumber', 'container_number', 'container no', 'container_no',
+      'container', 'container number', 'containernumber', 'container_number', 'container no', 'container_no',
       'container alias', 'container_alias', 'cntr', 'cntr no', 'cntr_no', 'cntrno', 'container id', 'container_id',
       '柜号', '集装箱号', '箱号', '货柜号', '内部柜号', '柜号别名', '集装箱'
     ]);
@@ -164,12 +164,12 @@ export async function POST(req: NextRequest) {
 
     // 2. Resolve All Other Headers (English + Chinese Logistics Headers)
     const receiptHeader = getResolvedHeader('receipt', [
-      'receipt', 'receipt no', 'receipt_no', 'receipt number', 'receipt_number',
+      'receipt', 'receipt / bill no', 'receipt/bill no', 'receipt no', 'receipt_no', 'receipt number', 'receipt_number',
       'bill_no', 'bill no', 'bill_number', 'bill number', 'bl no', 'bl_no', 'b/l no', 'b/l', 'rcpt', 'bill',
       '单号', '收据号', '入库单号', '提单号', '票号', '运单号', '仓单号', '单据编号', '凭证号', '货单号', '收单号', '入库凭证', '入库单'
     ]);
     const partyHeader = getResolvedHeader('party', [
-      'party', 'party name', 'party_name', 'partyname', 'shipper', 'customer', 'client', 'supplier', 'consignee', 'importer', 'merchant', 'party/shipper',
+      'party', 'party / client', 'party/client', 'party name', 'party_name', 'partyname', 'shipper', 'customer', 'client', 'supplier', 'consignee', 'importer', 'merchant', 'party/shipper',
       '客户', '客户名称', '货主', '货主名称', '发货人', '托运人', '委托人', '供应商', '买家', '联系人', '公司名称', '客户/货主', '收货人'
     ]);
     const mainMarkHeader = getResolvedHeader('mainMarka', [
@@ -187,15 +187,15 @@ export async function POST(req: NextRequest) {
       '日期', '收货日期', '入库日期', '进仓日期', '到货日期', '送货日期', '开单日期', '接收日期', '进库日期'
     ]);
     const commodityHeader = getResolvedHeader('commodity', [
-      'commodity', '中文品名', '中文', 'goods', 'cargo', 'item', 'description', 'chinese', 'chineseName', 'commodity_cn',
+      'commodity', 'chinese commodity (中文品名)', 'chinese commodity', '中文品名', '中文', 'goods', 'cargo', 'item', 'description', 'chinese', 'chineseName', 'commodity_cn',
       '品名', '货物名称', '商品名称', '货物', '产品名称', '品名描述', '货物描述', '物品名称', '商品', '货名'
     ]);
     const englishHeader = getResolvedHeader('english', [
-      'english', 'english description', 'english name', 'description in english', 'item english',
+      'english', 'item description', 'english description', 'english name', 'description in english', 'item english',
       '英文品名', '英文描述', '英文', '英文名'
     ]);
     const quantityHeader = getResolvedHeader('quantity', [
-      'quantity', 'qty', 'ctns', 'cartons', 'pcs', 'packages', 'pkg qty', 'total qty', 'total packages', 'boxes', 'no of pkgs',
+      'quantity', 'quantity (cartons)', 'qty', 'ctns', 'cartons', 'pcs', 'packages', 'pkg qty', 'total qty', 'total packages', 'boxes', 'no of pkgs',
       '件数', '数量', '箱数', '总件数', '总箱数', '包数', '件', '支数', '总数', '总包装数'
     ]);
     const weightHeader = getResolvedHeader('weight', [
@@ -211,7 +211,7 @@ export async function POST(req: NextRequest) {
       '入库号', '进仓号', '入仓单号', '仓库记录号', '仓储号', '进仓编号'
     ]);
     const warehouseHeader = getResolvedHeader('warehouse', [
-      'warehouse', 'wh', 'warehouse name', 'godown',
+      'warehouse', 'warehouse origin', 'wh', 'warehouse name', 'godown',
       '仓库', '仓库名称', '所在仓库', '仓位', '交货仓库', '入库仓库', '收货仓库'
     ]);
     const stockStatusHeader = getResolvedHeader('stockstatus', [

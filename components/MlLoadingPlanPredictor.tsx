@@ -73,6 +73,9 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
   const [riskSplitEnabled, setRiskSplitEnabled] = useState<boolean>(true);
   const [containersPerGroup, setContainersPerGroup] = useState<number>(1);
   const [withAiReview, setWithAiReview] = useState<boolean>(true);
+  const [maxRiskyCbmRatio, setMaxRiskyCbmRatio] = useState<number>(0.30);
+  const [showAdvancedControls, setShowAdvancedControls] = useState<boolean>(false);
+  const [batchApplying, setBatchApplying] = useState<boolean>(false);
 
   // Inline editable planned quantities & apply alias
   const [editedQtyMap, setEditedQtyMap] = useState<Record<string, number>>({});
@@ -260,7 +263,23 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
     return predictions.find((p) => p._id === selectedPredictionId) || predictions[0];
   }, [predictions, selectedPredictionId]);
 
-  const suggestedNextContainerAlias = useMemo(() => {
+  const activeBatchPlans = useMemo(() => {
+    if (!activePrediction) return [];
+    if (!activePrediction.predictionBatchId) return [activePrediction];
+    return predictions
+      .filter((p) => p.predictionBatchId === activePrediction.predictionBatchId)
+      .sort((a, b) => (a.planSequence || 1) - (b.planSequence || 1));
+  }, [activePrediction, predictions]);
+
+  const planTagById = useMemo(() => {
+    const map = new Map<string, string>();
+    activeBatchPlans.forEach((p, idx) => {
+      map.set(p._id, `P${idx + 1}`);
+    });
+    return map;
+  }, [activeBatchPlans]);
+
+  const buildNextSequentialAliases = (count: number) => {
     let maxNum = 0;
     for (const c of recentContainers) {
       const m = String(c.container || '').match(/(\d+)$/);
@@ -269,7 +288,12 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
         if (!isNaN(n) && n > maxNum) maxNum = n;
       }
     }
-    return maxNum > 0 ? `USSI-${maxNum + 1}` : 'USSI-369';
+    const base = maxNum > 0 ? maxNum + 1 : 369;
+    return Array.from({ length: Math.max(1, count) }, (_, i) => `USSI-${base + i}`);
+  };
+
+  const suggestedNextContainerAlias = useMemo(() => {
+    return buildNextSequentialAliases(1)[0];
   }, [recentContainers]);
 
   const handleTrainModel = async () => {
@@ -321,6 +345,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'predict',
+          reflectAllLearning: true,
           warehouseGroup,
           selectedWarehouses,
           warehouseContainerCounts,
@@ -330,6 +355,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
           hardMaxPayloadKg,
           maxGrossWeightKg,
           fifoWeight,
+          maxRiskyCbmRatio,
           riskSplitEnabled,
           containersPerGroup,
           withAiReview,
@@ -338,7 +364,16 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
       const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Prediction failed');
       setBannerMsg({ type: 'success', text: data.message });
+      if (data.modelState) setModelState(data.modelState);
       if (Array.isArray(data.plans) && data.plans.length > 0) {
+        const seqAliases = buildNextSequentialAliases(data.plans.length);
+        setApplyAliasMap((prev) => {
+          const next = { ...prev };
+          data.plans.forEach((p: any, idx: number) => {
+            if (!next[p._id]) next[p._id] = seqAliases[idx] || p.suggestedPlanAlias;
+          });
+          return next;
+        });
         const newIds = new Set(data.plans.map((p: any) => p._id));
         setPredictions((prev) => [...data.plans, ...prev.filter((p) => !newIds.has(p._id))]);
         setSelectedPredictionId(data.plans[0]._id);
@@ -451,6 +486,306 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
     }
   };
 
+  const handleConfirmApplyAll = async () => {
+    if (readOnly || activeBatchPlans.length === 0) return;
+    const unconfirmed = activeBatchPlans.filter((p) => p.status !== 'Confirmed');
+    if (unconfirmed.length === 0) {
+      setBannerMsg({ type: 'info', text: 'All plans in this batch are already uploaded to Loading List.' });
+      return;
+    }
+    const seqAliases = buildNextSequentialAliases(unconfirmed.length);
+    const planSummary = unconfirmed
+      .map((p, idx) => `${planTagById.get(p._id) || `P${idx + 1}`} → ${(applyAliasMap[p._id] || seqAliases[idx]).trim().toUpperCase()}`)
+      .join(', ');
+    if (!confirm(`Upload ${unconfirmed.length} reviewed predicted plan(s) to Loading List Containers?\n${planSummary}`)) {
+      return;
+    }
+
+    setBatchApplying(true);
+    setBannerMsg(null);
+    const uploadedAliases: string[] = [];
+    try {
+      for (let i = 0; i < unconfirmed.length; i++) {
+        const pred = unconfirmed[i];
+        const alias = (applyAliasMap[pred._id] || seqAliases[i] || pred.suggestedPlanAlias || '').trim().toUpperCase();
+        if (!alias) continue;
+        const itemsOverride = (pred.items || [])
+          .map((it: any) => {
+            const editKey = `${pred._id}_${it.receiptId}`;
+            const editedQty = editedQtyMap[editKey];
+            if (editedQty === undefined || editedQty === it.plannedQty) return it;
+            const safeQty = Math.max(0, Math.min(it.availableQty, editedQty));
+            const scale = it.plannedQty > 0 ? safeQty / it.plannedQty : 0;
+            return {
+              ...it,
+              plannedQty: safeQty,
+              plannedCbm: Math.round(it.plannedCbm * scale * 1000) / 1000,
+              plannedWeightKg: Math.round(it.plannedWeightKg * scale * 100) / 100,
+            };
+          })
+          .filter((it: any) => it.plannedQty > 0);
+        if (itemsOverride.length === 0) continue;
+
+        const res = await fetch('/api/ml/loading-plan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'confirm-apply',
+            predictionId: pred._id,
+            containerAlias: alias,
+            loadingDate: applyDateMap[pred._id] || new Date().toISOString().slice(0, 10),
+            itemsOverride,
+          }),
+        });
+        const data = await safeParseJson(res);
+        if (!res.ok) throw new Error(data.error || `Failed to upload ${alias}`);
+        uploadedAliases.push(alias);
+      }
+      setBannerMsg({
+        type: 'success',
+        text: `Uploaded ${uploadedAliases.length} final reviewed container plan(s) to Loading List: ${uploadedAliases.join(', ')}.`,
+      });
+      await fetchStatus(true);
+      if (onPlanApplied) onPlanApplied();
+    } catch (err: any) {
+      setBannerMsg({ type: 'error', text: err?.message || 'Batch upload failed' });
+    } finally {
+      setBatchApplying(false);
+    }
+  };
+
+  const parseSortableDateMs = (dateStr: string): number => {
+    const raw = String(dateStr || '').trim();
+    if (!raw) return Number.MAX_SAFE_INTEGER;
+    const mIso = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+    if (mIso) return new Date(Number(mIso[1]), Number(mIso[2]) - 1, Number(mIso[3])).getTime();
+    const mDmy = raw.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+    if (mDmy) return new Date(Number(mDmy[3]), Number(mDmy[2]) - 1, Number(mDmy[1])).getTime();
+    const parsed = Date.parse(raw);
+    return isNaN(parsed) ? Number.MAX_SAFE_INTEGER : parsed;
+  };
+
+  const CONTAINER_LIST_13_HEADERS = [
+    'Container Number',
+    'Shipping Line',
+    'Receipt / Bill No',
+    'Party / Client',
+    'Chinese Commodity (中文品名)',
+    'Item Description',
+    'Packaging',
+    'Quantity (Cartons)',
+    'Weight (KG)',
+    'Volume (CBM)',
+    'Main Marka',
+    'Sub Marka',
+    'Warehouse Origin',
+  ];
+
+  const handleDownloadCombinedBalancePlanExcel = () => {
+    try {
+      const plansToMark = activeBatchPlans.length > 0 ? activeBatchPlans : activePrediction ? [activePrediction] : [];
+      if (plansToMark.length === 0) {
+        setBannerMsg({ type: 'error', text: 'Generate a Predicted Loading Plan first before downloading.' });
+        return;
+      }
+
+      // Build allocation entries keyed by receiptId & fallback warehouse+receipt
+      const allocByKey = new Map<string, Array<{ tag: string; qty: number; wt: number; cbm: number; item: any; sortMs: number }>>();
+      const addAlloc = (k: string, entry: { tag: string; qty: number; wt: number; cbm: number; item: any; sortMs: number }) => {
+        if (!allocByKey.has(k)) allocByKey.set(k, []);
+        allocByKey.get(k)!.push(entry);
+      };
+
+      const targetWarehousesSet = new Set<string>(
+        selectedWarehouses.length > 0
+          ? selectedWarehouses.map((w) => w.trim().toUpperCase())
+          : plansToMark.flatMap((p) => (p.warehouses || []).map((w: string) => String(w).trim().toUpperCase()))
+      );
+
+      plansToMark.forEach((pred, idx) => {
+        const tag = `P${idx + 1}`;
+        for (const it of pred.items || []) {
+          const editKey = `${pred._id}_${it.receiptId}`;
+          const curQty = editedQtyMap[editKey] !== undefined ? editedQtyMap[editKey] : it.plannedQty;
+          if (!curQty || curQty <= 0) continue;
+          const scale = it.plannedQty > 0 ? curQty / it.plannedQty : 0;
+          const curCbm = Math.round((it.plannedCbm || 0) * scale * 1000) / 1000;
+          const curWt = Math.round((it.plannedWeightKg || 0) * scale * 100) / 100;
+          const entry = {
+            tag,
+            qty: curQty,
+            wt: curWt,
+            cbm: curCbm,
+            item: it,
+            sortMs: parseSortableDateMs(it.date),
+          };
+          if (it.receiptId) addAlloc(`id:${String(it.receiptId)}`, entry);
+          const recWhKey = `rw:${String(it.receipt || '').trim().toUpperCase()}__${String(it.warehouse || '').trim().toUpperCase()}`;
+          addAlloc(recWhKey, entry);
+        }
+      });
+
+      const rawBalance: any[] = Array.isArray(stockSummary?.balanceStockRows) ? stockSummary.balanceStockRows : [];
+      const filteredBalance = (
+        targetWarehousesSet.size > 0
+          ? rawBalance.filter((b) => targetWarehousesSet.has(String(b.warehouse || '').trim().toUpperCase()))
+          : rawBalance
+      )
+        .slice()
+        .sort((a, b) => {
+          const dDiff = (a.effectiveSortDateMs || parseSortableDateMs(a.date)) - (b.effectiveSortDateMs || parseSortableDateMs(b.date));
+          if (dDiff !== 0) return dDiff;
+          return String(a.receipt || '').localeCompare(String(b.receipt || ''));
+        });
+
+      const rowRecords: Array<{ sortMs: number; tagOrder: number; receipt: string; row: Record<string, any> }> = [];
+      const consumedAllocIds = new Set<any>();
+
+      for (const b of filteredBalance) {
+        const idAllocs = allocByKey.get(`id:${String(b.receiptId)}`) || [];
+        const rwAllocs =
+          idAllocs.length > 0
+            ? idAllocs
+            : allocByKey.get(`rw:${String(b.receipt || '').trim().toUpperCase()}__${String(b.warehouse || '').trim().toUpperCase()}`) || [];
+
+        const sortMs = b.effectiveSortDateMs || parseSortableDateMs(b.date);
+
+        if (rwAllocs.length === 0) {
+          rowRecords.push({
+            sortMs,
+            tagOrder: 999,
+            receipt: String(b.receipt || ''),
+            row: {
+              'Container Number': '',
+              'Shipping Line': '',
+              'Receipt / Bill No': b.receipt || '',
+              'Party / Client': b.party || '',
+              'Chinese Commodity (中文品名)': b.chinese || '',
+              'Item Description': b.english || '',
+              'Packaging': b.packaging || 'Carton',
+              'Quantity (Cartons)': b.availableQty || 0,
+              'Weight (KG)': Math.round(Number(b.availableWeightKg || 0) * 100) / 100,
+              'Volume (CBM)': Math.round(Number(b.availableCbm || 0) * 1000) / 1000,
+              'Main Marka': b.mainMarka || '',
+              'Sub Marka': b.subMarka || '',
+              'Warehouse Origin': b.warehouse || '',
+            },
+          });
+        } else {
+          let totalPackedQty = 0;
+          let totalPackedWt = 0;
+          let totalPackedCbm = 0;
+
+          for (const al of rwAllocs) {
+            consumedAllocIds.add(al);
+            totalPackedQty += al.qty;
+            totalPackedWt += al.wt;
+            totalPackedCbm += al.cbm;
+            const pNum = parseInt(al.tag.replace(/\D/g, ''), 10) || 1;
+            rowRecords.push({
+              sortMs,
+              tagOrder: pNum,
+              receipt: String(b.receipt || ''),
+              row: {
+                'Container Number': al.tag,
+                'Shipping Line': 'MSC',
+                'Receipt / Bill No': b.receipt || al.item.receipt || '',
+                'Party / Client': b.party || al.item.party || '',
+                'Chinese Commodity (中文品名)': b.chinese || al.item.chinese || '',
+                'Item Description': b.english || al.item.english || al.item.commodity || '',
+                'Packaging': b.packaging || al.item.packaging || 'Carton',
+                'Quantity (Cartons)': al.qty,
+                'Weight (KG)': Math.round(al.wt * 100) / 100,
+                'Volume (CBM)': Math.round(al.cbm * 1000) / 1000,
+                'Main Marka': b.mainMarka || al.item.mainMarka || '',
+                'Sub Marka': b.subMarka || al.item.subMarka || '',
+                'Warehouse Origin': b.warehouse || al.item.warehouse || '',
+              },
+            });
+          }
+
+          const remQty = Math.max(0, Number(b.availableQty || 0) - totalPackedQty);
+          if (remQty > 0) {
+            const remWt = Math.max(0, Math.round((Number(b.availableWeightKg || 0) - totalPackedWt) * 100) / 100);
+            const remCbm = Math.max(0, Math.round((Number(b.availableCbm || 0) - totalPackedCbm) * 1000) / 1000);
+            rowRecords.push({
+              sortMs,
+              tagOrder: 999,
+              receipt: String(b.receipt || ''),
+              row: {
+                'Container Number': '',
+                'Shipping Line': '',
+                'Receipt / Bill No': b.receipt || '',
+                'Party / Client': b.party || '',
+                'Chinese Commodity (中文品名)': b.chinese || '',
+                'Item Description': b.english || '',
+                'Packaging': b.packaging || 'Carton',
+                'Quantity (Cartons)': remQty,
+                'Weight (KG)': remWt,
+                'Volume (CBM)': remCbm,
+                'Main Marka': b.mainMarka || '',
+                'Sub Marka': b.subMarka || '',
+                'Warehouse Origin': b.warehouse || '',
+              },
+            });
+          }
+        }
+      }
+
+      // Include any predicted item if balanceStockRows missed it
+      for (const [key, list] of allocByKey.entries()) {
+        if (!key.startsWith('id:')) continue;
+        for (const al of list) {
+          if (consumedAllocIds.has(al)) continue;
+          const pNum = parseInt(al.tag.replace(/\D/g, ''), 10) || 1;
+          rowRecords.push({
+            sortMs: al.sortMs,
+            tagOrder: pNum,
+            receipt: String(al.item.receipt || ''),
+            row: {
+              'Container Number': al.tag,
+              'Shipping Line': 'MSC',
+              'Receipt / Bill No': al.item.receipt || '',
+              'Party / Client': al.item.party || '',
+              'Chinese Commodity (中文品名)': al.item.chinese || '',
+              'Item Description': al.item.english || al.item.commodity || '',
+              'Packaging': al.item.packaging || 'Carton',
+              'Quantity (Cartons)': al.qty,
+              'Weight (KG)': Math.round(al.wt * 100) / 100,
+              'Volume (CBM)': Math.round(al.cbm * 1000) / 1000,
+              'Main Marka': al.item.mainMarka || '',
+              'Sub Marka': al.item.subMarka || '',
+              'Warehouse Origin': al.item.warehouse || '',
+            },
+          });
+        }
+      }
+
+      // Sort ALL data strictly by Warehouse Entry Date ascending (oldest FIFO first) -> Plan tag -> Receipt
+      rowRecords.sort((a, b) => {
+        if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;
+        if (a.tagOrder !== b.tagOrder) return a.tagOrder - b.tagOrder;
+        return a.receipt.localeCompare(b.receipt);
+      });
+
+      const exportRows = rowRecords.map((r) => r.row);
+      const ws = XLSX.utils.json_to_sheet(exportRows.length > 0 ? exportRows : [{}], {
+        header: CONTAINER_LIST_13_HEADERS,
+      });
+      ws['!cols'] = [
+        { wch: 16 }, { wch: 14 }, { wch: 18 }, { wch: 20 }, { wch: 26 },
+        { wch: 28 }, { wch: 13 }, { wch: 17 }, { wch: 13 }, { wch: 13 },
+        { wch: 15 }, { wch: 14 }, { wch: 16 },
+      ];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Predicted_Loading_Plan');
+      const whTag = targetWarehousesSet.size > 0 ? Array.from(targetWarehousesSet).join('_') : 'ALL';
+      XLSX.writeFile(wb, `Predicted_Loading_Plan_${whTag}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    } catch (err: any) {
+      setBannerMsg({ type: 'error', text: err?.message || 'Failed to download combined balance & predicted Excel' });
+    }
+  };
+
   const handleDeletePrediction = async (predictionId: string) => {
     try {
       await fetch('/api/ml/loading-plan', {
@@ -465,9 +800,10 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
     }
   };
 
-  const handleDownloadPredictionExcel = (pred: any, mode: 'upload' | 'detailed' = 'upload') => {
+  const handleDownloadPredictionExcel = (pred: any, mode: 'container_list' | 'upload' | 'detailed' = 'container_list') => {
     try {
       const items = Array.isArray(pred?.items) ? pred.items : [];
+      const planTag = planTagById.get(pred._id) || 'P1';
       const targetContainerAlias = (
         applyAliasMap[pred._id] ||
         pred.appliedContainer ||
@@ -476,6 +812,57 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
       )
         .trim()
         .toUpperCase();
+
+      if (mode === 'container_list') {
+        const sortedItems = items
+          .slice()
+          .sort((a: any, b: any) => {
+            const dDiff = parseSortableDateMs(a.date) - parseSortableDateMs(b.date);
+            if (dDiff !== 0) return dDiff;
+            return String(a.receipt || '').localeCompare(String(b.receipt || ''));
+          });
+
+        const listRows = sortedItems
+          .map((it: any) => {
+            const editKey = `${pred._id}_${it.receiptId}`;
+            const curQty = editedQtyMap[editKey] !== undefined ? editedQtyMap[editKey] : it.plannedQty;
+            if (!curQty || curQty <= 0) return null;
+            const scale = it.plannedQty > 0 ? curQty / it.plannedQty : 0;
+            const curCbm = Math.round((it.plannedCbm || 0) * scale * 1000) / 1000;
+            const curWt = Math.round((it.plannedWeightKg || 0) * scale * 100) / 100;
+            return {
+              'Container Number': planTag,
+              'Shipping Line': 'MSC',
+              'Receipt / Bill No': it.receipt || '',
+              'Party / Client': it.party || '',
+              'Chinese Commodity (中文品名)': it.chinese || '',
+              'Item Description': it.english || it.commodity || '',
+              'Packaging': it.packaging || 'Carton',
+              'Quantity (Cartons)': curQty,
+              'Weight (KG)': curWt,
+              'Volume (CBM)': curCbm,
+              'Main Marka': it.mainMarka || '',
+              'Sub Marka': it.subMarka || '',
+              'Warehouse Origin': it.warehouse || '',
+            };
+          })
+          .filter(Boolean);
+
+        const ws = XLSX.utils.json_to_sheet(
+          listRows.length > 0 ? listRows : [{}],
+          { header: CONTAINER_LIST_13_HEADERS }
+        );
+        ws['!cols'] = [
+          { wch: 16 }, { wch: 14 }, { wch: 18 }, { wch: 20 }, { wch: 26 },
+          { wch: 28 }, { wch: 13 }, { wch: 17 }, { wch: 13 }, { wch: 13 },
+          { wch: 15 }, { wch: 14 }, { wch: 16 },
+        ];
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, `Plan_${planTag}`);
+        const safeAlias = targetContainerAlias.replace(/[^a-zA-Z0-9_-]/g, '_');
+        XLSX.writeFile(wb, `Predicted_${planTag}_${safeAlias}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+        return;
+      }
 
       if (mode === 'upload') {
         const uploadHeaders = [
@@ -664,34 +1051,29 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
         </div>
       )}
 
-      {/* 1. ML Model Status & Closed-Loop Training Header */}
-      <div className="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-2xl p-5 shadow-lg border border-indigo-800/40 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-start space-x-3">
-            <div className="w-11 h-11 rounded-xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center shrink-0">
-              <Bot className="w-6 h-6 text-indigo-300" />
+      {/* 1. Compact Simplified Header & Optional Advanced Telemetry Drawer */}
+      <div className="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-2xl p-4 sm:p-5 shadow-lg border border-indigo-800/40 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center space-x-3">
+            <div className="w-10 h-10 rounded-xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center shrink-0">
+              <Bot className="w-5 h-5 text-indigo-300" />
             </div>
             <div>
               <div className="flex items-center space-x-2 flex-wrap">
                 <h3 className="text-base font-black tracking-tight">
-                  AI/ML 40ft Loading Plan Predictor & Customs Agent
+                  Make New Loading Plan (AI/ML Predictor)
                 </h3>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-indigo-500/30 border border-indigo-400/40 text-indigo-200">
-                  {modelState?.modelVersion || 'lp-ml-v2'}
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500/20 border border-emerald-400/30 text-emerald-300">
+                  AUTO-LEARN ON
                 </span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 border border-emerald-400/30 text-emerald-300">
-                  {modelState?.source === 'python_sklearn'
-                    ? 'Scikit-Learn + SciPy MILP'
-                    : modelState?.source === 'closed_loop_feedback'
-                    ? 'Closed-Loop Feedback Calibrated'
-                    : 'TS Ensemble'}
-                </span>
+                {metrics.avgMatchedAccuracyPct ? (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-white/10 text-indigo-200">
+                    Accuracy {metrics.avgMatchedAccuracyPct}%
+                  </span>
+                ) : null}
               </div>
-              <p className="text-xs text-slate-300 mt-1">
-                Trained on <strong className="text-white">{modelState?.historicalContainersAnalyzed || 0}</strong> historical loading plans &amp;{' '}
-                <strong className="text-white">{modelState?.historicalShipmentsAnalyzed || 0}</strong> shipments • Groups:{' '}
-                <span className="text-amber-300 font-semibold">Yiwu (AS-14 + YW-55 combined)</span> &amp;{' '}
-                <span className="text-cyan-300 font-semibold">Guangzhou (RS-21 separate)</span>
+              <p className="text-xs text-slate-300 mt-0.5">
+                Pick warehouse(s), set container count &amp; FIFO/Risk priority, then click <strong>1 button</strong> to train, reflect all learning &amp; predict.
               </p>
             </div>
           </div>
@@ -699,30 +1081,18 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
           <div className="flex items-center flex-wrap gap-2">
             <button
               type="button"
-              disabled={training}
-              onClick={handleTrainModel}
-              className="flex items-center space-x-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-xs font-bold shadow transition"
+              onClick={() => setShowAdvancedControls((v) => !v)}
+              className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold transition"
             >
-              <Cpu className={`w-3.5 h-3.5 ${training ? 'animate-spin' : ''}`} />
-              <span>{training ? 'Training ML...' : 'Train / Retrain Model'}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={matching}
-              onClick={() => handleMatchFeedback()}
-              className="flex items-center space-x-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-bold shadow transition"
-              title="Compare predicted plans with your confirmed DB loading plans to make future predictions sharper"
-            >
-              <GitCompare className={`w-3.5 h-3.5 ${matching ? 'animate-spin' : ''}`} />
-              <span>{matching ? 'Matching...' : 'Match Actual DB Plans & Learn'}</span>
+              <Cpu className="w-3.5 h-3.5 text-indigo-300" />
+              <span>{showAdvancedControls ? 'Hide Advanced ML' : 'Advanced ML & Telemetry'}</span>
             </button>
 
             <button
               type="button"
               disabled={loading}
               onClick={() => fetchStatus(true)}
-              className="flex items-center space-x-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold transition"
+              className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold transition"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
@@ -730,71 +1100,103 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
           </div>
         </div>
 
-        {/* Model Telemetry KPIs */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 pt-2 border-t border-white/10">
-          <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
-            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Ensemble ROC-AUC</div>
-            <div className="text-lg font-black text-indigo-300 font-mono">
-              {metrics.selectionRocAuc ? (metrics.selectionRocAuc * 100).toFixed(1) + '%' : '—'}
+        {/* Collapsible Advanced ML Telemetry & Standalone Actions */}
+        {showAdvancedControls && (
+          <div className="space-y-3 pt-3 border-t border-white/10">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300">
+              <span>
+                Trained on <strong className="text-white">{modelState?.historicalContainersAnalyzed || 0}</strong> plans &amp;{' '}
+                <strong className="text-white">{modelState?.historicalShipmentsAnalyzed || 0}</strong> shipments • Model:{' '}
+                <strong className="text-indigo-200">{modelState?.modelVersion || 'lp-ml-v2'}</strong>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={training}
+                  onClick={handleTrainModel}
+                  className="flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-[11px] font-bold transition"
+                >
+                  <Cpu className={`w-3 h-3 ${training ? 'animate-spin' : ''}`} />
+                  <span>{training ? 'Training...' : 'Standalone Retrain'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={matching}
+                  onClick={() => handleMatchFeedback()}
+                  className="flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-[11px] font-bold transition"
+                >
+                  <GitCompare className={`w-3 h-3 ${matching ? 'animate-spin' : ''}`} />
+                  <span>{matching ? 'Matching...' : 'Match Actual DB Plans'}</span>
+                </button>
+              </div>
             </div>
-            <div className="text-[10px] text-slate-400">
-              MAE: {metrics.splitRatioMae !== undefined ? (metrics.splitRatioMae * 100).toFixed(1) + '%' : '—'}
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Ensemble ROC-AUC</div>
+                <div className="text-lg font-black text-indigo-300 font-mono">
+                  {metrics.selectionRocAuc ? (metrics.selectionRocAuc * 100).toFixed(1) + '%' : '—'}
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  MAE: {metrics.splitRatioMae !== undefined ? (metrics.splitRatioMae * 100).toFixed(1) + '%' : '—'}
+                </div>
+              </div>
+              <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">NLP + TF.js API</div>
+                <div className="text-lg font-black text-cyan-300 font-mono">
+                  {metrics.nlpAccuracy ? (metrics.nlpAccuracy * 100).toFixed(1) + '%' : '—'}
+                </div>
+                <div className="text-[10px] text-emerald-300 font-semibold">
+                  {modelState?.tfModelWeights ? 'TF.js CPU Active' : 'TF.js Ready'}
+                </div>
+              </div>
+              <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Cluster + 3D GNN</div>
+                <div className="text-lg font-black text-violet-300 font-mono">
+                  {metrics.clusteringSilhouette !== undefined ? metrics.clusteringSilhouette.toFixed(2) : '—'} sil
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  {metrics.gnnNodesCount || 0} GNN nodes
+                </div>
+              </div>
+              <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">RL Policy Reward</div>
+                <div className="text-lg font-black text-amber-300 font-mono">
+                  {metrics.rlAvgEpisodeReward !== undefined ? metrics.rlAvgEpisodeReward.toFixed(2) : '—'}
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  {metrics.rlStatesLearned || 0} Q-states • {metrics.anomalyFlaggedInStock ?? 0} anom
+                </div>
+              </div>
+              <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Hist. 40ft Avg</div>
+                <div className="text-lg font-black text-emerald-300 font-mono">
+                  {metrics.containerCbmAvg || 67.7} CBM
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  {metrics.containerPayloadKgAvg ? `${Math.round(metrics.containerPayloadKgAvg).toLocaleString()} kg` : '—'}
+                </div>
+              </div>
+              <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold flex items-center justify-between">
+                  <span>Auto-Learn Feedback</span>
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-bold">AUTO ON</span>
+                </div>
+                <div className="text-lg font-black text-pink-300 font-mono">
+                  {modelState?.confirmedFeedbackCount || 0}{' '}
+                  {metrics.avgMatchedAccuracyPct ? (
+                    <span className="text-xs font-bold text-emerald-300">({metrics.avgMatchedAccuracyPct}%)</span>
+                  ) : null}
+                </div>
+                <div className="text-[10px] text-slate-400 truncate" title="Automatically learns from every uploaded or modified plan (Exact Match, Partial Overlap, or Completely Different)">
+                  {modelState?.lastAutoLearnedAt
+                    ? `Synced ${new Date(modelState.lastAutoLearnedAt).toLocaleDateString()}`
+                    : 'Learns on Same / Partial / Diff'}
+                </div>
+              </div>
             </div>
           </div>
-          <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
-            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">NLP + TF.js API</div>
-            <div className="text-lg font-black text-cyan-300 font-mono">
-              {metrics.nlpAccuracy ? (metrics.nlpAccuracy * 100).toFixed(1) + '%' : '—'}
-            </div>
-            <div className="text-[10px] text-emerald-300 font-semibold">
-              {modelState?.tfModelWeights ? 'TF.js CPU Active' : 'TF.js Ready'}
-            </div>
-          </div>
-          <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
-            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Cluster + 3D GNN</div>
-            <div className="text-lg font-black text-violet-300 font-mono">
-              {metrics.clusteringSilhouette !== undefined ? metrics.clusteringSilhouette.toFixed(2) : '—'} sil
-            </div>
-            <div className="text-[10px] text-slate-400">
-              {metrics.gnnNodesCount || 0} GNN nodes
-            </div>
-          </div>
-          <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
-            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">RL Policy Reward</div>
-            <div className="text-lg font-black text-amber-300 font-mono">
-              {metrics.rlAvgEpisodeReward !== undefined ? metrics.rlAvgEpisodeReward.toFixed(2) : '—'}
-            </div>
-            <div className="text-[10px] text-slate-400">
-              {metrics.rlStatesLearned || 0} Q-states • {metrics.anomalyFlaggedInStock ?? 0} anom
-            </div>
-          </div>
-          <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
-            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Hist. 40ft Avg</div>
-            <div className="text-lg font-black text-emerald-300 font-mono">
-              {metrics.containerCbmAvg || 67.7} CBM
-            </div>
-            <div className="text-[10px] text-slate-400">
-              {metrics.containerPayloadKgAvg ? `${Math.round(metrics.containerPayloadKgAvg).toLocaleString()} kg` : '—'}
-            </div>
-          </div>
-          <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
-            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold flex items-center justify-between">
-              <span>Auto-Learn Feedback</span>
-              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-bold">AUTO ON</span>
-            </div>
-            <div className="text-lg font-black text-pink-300 font-mono">
-              {modelState?.confirmedFeedbackCount || 0}{' '}
-              {metrics.avgMatchedAccuracyPct ? (
-                <span className="text-xs font-bold text-emerald-300">({metrics.avgMatchedAccuracyPct}%)</span>
-              ) : null}
-            </div>
-            <div className="text-[10px] text-slate-400 truncate" title="Automatically learns from every uploaded or modified plan (Exact Match, Partial Overlap, or Completely Different)">
-              {modelState?.lastAutoLearnedAt
-                ? `Synced ${new Date(modelState.lastAutoLearnedAt).toLocaleDateString()}`
-                : 'Learns on Same / Partial / Diff'}
-            </div>
-          </div>
-        </div>
+        )}
       </div>
 
       {/* 2. Warehouse Group Balance Summary (AS-14+YW-55 vs RS-21) */}
@@ -925,16 +1327,16 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
         </div>
       )}
 
-      {/* 3. Prediction Configurator & Generator */}
+      {/* 3. Simplified One-Click Make New Loading Plan Workflow */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <h4 className="text-sm font-black text-slate-900 flex items-center space-x-2">
               <Sparkles className="w-4 h-4 text-indigo-600" />
-              <span>40ft Container Target Specs &amp; Prediction Rules</span>
+              <span>Configure &amp; Generate Predicted Loading Plan</span>
             </h4>
             <p className="text-[11px] text-slate-500">
-              Optimizes ~67.7 CBM &amp; Payload (26.7–28.75 ton) with FIFO priority, India/China customs rules, and partial splitting of risky items.
+              1. Pick Warehouse &amp; Container Count • 2. Set FIFO &amp; Risk Priority (0%–100%) • 3. Click One Button to Train, Learn &amp; Predict
             </p>
           </div>
 
@@ -942,27 +1344,28 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
             type="button"
             disabled={predicting}
             onClick={handlePredict}
-            className="flex items-center justify-center space-x-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50 text-white text-xs font-black shadow-md transition active:scale-95"
+            className="flex items-center justify-center space-x-2 px-5 py-3 rounded-xl bg-gradient-to-r from-indigo-600 via-violet-600 to-emerald-600 hover:from-indigo-700 hover:to-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-black shadow-lg transition active:scale-95"
           >
             {predicting ? (
               <>
                 <RefreshCw className="w-4 h-4 animate-spin" />
-                <span>Generating Optimal Plans...</span>
+                <span>Training, Learning &amp; Calculating Plans...</span>
               </>
             ) : (
               <>
                 <Bot className="w-4 h-4" />
-                <span>Predict New 40ft Loading Plan(s)</span>
+                <span>Train ML, Reflect All Learning &amp; Predict Plan</span>
               </>
             )}
           </button>
         </div>
 
-        {/* Warehouse-First Selector + Exact Container Counts */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 bg-slate-50 rounded-xl p-3 border border-slate-200">
-          <div className="space-y-1.5">
+        {/* Warehouse Selector + Container Count + FIFO & Risk Priority Controls */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 bg-slate-50 rounded-xl p-3.5 border border-slate-200">
+          {/* Warehouse Buttons (col-span-4) */}
+          <div className="lg:col-span-4 space-y-1.5">
             <div className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-              1. Pick Warehouse(s) — Yiwu combines, Guangzhou separate
+              1. Select Warehouse Name(s)
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {['AS-14', 'YW-55', 'RS-21'].map((wh) => {
@@ -983,7 +1386,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                   >
                     <span>{wh}</span>
                     <span className="text-[10px] font-semibold opacity-80">
-                      ({isGz ? 'Guangzhou' : 'Yiwu'})
+                      ({isGz ? 'GZ' : 'YW'})
                     </span>
                   </button>
                 );
@@ -991,10 +1394,11 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          {/* Number of Containers (col-span-3) */}
+          <div className="lg:col-span-3 grid grid-cols-2 gap-2">
             <div>
               <label className="block text-[10px] font-black uppercase text-amber-700 mb-1">
-                Yiwu (AS-14/YW-55) Containers
+                Yiwu Plans
               </label>
               <input
                 type="number"
@@ -1008,7 +1412,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
             </div>
             <div>
               <label className="block text-[10px] font-black uppercase text-blue-700 mb-1">
-                Guangzhou (RS-21) Containers
+                GZ Plans
               </label>
               <input
                 type="number"
@@ -1021,97 +1425,13 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
               />
             </div>
           </div>
-        </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
-          <div>
-            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Group Filter</label>
-            <select
-              value={warehouseGroup}
-              onChange={(e) => {
-                const v = e.target.value;
-                setWarehouseGroup(v);
-                if (v === 'YIWU_GROUP') setSelectedWarehouses(['AS-14', 'YW-55']);
-                else if (v === 'GUANGZHOU_GROUP') setSelectedWarehouses(['RS-21']);
-                else setSelectedWarehouses(['AS-14', 'YW-55', 'RS-21']);
-              }}
-              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-slate-800 bg-slate-50"
-            >
-              <option value="ALL">All Groups</option>
-              <option value="YIWU_GROUP">Yiwu (AS-14 + YW-55)</option>
-              <option value="GUANGZHOU_GROUP">Guangzhou (RS-21)</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Target CBM</label>
-            <input
-              type="number"
-              step="0.1"
-              value={targetCbm}
-              onChange={(e) => setTargetCbm(parseFloat(e.target.value) || 67.7)}
-              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Tare Wt (kg)</label>
-            <input
-              type="number"
-              step="50"
-              value={tareWeightKg}
-              onChange={(e) => setTareWeightKg(parseInt(e.target.value, 10) || 3750)}
-              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Target Payload (kg)</label>
-            <input
-              type="number"
-              step="250"
-              value={targetMaxPayloadKg}
-              onChange={(e) => setTargetMaxPayloadKg(parseInt(e.target.value, 10) || 28000)}
-              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Max Payload (kg)</label>
-            <input
-              type="number"
-              step="50"
-              value={hardMaxPayloadKg}
-              onChange={(e) => setHardMaxPayloadKg(parseInt(e.target.value, 10) || 28750)}
-              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Max Gross (kg)</label>
-            <input
-              type="number"
-              step="100"
-              value={maxGrossWeightKg}
-              onChange={(e) => setMaxGrossWeightKg(parseInt(e.target.value, 10) || 32500)}
-              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Containers / Grp</label>
-            <input
-              type="number"
-              min={1}
-              max={5}
-              value={containersPerGroup}
-              onChange={(e) => setContainersPerGroup(Math.max(1, Math.min(5, parseInt(e.target.value, 10) || 1)))}
-              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">FIFO Priority ({Math.round(fifoWeight * 100)}%)</label>
+          {/* FIFO Priority Slider (col-span-2) */}
+          <div className="lg:col-span-2 space-y-1">
+            <div className="flex items-center justify-between text-[10px] font-black uppercase text-slate-600">
+              <span>FIFO Priority</span>
+              <span className="font-mono text-indigo-700">{Math.round(fifoWeight * 100)}%</span>
+            </div>
             <input
               type="range"
               min={0}
@@ -1119,32 +1439,151 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
               step={0.05}
               value={fifoWeight}
               onChange={(e) => setFifoWeight(parseFloat(e.target.value))}
-              className="w-full mt-1.5 accent-indigo-600"
+              className="w-full accent-indigo-600"
             />
+            <div className="flex justify-between text-[9px] text-slate-400 font-bold">
+              <span>0%</span>
+              <span>Oldest First</span>
+              <span>100%</span>
+            </div>
+          </div>
+
+          {/* Risk Priority / Max Risk Tolerance 0% - 100% (col-span-3) */}
+          <div className="lg:col-span-3 space-y-1">
+            <div className="flex items-center justify-between text-[10px] font-black uppercase text-rose-700">
+              <span>Risk Priority / Score Cap</span>
+              <span className="font-mono font-black">{Math.round(maxRiskyCbmRatio * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={maxRiskyCbmRatio}
+              onChange={(e) => setMaxRiskyCbmRatio(parseFloat(e.target.value))}
+              className="w-full accent-rose-600"
+            />
+            <div className="flex items-center gap-1 flex-wrap">
+              {[
+                { label: '0% Safe', val: 0 },
+                { label: '25%', val: 0.25 },
+                { label: '50%', val: 0.5 },
+                { label: '100% Max', val: 1 },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => setMaxRiskyCbmRatio(preset.val)}
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-black border transition ${
+                    Math.abs(maxRiskyCbmRatio - preset.val) < 0.03
+                      ? 'bg-rose-600 text-white border-rose-600'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-rose-50'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
-          <label className="flex items-center space-x-2 cursor-pointer font-semibold text-slate-700">
-            <input
-              type="checkbox"
-              checked={riskSplitEnabled}
-              onChange={(e) => setRiskSplitEnabled(e.target.checked)}
-              className="rounded text-indigo-600"
-            />
-            <span>Load Risky Items Partly (Split Custom / Copy / Battery / BIS across containers)</span>
-          </label>
+        {/* Fine-Grained 40ft Container Parameters (shown inside Advanced Toggle) */}
+        {showAdvancedControls && (
+          <div className="space-y-3 pt-2 border-t border-slate-100">
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Group Filter</label>
+                <select
+                  value={warehouseGroup}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setWarehouseGroup(v);
+                    if (v === 'YIWU_GROUP') setSelectedWarehouses(['AS-14', 'YW-55']);
+                    else if (v === 'GUANGZHOU_GROUP') setSelectedWarehouses(['RS-21']);
+                    else setSelectedWarehouses(['AS-14', 'YW-55', 'RS-21']);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-slate-800 bg-slate-50"
+                >
+                  <option value="ALL">All Groups</option>
+                  <option value="YIWU_GROUP">Yiwu (AS-14 + YW-55)</option>
+                  <option value="GUANGZHOU_GROUP">Guangzhou (RS-21)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Target CBM</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={targetCbm}
+                  onChange={(e) => setTargetCbm(parseFloat(e.target.value) || 67.7)}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Tare Wt (kg)</label>
+                <input
+                  type="number"
+                  step="50"
+                  value={tareWeightKg}
+                  onChange={(e) => setTareWeightKg(parseInt(e.target.value, 10) || 3750)}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Target Payload (kg)</label>
+                <input
+                  type="number"
+                  step="250"
+                  value={targetMaxPayloadKg}
+                  onChange={(e) => setTargetMaxPayloadKg(parseInt(e.target.value, 10) || 28000)}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Max Payload (kg)</label>
+                <input
+                  type="number"
+                  step="50"
+                  value={hardMaxPayloadKg}
+                  onChange={(e) => setHardMaxPayloadKg(parseInt(e.target.value, 10) || 28750)}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Max Gross (kg)</label>
+                <input
+                  type="number"
+                  step="100"
+                  value={maxGrossWeightKg}
+                  onChange={(e) => setMaxGrossWeightKg(parseInt(e.target.value, 10) || 32500)}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
+                />
+              </div>
+            </div>
 
-          <label className="flex items-center space-x-2 cursor-pointer font-semibold text-slate-700">
-            <input
-              type="checkbox"
-              checked={withAiReview}
-              onChange={(e) => setWithAiReview(e.target.checked)}
-              className="rounded text-indigo-600"
-            />
-            <span>Auto-Run AI Customs &amp; Loading Agent Review</span>
-          </label>
-        </div>
+            <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
+              <label className="flex items-center space-x-2 cursor-pointer font-semibold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={riskSplitEnabled}
+                  onChange={(e) => setRiskSplitEnabled(e.target.checked)}
+                  className="rounded text-indigo-600"
+                />
+                <span>Load Risky Items Partly (Split Custom / Copy / Battery across containers)</span>
+              </label>
+
+              <label className="flex items-center space-x-2 cursor-pointer font-semibold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={withAiReview}
+                  onChange={(e) => setWithAiReview(e.target.checked)}
+                  className="rounded text-indigo-600"
+                />
+                <span>Auto-Run AI Customs &amp; Loading Agent Review</span>
+              </label>
+            </div>
+          </div>
+        )}
 
         {stockSummary?.lastContainersSummary?.length > 0 && (
           <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2 text-[11px]">
@@ -1165,10 +1604,55 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
       {/* 4. Saved & Newly Predicted Loading Plans */}
       {predictions.length > 0 && (
         <div className="space-y-4">
+          {/* Primary Batch Export & Loading List Upload Bar */}
+          {activeBatchPlans.length > 0 && (
+            <div className="bg-gradient-to-r from-emerald-50 via-blue-50 to-indigo-50 rounded-2xl border border-emerald-200 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-xs">
+              <div>
+                <div className="text-xs font-black text-slate-900 flex items-center space-x-2">
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
+                  <span>
+                    Predicted Loading Plan Output ({activeBatchPlans.length} Container{activeBatchPlans.length > 1 ? 's' : ''}:{' '}
+                    {activeBatchPlans.map((_, idx) => `P${idx + 1}`).join(', ')})
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Downloads all balance warehouse stock sorted by Warehouse Entry Date in exact 13-column format with{' '}
+                  <strong>{activeBatchPlans.map((_, idx) => `P${idx + 1}`).join(', ')}</strong> marked against allocated lots.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadCombinedBalancePlanExcel}
+                  className="flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow transition"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Download Predicted Plan (.xlsx — Sorted by Date)</span>
+                </button>
+                {!readOnly && activeBatchPlans.some((p) => p.status !== 'Confirmed') && (
+                  <button
+                    type="button"
+                    disabled={batchApplying}
+                    onClick={handleConfirmApplyAll}
+                    className="flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-black shadow transition"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>
+                      {batchApplying
+                        ? 'Uploading All to Loading List...'
+                        : `Confirm & Upload All (${activeBatchPlans.filter((p) => p.status !== 'Confirmed').length}) to Loading List`}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Prediction Selector Pills */}
           <div className="flex items-center space-x-2 overflow-x-auto pb-1">
             {predictions.map((p) => {
               const isSel = activePrediction?._id === p._id;
+              const batchTag = planTagById.get(p._id);
               const timeStr = p.createdAt
                 ? new Date(p.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
                 : '';
@@ -1183,6 +1667,11 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                   }`}
                 >
+                  {batchTag && (
+                    <span className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-black ${isSel ? 'bg-emerald-400 text-slate-950' : 'bg-emerald-100 text-emerald-800'}`}>
+                      {batchTag}
+                    </span>
+                  )}
                   <span>{p.suggestedPlanAlias}</span>
                   <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${isSel ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'}`}>
                     {p.warehouseGroup === 'YIWU_GROUP' ? 'AS-14+YW-55' : 'RS-21'}
@@ -1212,6 +1701,11 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                   <div>
                     <div className="flex items-center space-x-2 flex-wrap">
+                      {planTagById.get(activePrediction._id) && (
+                        <span className="px-2.5 py-0.5 rounded-lg text-xs font-mono font-black bg-emerald-600 text-white">
+                          {planTagById.get(activePrediction._id)}
+                        </span>
+                      )}
                       <h4 className="text-lg font-black text-slate-900 font-mono">
                         {activePrediction.suggestedPlanAlias}
                       </h4>
@@ -1245,12 +1739,22 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
 
                     <button
                       type="button"
-                      onClick={() => handleDownloadPredictionExcel(activePrediction, 'upload')}
+                      onClick={() => handleDownloadPredictionExcel(activePrediction, 'container_list')}
                       className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition"
-                      title="Download in exact Official Loading Plan Upload Template format (.xlsx)"
+                      title="Download this single container plan in exact 13-column date-sorted format"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      <span>Download Excel (Upload Format)</span>
+                      <span>Download {planTagById.get(activePrediction._id) || 'Plan'} (13-Col)</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadPredictionExcel(activePrediction, 'upload')}
+                      className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold shadow-xs transition"
+                      title="Download in 17-column Official Upload Template format (.xlsx)"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      <span>17-Col Template</span>
                     </button>
 
                     <button

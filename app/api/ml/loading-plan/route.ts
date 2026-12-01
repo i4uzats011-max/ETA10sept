@@ -374,11 +374,32 @@ export async function GET(req: NextRequest) {
         estimatedContainersNeeded: Math.max(1, Math.ceil(Math.max(g.totalCbm / 67.7, g.totalWeightKg / 28000))),
       }));
 
+      const balanceStockRows = [...candidates]
+        .sort((a, b) => a.effectiveSortDateMs - b.effectiveSortDateMs)
+        .map((c) => ({
+          receiptId: c.receiptId,
+          receipt: c.receipt,
+          warehouse: c.warehouse,
+          warehouseGroup: c.warehouseGroup,
+          date: c.date,
+          effectiveSortDateMs: c.effectiveSortDateMs,
+          party: c.party,
+          chinese: c.chinese || '',
+          english: c.english || c.commodity || '',
+          packaging: c.packaging || 'Carton',
+          availableQty: c.availableQty,
+          availableWeightKg: c.availableWeightKg,
+          availableCbm: c.availableCbm,
+          mainMarka: c.mainMarka || '',
+          subMarka: c.subMarka || '',
+        }));
+
       stockSummary = {
         totalUnloadedReceipts: candidates.length,
         newsAlertActive,
         groups: formattedGroups,
         lastContainersSummary,
+        balanceStockRows,
       };
     }
 
@@ -452,6 +473,17 @@ export async function POST(req: NextRequest) {
 
     // 2. Predict New Loading Plan(s)
     if (action === 'predict') {
+      let learningReflectedCount = 0;
+      if (body.reflectAllLearning) {
+        await trainLoadingPlanModelInTs().catch((e) => console.warn('[Predict Auto-Train] Non-fatal:', e?.message));
+        const fbSync = await matchAndLearnFromActualPlans({ allowDivergentGroupMatch: true }).catch(() => null);
+        learningReflectedCount = Number(fbSync?.matchedCount || 0);
+        await Promise.race([
+          trainAndPersistTfModel().catch(() => null),
+          new Promise((resolve) => setTimeout(resolve, 2500)),
+        ]);
+      }
+
       const predResult = await predictNewLoadingPlans({
         warehouseGroup: body.warehouseGroup || 'ALL',
         selectedWarehouses: Array.isArray(body.selectedWarehouses) ? body.selectedWarehouses : undefined,
@@ -485,10 +517,16 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const freshModelState = body.reflectAllLearning ? await getOrInitModelState().catch(() => null) : null;
+
       return NextResponse.json({
         success: true,
         ...predResult,
-        message: `Generated ${predResult.plans.length} optimal 40ft loading plan(s) from unloaded warehouse stock.`,
+        learningReflectedCount,
+        ...(freshModelState ? { modelState: sanitizeModelStateForClient(freshModelState) } : {}),
+        message: body.reflectAllLearning
+          ? `Reflected all ML learning (${learningReflectedCount} plan calibration match(es)) & generated ${predResult.plans.length} optimal 40ft loading plan(s).`
+          : `Generated ${predResult.plans.length} optimal 40ft loading plan(s) from unloaded warehouse stock.`,
       });
     }
 

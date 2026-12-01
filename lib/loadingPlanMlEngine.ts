@@ -1239,14 +1239,17 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
   const fifoWeight = Math.max(0, Math.min(1, Number(options.fifoWeight ?? 0.65) * Number(cal.fifoWeightMultiplier || 1.0)));
   const riskSplitEnabled = options.riskSplitEnabled !== false;
   const maxRiskyCbmRatio = Math.max(
-    0.15,
-    Math.min(0.45, Number(options.maxRiskyCbmRatio ?? (lc.maxRiskyCbmRatio ?? 0.30) + Number(cal.riskyShareAdjustment || 0)))
+    0,
+    Math.min(1.0, Number(options.maxRiskyCbmRatio ?? (lc.maxRiskyCbmRatio ?? 0.30) + Number(cal.riskyShareAdjustment || 0)))
   );
   const containersPerGroup = Math.max(1, Math.min(10, Number(options.containersPerGroup ?? 2)));
 
-  const maxCustomPerCont = Number(lc.maxCustomPerContainer ?? 2);
-  const maxCopyPerCont = Number(lc.maxCopyPerContainer ?? 2);
-  const maxBatteryPerCont = Number(lc.maxBatteryPerContainer ?? 1);
+  const baseCustomCap = Number(lc.maxCustomPerContainer ?? 2);
+  const baseCopyCap = Number(lc.maxCopyPerContainer ?? 2);
+  const baseBatteryCap = Number(lc.maxBatteryPerContainer ?? 1);
+  const maxCustomPerCont = maxRiskyCbmRatio <= 0.01 ? 0 : maxRiskyCbmRatio >= 0.5 ? Math.max(baseCustomCap, Math.round(maxRiskyCbmRatio * 12)) : baseCustomCap;
+  const maxCopyPerCont = maxRiskyCbmRatio <= 0.01 ? 0 : maxRiskyCbmRatio >= 0.5 ? Math.max(baseCopyCap, Math.round(maxRiskyCbmRatio * 10)) : baseCopyCap;
+  const maxBatteryPerCont = maxRiskyCbmRatio <= 0.01 ? 0 : maxRiskyCbmRatio >= 0.6 ? Math.max(baseBatteryCap, Math.round(maxRiskyCbmRatio * 6)) : baseBatteryCap;
 
   // Filter by exact selected warehouses if user picked specific warehouse names
   const selectedWhSet =
@@ -1342,7 +1345,7 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
             }
 
             const maxRiskyCbmLeft = targetCbm * maxRiskyCbmRatio - curRiskyCbm;
-            if (cand.isRisky && riskSplitEnabled && maxRiskyCbmLeft < 0.25) {
+            if (cand.isRisky && (maxRiskyCbmRatio <= 0.01 || (riskSplitEnabled && maxRiskyCbmLeft < 0.25))) {
               skipReasons.set(cand.receiptId, `Deferred: Risky cargo share reached ${Math.round(maxRiskyCbmRatio * 100)}% container cap`);
               continue;
             }
@@ -1351,12 +1354,20 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
             let allowedQty = cand.availableQty;
 
             // Rule A: Risky item partial loading rule ("jis time risk hai usko ek sath load nahi kar")
-            if (riskSplitEnabled && cand.requiresPartialLoad) {
-              const fracCap = Math.min(cand.recommendedMaxFractionPerContainer, cand.mlPredictedSplitRatio || 0.5);
+            if (riskSplitEnabled && cand.requiresPartialLoad && maxRiskyCbmRatio < 0.9) {
+              const fracCap = Math.min(1, Math.max(cand.recommendedMaxFractionPerContainer, cand.mlPredictedSplitRatio || 0.5) + Math.max(0, maxRiskyCbmRatio - 0.35) * 0.6);
               const qtyByFrac = Math.max(1, Math.floor(cand.availableQty * fracCap));
-              const qtyBySingleCbm = Math.max(1, Math.floor(cand.maxSingleItemCbmInContainer / Math.max(0.001, cand.cbmPerCtn)));
+              const singleCbmCap = maxRiskyCbmRatio >= 0.5 ? Math.max(cand.maxSingleItemCbmInContainer, targetCbm * maxRiskyCbmRatio * 0.5) : cand.maxSingleItemCbmInContainer;
+              const qtyBySingleCbm = Math.max(1, Math.floor(singleCbmCap / Math.max(0.001, cand.cbmPerCtn)));
               const qtyByRiskBudget = Math.max(0, Math.floor(maxRiskyCbmLeft / Math.max(0.001, cand.cbmPerCtn)));
               allowedQty = Math.min(allowedQty, qtyByFrac, qtyBySingleCbm, qtyByRiskBudget);
+              if (allowedQty <= 0) {
+                skipReasons.set(cand.receiptId, 'Deferred: Risky CBM budget full in this container');
+                continue;
+              }
+            } else if (cand.isRisky && maxRiskyCbmRatio < 1.0) {
+              const qtyByRiskBudget = Math.max(0, Math.floor(maxRiskyCbmLeft / Math.max(0.001, cand.cbmPerCtn)));
+              allowedQty = Math.min(allowedQty, qtyByRiskBudget);
               if (allowedQty <= 0) {
                 skipReasons.set(cand.receiptId, 'Deferred: Risky CBM budget full in this container');
                 continue;
@@ -1394,7 +1405,8 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
             const heavyPenalty = curPayloadKg + fitWt > targetMaxPayloadKg ? -0.35 : 0;
             const recentRepeatPenalty = cand.inLastPlanRecently && cand.isRisky ? -0.22 : 0;
             const partialCarryBonus = cand.isAlreadyPartial ? 0.14 : 0;
-            const safeFillerBonus = !cand.isRisky ? 0.15 : -0.08;
+            const riskPriorityBias = cand.isRisky ? (maxRiskyCbmRatio - 0.30) * 0.55 - 0.06 : (0.30 - maxRiskyCbmRatio) * 0.20 + 0.12;
+            const safeFillerBonus = riskPriorityBias;
             const cbmBonus = Math.min(0.25, fitCbm / 25);
 
             const rlBonus = computeRlQActionBonus(
