@@ -89,12 +89,13 @@ interface IComparisonRow {
   }>;
   mlPredictedPortDate?: string;
   mlPredictedEta?: string;
+  internalEta?: string;
   myEta?: string;
   mlEta?: string;
   mlEstimatedBufferDays?: number;
   myClearanceBufferDays?: number;
   etaComparisonDiffDays?: number;
-  selectedEtaSource?: 'MY_ETA' | 'ML_ETA';
+  selectedEtaSource?: 'STABILITY_LOCKED_ETA' | 'ML_PRECISION_ENSEMBLE' | 'MY_ETA' | 'ML_ETA';
   timestampStates?: {
     loading: 'actual' | 'estimate' | 'changed';
     port: 'actual' | 'estimate' | 'changed';
@@ -336,11 +337,11 @@ export default function ContainerTrackingAgentComparison() {
               <h3 className="font-bold text-base sm:text-lg tracking-wide flex items-center gap-2">
                 <span>Container Tracking Agent &amp; Comparison Hub</span>
                 <span className="text-[10px] font-mono px-2 py-0.5 bg-emerald-500/20 text-emerald-300 rounded-full border border-emerald-400/30">
-                  |ML − MY| &gt; 5d ➔ MY ETA | ≤ 5d ➔ ML ETA
+                  ML Precision Ensemble • ±2d Stability Lock
                 </span>
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                Sea Port Final: MY +15d vs ML Buffer • Dry Port Final: MY +10d vs ML Buffer •{' '}
+                Human Experience Baseline: Sea Port Final +15d • Dry Port Final +10d •{' '}
                 <span className="text-emerald-400 font-semibold">Green = Actual</span> •{' '}
                 <span className="text-amber-300 font-semibold">Yellow = Estimate</span> •{' '}
                 <span className="text-red-400 font-semibold">Red = Changed</span>
@@ -693,32 +694,41 @@ export default function ContainerTrackingAgentComparison() {
                           )}
                         </td>
 
-                        {/* 5. ETA: Agent Selection via MY ETA vs ML ETA (>5d Rule) */}
+                        {/* 5. ETA: Customer-Stable ETA, Internal ML (P50) & Human Experience Baseline */}
                         <td className="py-3 px-3 bg-blue-50/30">
                           <div className="text-[11px] text-slate-600 font-mono">
                             DB: {row.dbEta || 'Pending'}
                           </div>
                           {(() => {
                             const etaBadge = getTimestampBadgeStyle(row.timestampStates?.eta);
+                            const sourceLabel =
+                              row.selectedEtaSource === 'STABILITY_LOCKED_ETA'
+                                ? 'Locked ±2d'
+                                : row.selectedEtaSource === 'MY_ETA'
+                                ? 'Rule'
+                                : 'ML Precision';
                             return (
                               <div className={`mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-xs font-bold font-mono ${etaBadge.cls}`}>
                                 <span>{row.suggestedEta}</span>
                                 <span className="text-[9px] uppercase opacity-85">
-                                  ({etaBadge.label} • {row.selectedEtaSource === 'MY_ETA' ? 'MY' : 'ML'})
+                                  ({etaBadge.label} • {sourceLabel})
                                 </span>
                               </div>
                             );
                           })()}
                           <div className="mt-1 space-y-0.5 text-[10px] font-mono">
-                            <div className="text-slate-700">
-                              MY ETA (+{row.myClearanceBufferDays ?? 10}d): <span className="font-bold">{row.myEta || 'Pending'}</span>
-                            </div>
                             <div className="text-indigo-700">
-                              ML ETA (+{row.mlEstimatedBufferDays ?? 10}d): <span className="font-bold">{row.mlEta || row.mlPredictedEta || 'Pending'}</span>
+                              Internal ML (P50 +{row.mlEstimatedBufferDays ?? 10}d): <span className="font-bold">{row.internalEta || row.mlEta || row.mlPredictedEta || 'Pending'}</span>
+                            </div>
+                            <div className="text-slate-600">
+                              Rule Baseline (+{row.myClearanceBufferDays ?? 10}d): <span className="font-bold">{row.myEta || 'Pending'}</span>
                             </div>
                             {row.etaComparisonDiffDays !== undefined && (
                               <div className="inline-block px-1.5 py-0.5 rounded bg-slate-100 border border-slate-300 text-[9px] font-bold text-slate-700">
-                                |ML − MY| = {row.etaComparisonDiffDays}d ➔ {row.selectedEtaSource === 'MY_ETA' ? 'Took MY ETA (>5d)' : 'Took ML ETA (≤5d)'}
+                                Δ vs Baseline: {row.etaComparisonDiffDays}d •{' '}
+                                {row.selectedEtaSource === 'STABILITY_LOCKED_ETA'
+                                  ? 'Customer ETA Locked (±2d)'
+                                  : 'ML Precision Active'}
                               </div>
                             )}
                           </div>
