@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import Container from '@/models/Container';
 import Shipment from '@/models/Shipment';
 import EtaTrainingSnapshot from '@/models/EtaTrainingSnapshot';
@@ -1198,6 +1200,31 @@ export async function buildFullLoadingAnalytics(modelState: any) {
     }
   }
 
+  let etaOptunaSummary: any = null;
+  try {
+    const etaJsonPath = path.join(process.cwd(), 'ml', 'trained_model_summary.json');
+    if (fs.existsSync(etaJsonPath)) {
+      const parsedEta = JSON.parse(fs.readFileSync(etaJsonPath, 'utf8'));
+      const sm = parsedEta?.stageModels || {};
+      etaOptunaSummary = {
+        algorithm: parsedEta?.primaryAlgorithm || '',
+        optunaTrialsPerStage: parsedEta?.optunaTrialsPerStage || 50,
+        loadToDelivCvMaeDays: sm?.load_to_deliv?.ensembleCvMaeDays ?? null,
+        loadToDelivWithin3dPct: sm?.load_to_deliv?.oofWithin3DaysPct ?? null,
+        portToDelivCvMaeDays: sm?.port_to_deliv?.ensembleCvMaeDays ?? null,
+        portToDelivWithin3dPct: sm?.port_to_deliv?.oofWithin3DaysPct ?? null,
+        portToDelivWithin5dPct: sm?.port_to_deliv?.oofWithin5DaysPct ?? null,
+        dryClearanceCvMaeDays: sm?.dry_clearance_buffer?.ensembleCvMaeDays ?? null,
+        dryClearanceWithin3dPct: sm?.dry_clearance_buffer?.oofWithin3DaysPct ?? null,
+        seaClearanceCvMaeDays: sm?.sea_clearance_buffer?.ensembleCvMaeDays ?? null,
+        loadToDelivTrace: sm?.load_to_deliv?.optuna50LoopTrace || [],
+        portToDelivTrace: sm?.port_to_deliv?.optuna50LoopTrace || [],
+      };
+    }
+  } catch {
+    // non-fatal if summary JSON absent
+  }
+
   const m = modelState?.metrics || {};
   const pairedCbmRows = lpMatchHistory.filter((x) => x.predictedCbm > 0 && x.actualCbm > 0);
   const loadPlanLearningAnalytics = {
@@ -1208,8 +1235,11 @@ export async function buildFullLoadingAnalytics(modelState: any) {
       confirmedFeedbackCount: Number(modelState?.confirmedFeedbackCount || lpMatchHistory.length),
       selectionRocAucPct: Math.round(Number(m.selectionRocAuc || 0) * 1000) / 10,
       selectionAccuracyPct: Math.round(Number(m.selectionAccuracy || 0) * 1000) / 10,
+      selectionF1Pct: Math.round(Number(m.selectionF1 || 0) * 1000) / 10,
+      splitRatioMaePct: Math.round(Number(m.splitRatioMae || 0) * 1000) / 10,
       nlpAccuracyPct: Math.round(Number(m.nlpAccuracy || 0) * 1000) / 10,
       clusteringSilhouettePct: Math.round(Number(m.clusteringSilhouette || 0) * 1000) / 10,
+      clusteringAlgorithm: m.clusteringAlgorithm || 'DBSCAN+Core',
       rlAvgEpisodeReward: Math.round(Number(m.rlAvgEpisodeReward || 0) * 100) / 100,
       avgMatchedF1Pct: Number(m.avgMatchedF1Pct || 0),
       avgMatchedAccuracyPct: Number(m.avgMatchedAccuracyPct || 0),
@@ -1221,6 +1251,7 @@ export async function buildFullLoadingAnalytics(modelState: any) {
         : 0,
       learnedAvgCbm: Number(m.containerCbmAvg || 0),
       learnedAvgPayloadKg: Number(m.containerPayloadKgAvg || 0),
+      optuna50LoopTrace: Array.isArray(m.optuna50LoopTrace) ? m.optuna50LoopTrace : [],
     },
     learningCurve: lpMatchHistory,
   };
@@ -1240,6 +1271,7 @@ export async function buildFullLoadingAnalytics(modelState: any) {
     },
     etaLearningAnalytics: {
       summary: etaSummary,
+      optuna50Summary: etaOptunaSummary,
       learningCurve: etaLearningCurve,
       actualVsPredicted: deliveredContainerRows.slice(0, 20),
     },

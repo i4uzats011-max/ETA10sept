@@ -1911,6 +1911,92 @@ export default function LoadingAnalyticsDashboard({
             </div>
           </div>
         </div>
+
+        {/* Chart E: 50-Loop Optuna Error Minimization Convergence (ETA MAE + Load Plan Error Loss) */}
+        {(lpAnalytics.summary?.optuna50LoopTrace?.length > 0 || etaAnalytics.optuna50Summary?.portToDelivTrace?.length > 0) && (
+          <div className="bg-slate-950 text-white rounded-xl border border-slate-800 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h5 className="text-xs font-black text-emerald-300 uppercase tracking-wider">
+                  E. 50-Loop Iterative Optuna Convergence (LightGBM + XGBoost + HistGBM + ExtraTrees + DBSCAN)
+                </h5>
+                <p className="text-[10px] text-slate-400">
+                  Tracks cumulative error minimization across 50 optimization iterations: Load Plan Error Loss &amp; ETA Cross-Validated MAE (Days).
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
+                <span className="px-2 py-0.5 rounded bg-violet-500/20 text-violet-200 border border-violet-500/40">
+                  AUC {lpAnalytics.summary?.selectionRocAucPct ?? 0}% • Acc {lpAnalytics.summary?.selectionAccuracyPct ?? 0}%
+                </span>
+                <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-500/40">
+                  {lpAnalytics.summary?.clusteringAlgorithm || 'DBSCAN+Core'} Sil {lpAnalytics.summary?.clusteringSilhouettePct ?? 0}%
+                </span>
+                {etaAnalytics.optuna50Summary?.portToDelivCvMaeDays && (
+                  <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-500/40">
+                    Port→Deliv MAE {etaAnalytics.optuna50Summary.portToDelivCvMaeDays}d (≤5d: {etaAnalytics.optuna50Summary.portToDelivWithin5dPct}%)
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="h-52 bg-white rounded-lg p-2">
+              <Line
+                data={{
+                  labels: (lpAnalytics.summary?.optuna50LoopTrace?.length
+                    ? lpAnalytics.summary.optuna50LoopTrace
+                    : etaAnalytics.optuna50Summary?.portToDelivTrace || []
+                  ).map((x: any) => `#${x.loop}`),
+                  datasets: [
+                    ...(lpAnalytics.summary?.optuna50LoopTrace?.length
+                      ? [
+                          {
+                            label: 'Load Plan Error Loss % (1 - Weighted Acc/AUC)',
+                            data: lpAnalytics.summary.optuna50LoopTrace.map((x: any) => Math.round(Number(x.bestLoss) * 10000) / 100),
+                            borderColor: 'rgba(139, 92, 246, 0.95)',
+                            backgroundColor: 'rgba(139, 92, 246, 0.12)',
+                            fill: true,
+                            tension: 0.25,
+                            yAxisID: 'y',
+                          },
+                        ]
+                      : []),
+                    ...(etaAnalytics.optuna50Summary?.portToDelivTrace?.length
+                      ? [
+                          {
+                            label: 'ETA Port→Delivery CV MAE (Days)',
+                            data: etaAnalytics.optuna50Summary.portToDelivTrace.map((x: any) => Number(x.bestMae)),
+                            borderColor: 'rgba(16, 185, 129, 0.95)',
+                            tension: 0.25,
+                            yAxisID: 'y1',
+                          },
+                        ]
+                      : []),
+                    ...(etaAnalytics.optuna50Summary?.loadToDelivTrace?.length
+                      ? [
+                          {
+                            label: 'ETA Load→Delivery CV MAE (Days)',
+                            data: etaAnalytics.optuna50Summary.loadToDelivTrace.map((x: any) => Number(x.bestMae)),
+                            borderColor: 'rgba(245, 158, 11, 0.92)',
+                            borderDash: [4, 3],
+                            tension: 0.25,
+                            yAxisID: 'y1',
+                          },
+                        ]
+                      : []),
+                  ],
+                }}
+                options={{
+                  responsive: true,
+                  maintainAspectRatio: false,
+                  scales: {
+                    y: { position: 'left', title: { display: true, text: 'LP Error Loss (%)' } },
+                    y1: { position: 'right', grid: { drawOnChartArea: false }, title: { display: true, text: 'ETA CV MAE (Days)' } },
+                  },
+                  plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 10 } } } },
+                }}
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       {/* SECTION 6: ALL ADDITIONAL SCENARIOS (FIFO AGING, DENSITY PAIRING & CARGO CATEGORY RISK) */}

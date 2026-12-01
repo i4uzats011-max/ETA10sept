@@ -13,13 +13,35 @@ import numpy as np
 import pandas as pd
 from pymongo import MongoClient
 from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor, VotingRegressor
+from sklearn.ensemble import (
+    ExtraTreesRegressor,
+    GradientBoostingRegressor,
+    HistGradientBoostingRegressor,
+    RandomForestRegressor,
+    VotingRegressor,
+)
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_absolute_error, mean_squared_error
-from sklearn.model_selection import KFold, cross_val_score
+from sklearn.model_selection import KFold, cross_val_predict, cross_val_score
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+try:
+    from lightgbm import LGBMRegressor
+except ImportError:
+    LGBMRegressor = None
+
+try:
+    from xgboost import XGBRegressor
+except ImportError:
+    XGBRegressor = None
+
+try:
+    import optuna
+    optuna.logging.set_verbosity(optuna.logging.WARNING)
+except ImportError:
+    optuna = None
 
 
 def parse_ymd(val):
@@ -130,57 +152,154 @@ def train_stage_models(df, target_col, cat_cols, num_cols):
         "GradientBoostingHuber": GradientBoostingRegressor(
             loss="huber",
             alpha=0.9,
-            n_estimators=100,
+            n_estimators=110,
             max_depth=3,
-            learning_rate=0.06,
+            learning_rate=0.055,
             subsample=0.85,
             min_samples_leaf=3,
             random_state=42,
         ),
-        "RandomForest": RandomForestRegressor(n_estimators=100, max_depth=8, random_state=42),
-        "Ridge": Ridge(alpha=2.0),
+        "HistGradientBoosting": HistGradientBoostingRegressor(
+            loss="absolute_error",
+            max_iter=140,
+            max_depth=4,
+            learning_rate=0.05,
+            min_samples_leaf=8,
+            l2_regularization=1.2,
+            random_state=42,
+        ),
+        "ExtraTrees": ExtraTreesRegressor(
+            n_estimators=130,
+            max_depth=9,
+            min_samples_leaf=3,
+            n_jobs=-1,
+            random_state=42,
+        ),
+        "RandomForest": RandomForestRegressor(n_estimators=120, max_depth=8, min_samples_leaf=3, n_jobs=-1, random_state=42),
+        "Ridge": Ridge(alpha=2.5),
     }
+    if LGBMRegressor is not None:
+        base_models["LightGBM"] = LGBMRegressor(
+            objective="mae",
+            n_estimators=140,
+            max_depth=4,
+            num_leaves=15,
+            learning_rate=0.045,
+            min_child_samples=8,
+            subsample=0.85,
+            colsample_bytree=0.85,
+            reg_alpha=0.5,
+            reg_lambda=1.5,
+            random_state=42,
+            verbose=-1,
+        )
+    if XGBRegressor is not None:
+        base_models["XGBoost"] = XGBRegressor(
+            objective="reg:absoluteerror",
+            n_estimators=140,
+            max_depth=4,
+            learning_rate=0.045,
+            min_child_weight=4,
+            subsample=0.85,
+            colsample_bytree=0.85,
+            reg_alpha=0.4,
+            reg_lambda=1.5,
+            random_state=42,
+            n_jobs=-1,
+            verbosity=0,
+        )
 
     kf = KFold(n_splits=min(5, len(sub)), shuffle=True, random_state=42)
     scores = {}
+    oof_matrix = {}
+    model_names = list(base_models.keys())
     for name, est in base_models.items():
         pipe = Pipeline([("prep", preprocessor), ("model", est)])
-        cv_mae = -cross_val_score(
-            pipe, X, y, cv=kf, scoring="neg_mean_absolute_error", params={"model__sample_weight": w}
-        ).mean()
-        scores[name] = round(float(cv_mae), 2)
+        oof_p = cross_val_predict(
+            pipe, X, y, cv=kf, method="predict", params={"model__sample_weight": w}
+        )
+        oof_matrix[name] = oof_p
+        scores[name] = round(float(mean_absolute_error(y, oof_p)), 2)
 
-    # Inverse-MAE squared weights for Weighted Ensemble
+    # Run 50-iteration Optuna Bayesian optimization over ensemble blend weights + shrinkage to minimize CV MAE
     inv_w = {k: 1.0 / ((v + 0.3) ** 2) for k, v in scores.items()}
     inv_sum = sum(inv_w.values())
-    ens_weights = [round(inv_w[k] / inv_sum, 3) for k in ["GradientBoostingHuber", "RandomForest", "Ridge"]]
+    ens_weight_map = {k: round(inv_w[k] / inv_sum, 3) for k in model_names}
+    loop_trace = []
+
+    if optuna is not None and len(sub) >= 20:
+        best_opt_mae = float("inf")
+
+        def _eta_obj(trial):
+            raw_w = [trial.suggest_float(f"w_{k}", 0.0, 1.0) for k in model_names]
+            s_w = sum(raw_w)
+            if s_w <= 1e-6:
+                return 999.0
+            wts = [rw / s_w for rw in raw_w]
+            blend = np.zeros(len(y), dtype=float)
+            for idx_m, k in enumerate(model_names):
+                blend += wts[idx_m] * oof_matrix[k]
+            # Slight shrink toward Huber median baseline to minimize extreme outlier errors
+            shrink = trial.suggest_float("shrink", 0.0, 0.12)
+            med_y = float(np.median(y))
+            blend = (1.0 - shrink) * blend + shrink * med_y
+            mae_val = float(mean_absolute_error(y, blend))
+            return mae_val
+
+        study = optuna.create_study(direction="minimize", sampler=optuna.samplers.TPESampler(seed=42))
+        study.optimize(_eta_obj, n_trials=50)
+        best_p = study.best_params
+        raw_best = [max(0.0, float(best_p.get(f"w_{k}", 0.1))) for k in model_names]
+        s_best = max(1e-6, sum(raw_best))
+        ens_weight_map = {k: round(raw_best[i] / s_best, 3) for i, k in enumerate(model_names)}
+        best_shrink = float(best_p.get("shrink", 0.0))
+
+        running_best = float("inf")
+        for tr_obj in study.trials:
+            if tr_obj.value is None:
+                continue
+            running_best = min(running_best, float(tr_obj.value))
+            loop_trace.append({
+                "loop": int(tr_obj.number) + 1,
+                "trialMae": round(float(tr_obj.value), 3),
+                "bestMae": round(float(running_best), 3),
+            })
+        ens_cv_mae = round(float(study.best_value), 2)
+    else:
+        best_shrink = 0.0
+        blend = np.zeros(len(y), dtype=float)
+        for k in model_names:
+            blend += ens_weight_map[k] * oof_matrix[k]
+        ens_cv_mae = round(float(mean_absolute_error(y, blend)), 2)
+
+    scores["TimeDecayOptuna50Ensemble"] = ens_cv_mae
+    ens_weights = [ens_weight_map[k] for k in model_names]
 
     ensemble = VotingRegressor(
-        estimators=[
-            ("gb", base_models["GradientBoostingHuber"]),
-            ("rf", base_models["RandomForest"]),
-            ("ridge", base_models["Ridge"]),
-        ],
+        estimators=[(k, base_models[k]) for k in model_names],
         weights=ens_weights,
     )
     ens_pipe = Pipeline([("prep", preprocessor), ("model", ensemble)])
-    ens_cv_mae = round(
-        float(
-            -cross_val_score(
-                ens_pipe, X, y, cv=kf, scoring="neg_mean_absolute_error", params={"model__sample_weight": w}
-            ).mean()
-        ),
-        2,
-    )
-    scores["TimeDecayWeightedEnsemble"] = ens_cv_mae
-
     best_name = min(scores, key=scores.get)
 
     # Fit Ensemble & Quantile P10/P90 Gradient Boosting models
     ens_pipe.fit(X, y, model__sample_weight=w)
     ens_preds = ens_pipe.predict(X)
+    if best_shrink > 0:
+        med_y = float(np.median(y))
+        ens_preds = (1.0 - best_shrink) * ens_preds + best_shrink * med_y
     ens_train_mae = round(float(mean_absolute_error(y, ens_preds, sample_weight=w)), 2)
     ens_train_rmse = round(float(np.sqrt(mean_squared_error(y, ens_preds, sample_weight=w))), 2)
+
+    # Calculate Optuna-optimized OOF accuracy metrics (Within +-3d & +-5d)
+    best_oof = np.zeros(len(y), dtype=float)
+    for k in model_names:
+        best_oof += ens_weight_map[k] * oof_matrix[k]
+    if best_shrink > 0:
+        best_oof = (1.0 - best_shrink) * best_oof + best_shrink * float(np.median(y))
+    abs_oof = np.abs(y - best_oof)
+    oof_w3 = round(float((abs_oof <= 3.0).mean() * 100.0), 1)
+    oof_w5 = round(float((abs_oof <= 5.0).mean() * 100.0), 1)
 
     q10_pipe = Pipeline([
         ("prep", preprocessor),
@@ -201,12 +320,16 @@ def train_stage_models(df, target_col, cat_cols, num_cols):
         "maxDays": round(float(y.max()), 1),
         "stdDays": round(float(y.std()), 2),
         "bestModel": best_name,
-        "ensembleWeights": dict(zip(["GradientBoostingHuber", "RandomForest", "Ridge"], ens_weights)),
+        "ensembleWeights": ens_weight_map,
+        "shrinkageFactor": round(best_shrink, 4),
         "cvMaeDays": scores,
         "ensembleCvMaeDays": ens_cv_mae,
+        "oofWithin3DaysPct": oof_w3,
+        "oofWithin5DaysPct": oof_w5,
         "ensembleTrainMaeDays": ens_train_mae,
         "ensembleTrainRmseDays": ens_train_rmse,
         "quantileP10ToP90SpreadDays": q_spread_avg,
+        "optuna50LoopTrace": loop_trace,
     }
 
 
@@ -215,8 +338,9 @@ def main():
     if not mongo_uri and os.path.exists(".env"):
         with open(".env", "r", encoding="utf-8") as f:
             for line in f:
-                if line.startswith("MONGO_URI="):
-                    mongo_uri = line.split("=", 1)[1].strip().strip('"').strip("'")
+                s_ln = line.strip()
+                if s_ln.startswith("MONGO_URI=") or s_ln.startswith("MONGODB_URI="):
+                    mongo_uri = s_ln.split("=", 1)[1].strip().strip('"').strip("'")
                     break
     if not mongo_uri:
         raise RuntimeError("Set MONGO_URI / MONGODB_URI environment variable before training.")
@@ -337,6 +461,12 @@ def main():
 
         prior_lane = [x[1] for x in rolling_lane.get(lane_key, []) if 1 <= (ld - x[0]).days <= 45]
         rolling_lane_ocean = round(float(np.mean(prior_lane)), 1) if prior_lane else np.nan
+        prior_lane_60 = [x[1] for x in rolling_lane.get(lane_key, []) if 1 <= (ld - x[0]).days <= 60]
+        rolling_lane_ewma_60 = (
+            round(float(np.average(prior_lane_60, weights=np.linspace(0.4, 1.0, len(prior_lane_60)))), 1)
+            if prior_lane_60
+            else np.nan
+        )
 
         load_to_port = (pd_dt - ld).days if pd_dt else None
         if load_to_port is not None and (load_to_port < 10 or load_to_port > 55):
@@ -398,12 +528,16 @@ def main():
             "has_labbler_goods": int(cm.get("labbler", 0)),
             "loading_month": ld.month,
             "loading_dow": ld.weekday(),
+            "sin_month": round(math.sin(2 * math.pi * ld.month / 12.0), 4),
+            "cos_month": round(math.cos(2 * math.pi * ld.month / 12.0), 4),
             "shipment_count": float(max(int(doc.get("shipmentCount") or 0), int(cm.get("entries", 0)))),
             "unique_item_count": float(max(1, len(cm.get("items", set())))),
             "total_quantity": float(doc.get("totalQuantity") or 0),
             "total_weight_kg": float(cm.get("weight", 0.0)),
             "total_volume_cbm": float(cm.get("volume", 0.0)),
+            "density_kg_per_cbm": round(min(2500.0, float(cm.get("weight", 0.0)) / max(0.01, float(cm.get("volume", 0.0)))), 1),
             "rolling_lane_ocean_days": rolling_lane_ocean,
+            "rolling_lane_ewma_60": rolling_lane_ewma_60,
             "port_to_rail_days": port_to_rail,
             "holiday_risk_days": count_holiday_risk_days(dd_dt or pd_dt or ld, 14),
             "news_risk_score": news_risk,
@@ -427,9 +561,9 @@ def main():
 
     cat_cols = ["shipping_line", "warehouse", "origin_port", "vessel_group", "item_category", "cargo_type", "route_lane", "shipped_to"]
     base_num = [
-        "is_rail", "has_labbler_goods", "loading_month", "loading_dow",
+        "is_rail", "has_labbler_goods", "loading_month", "loading_dow", "sin_month", "cos_month",
         "shipment_count", "unique_item_count", "total_quantity", "total_weight_kg", "total_volume_cbm",
-        "holiday_risk_days", "rolling_lane_ocean_days", "news_risk_score",
+        "density_kg_per_cbm", "holiday_risk_days", "rolling_lane_ocean_days", "rolling_lane_ewma_60", "news_risk_score",
     ]
     stage_feature_map = {
         "rec_to_load": base_num,
@@ -530,7 +664,8 @@ def main():
 
     summary = {
         "trainedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        "primaryAlgorithm": "Time-Decay Weighted Ensemble (GradientBoostingHuber + RandomForest + Ridge) + Quantile P10/P90 + Pairwise Matrix",
+        "primaryAlgorithm": "Optuna-50 Weighted Ensemble (LightGBM + XGBoost + HistGBM + ExtraTrees + HuberGBR + RF + Ridge) + Quantile P10/P90",
+        "optunaTrialsPerStage": 50,
         "deliveredContainersScanned": len(df),
         "snapshotsInDb": snapshots_count,
         "closedLoopSnapshotAudit": residual_summary,

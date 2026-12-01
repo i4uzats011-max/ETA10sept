@@ -1,8 +1,9 @@
 {
-  "trainedAt": "2026-12-01T04:30:00.772740Z",
-  "primaryAlgorithm": "Time-Decay Weighted Ensemble (GradientBoostingHuber + RandomForest + Ridge) + Quantile P10/P90 + Pairwise Matrix",
+  "trainedAt": "2026-12-01T18:58:56.171860Z",
+  "primaryAlgorithm": "Optuna-50 Weighted Ensemble (LightGBM + XGBoost + HistGBM + ExtraTrees + HuberGBR + RF + Ridge) + Quantile P10/P90",
+  "optunaTrialsPerStage": 50,
   "deliveredContainersScanned": 136,
-  "snapshotsInDb": 226,
+  "snapshotsInDb": 271,
   "closedLoopSnapshotAudit": {
     "labeledSnapshots": 135,
     "avgEtaErrorDays": 1.87,
@@ -16,22 +17,285 @@
       "minDays": 2.0,
       "maxDays": 88.0,
       "stdDays": 22.52,
-      "bestModel": "TimeDecayWeightedEnsemble",
+      "bestModel": "LightGBM",
       "ensembleWeights": {
-        "GradientBoostingHuber": 0.355,
-        "RandomForest": 0.326,
-        "Ridge": 0.32
+        "GradientBoostingHuber": 0.034,
+        "HistGradientBoosting": 0.188,
+        "ExtraTrees": 0.186,
+        "RandomForest": 0.083,
+        "Ridge": 0.177,
+        "LightGBM": 0.225,
+        "XGBoost": 0.106
       },
+      "shrinkageFactor": 0.115,
       "cvMaeDays": {
-        "GradientBoostingHuber": 15.73,
-        "RandomForest": 16.43,
-        "Ridge": 16.58,
-        "TimeDecayWeightedEnsemble": 15.63
+        "GradientBoostingHuber": 16.66,
+        "HistGradientBoosting": 15.69,
+        "ExtraTrees": 16.0,
+        "RandomForest": 16.89,
+        "Ridge": 16.77,
+        "LightGBM": 15.35,
+        "XGBoost": 15.89,
+        "TimeDecayOptuna50Ensemble": 15.43
       },
-      "ensembleCvMaeDays": 15.63,
-      "ensembleTrainMaeDays": 7.54,
-      "ensembleTrainRmseDays": 10.41,
-      "quantileP10ToP90SpreadDays": 50.29
+      "ensembleCvMaeDays": 15.43,
+      "oofWithin3DaysPct": 9.8,
+      "oofWithin5DaysPct": 21.1,
+      "ensembleTrainMaeDays": 9.04,
+      "ensembleTrainRmseDays": 14.19,
+      "quantileP10ToP90SpreadDays": 50.67,
+      "optuna50LoopTrace": [
+        {
+          "loop": 1,
+          "trialMae": 15.563,
+          "bestMae": 15.563
+        },
+        {
+          "loop": 2,
+          "trialMae": 15.783,
+          "bestMae": 15.563
+        },
+        {
+          "loop": 3,
+          "trialMae": 15.594,
+          "bestMae": 15.563
+        },
+        {
+          "loop": 4,
+          "trialMae": 15.682,
+          "bestMae": 15.563
+        },
+        {
+          "loop": 5,
+          "trialMae": 15.625,
+          "bestMae": 15.563
+        },
+        {
+          "loop": 6,
+          "trialMae": 15.615,
+          "bestMae": 15.563
+        },
+        {
+          "loop": 7,
+          "trialMae": 15.505,
+          "bestMae": 15.505
+        },
+        {
+          "loop": 8,
+          "trialMae": 15.636,
+          "bestMae": 15.505
+        },
+        {
+          "loop": 9,
+          "trialMae": 15.585,
+          "bestMae": 15.505
+        },
+        {
+          "loop": 10,
+          "trialMae": 15.651,
+          "bestMae": 15.505
+        },
+        {
+          "loop": 11,
+          "trialMae": 15.562,
+          "bestMae": 15.505
+        },
+        {
+          "loop": 12,
+          "trialMae": 15.492,
+          "bestMae": 15.492
+        },
+        {
+          "loop": 13,
+          "trialMae": 15.486,
+          "bestMae": 15.486
+        },
+        {
+          "loop": 14,
+          "trialMae": 15.493,
+          "bestMae": 15.486
+        },
+        {
+          "loop": 15,
+          "trialMae": 15.489,
+          "bestMae": 15.486
+        },
+        {
+          "loop": 16,
+          "trialMae": 15.498,
+          "bestMae": 15.486
+        },
+        {
+          "loop": 17,
+          "trialMae": 15.484,
+          "bestMae": 15.484
+        },
+        {
+          "loop": 18,
+          "trialMae": 15.496,
+          "bestMae": 15.484
+        },
+        {
+          "loop": 19,
+          "trialMae": 15.473,
+          "bestMae": 15.473
+        },
+        {
+          "loop": 20,
+          "trialMae": 15.496,
+          "bestMae": 15.473
+        },
+        {
+          "loop": 21,
+          "trialMae": 15.511,
+          "bestMae": 15.473
+        },
+        {
+          "loop": 22,
+          "trialMae": 15.491,
+          "bestMae": 15.473
+        },
+        {
+          "loop": 23,
+          "trialMae": 15.5,
+          "bestMae": 15.473
+        },
+        {
+          "loop": 24,
+          "trialMae": 15.482,
+          "bestMae": 15.473
+        },
+        {
+          "loop": 25,
+          "trialMae": 15.467,
+          "bestMae": 15.467
+        },
+        {
+          "loop": 26,
+          "trialMae": 15.511,
+          "bestMae": 15.467
+        },
+        {
+          "loop": 27,
+          "trialMae": 15.465,
+          "bestMae": 15.465
+        },
+        {
+          "loop": 28,
+          "trialMae": 15.482,
+          "bestMae": 15.465
+        },
+        {
+          "loop": 29,
+          "trialMae": 15.478,
+          "bestMae": 15.465
+        },
+        {
+          "loop": 30,
+          "trialMae": 15.501,
+          "bestMae": 15.465
+        },
+        {
+          "loop": 31,
+          "trialMae": 15.489,
+          "bestMae": 15.465
+        },
+        {
+          "loop": 32,
+          "trialMae": 15.483,
+          "bestMae": 15.465
+        },
+        {
+          "loop": 33,
+          "trialMae": 15.479,
+          "bestMae": 15.465
+        },
+        {
+          "loop": 34,
+          "trialMae": 15.461,
+          "bestMae": 15.461
+        },
+        {
+          "loop": 35,
+          "trialMae": 15.463,
+          "bestMae": 15.461
+        },
+        {
+          "loop": 36,
+          "trialMae": 15.48,
+          "bestMae": 15.461
+        },
+        {
+          "loop": 37,
+          "trialMae": 15.47,
+          "bestMae": 15.461
+        },
+        {
+          "loop": 38,
+          "trialMae": 15.448,
+          "bestMae": 15.448
+        },
+        {
+          "loop": 39,
+          "trialMae": 15.466,
+          "bestMae": 15.448
+        },
+        {
+          "loop": 40,
+          "trialMae": 15.453,
+          "bestMae": 15.448
+        },
+        {
+          "loop": 41,
+          "trialMae": 15.468,
+          "bestMae": 15.448
+        },
+        {
+          "loop": 42,
+          "trialMae": 15.43,
+          "bestMae": 15.43
+        },
+        {
+          "loop": 43,
+          "trialMae": 15.45,
+          "bestMae": 15.43
+        },
+        {
+          "loop": 44,
+          "trialMae": 15.45,
+          "bestMae": 15.43
+        },
+        {
+          "loop": 45,
+          "trialMae": 15.455,
+          "bestMae": 15.43
+        },
+        {
+          "loop": 46,
+          "trialMae": 15.449,
+          "bestMae": 15.43
+        },
+        {
+          "loop": 47,
+          "trialMae": 15.458,
+          "bestMae": 15.43
+        },
+        {
+          "loop": 48,
+          "trialMae": 15.451,
+          "bestMae": 15.43
+        },
+        {
+          "loop": 49,
+          "trialMae": 15.46,
+          "bestMae": 15.43
+        },
+        {
+          "loop": 50,
+          "trialMae": 15.468,
+          "bestMae": 15.43
+        }
+      ]
     },
     "load_to_port": {
       "samples": 136,
@@ -39,22 +303,285 @@
       "minDays": 14.0,
       "maxDays": 54.0,
       "stdDays": 8.95,
-      "bestModel": "TimeDecayWeightedEnsemble",
+      "bestModel": "TimeDecayOptuna50Ensemble",
       "ensembleWeights": {
-        "GradientBoostingHuber": 0.33,
-        "RandomForest": 0.327,
-        "Ridge": 0.342
+        "GradientBoostingHuber": 0.185,
+        "HistGradientBoosting": 0.118,
+        "ExtraTrees": 0.24,
+        "RandomForest": 0.034,
+        "Ridge": 0.383,
+        "LightGBM": 0.007,
+        "XGBoost": 0.034
       },
+      "shrinkageFactor": 0.006,
       "cvMaeDays": {
-        "GradientBoostingHuber": 6.41,
-        "RandomForest": 6.44,
-        "Ridge": 6.29,
-        "TimeDecayWeightedEnsemble": 6.26
+        "GradientBoostingHuber": 6.45,
+        "HistGradientBoosting": 6.5,
+        "ExtraTrees": 6.7,
+        "RandomForest": 6.67,
+        "Ridge": 6.35,
+        "LightGBM": 6.57,
+        "XGBoost": 6.89,
+        "TimeDecayOptuna50Ensemble": 6.28
       },
-      "ensembleCvMaeDays": 6.26,
-      "ensembleTrainMaeDays": 3.24,
-      "ensembleTrainRmseDays": 4.45,
-      "quantileP10ToP90SpreadDays": 19.61
+      "ensembleCvMaeDays": 6.28,
+      "oofWithin3DaysPct": 36.0,
+      "oofWithin5DaysPct": 44.9,
+      "ensembleTrainMaeDays": 3.63,
+      "ensembleTrainRmseDays": 4.97,
+      "quantileP10ToP90SpreadDays": 19.41,
+      "optuna50LoopTrace": [
+        {
+          "loop": 1,
+          "trialMae": 6.442,
+          "bestMae": 6.442
+        },
+        {
+          "loop": 2,
+          "trialMae": 6.421,
+          "bestMae": 6.421
+        },
+        {
+          "loop": 3,
+          "trialMae": 6.384,
+          "bestMae": 6.384
+        },
+        {
+          "loop": 4,
+          "trialMae": 6.451,
+          "bestMae": 6.384
+        },
+        {
+          "loop": 5,
+          "trialMae": 6.462,
+          "bestMae": 6.384
+        },
+        {
+          "loop": 6,
+          "trialMae": 6.513,
+          "bestMae": 6.384
+        },
+        {
+          "loop": 7,
+          "trialMae": 6.446,
+          "bestMae": 6.384
+        },
+        {
+          "loop": 8,
+          "trialMae": 6.551,
+          "bestMae": 6.384
+        },
+        {
+          "loop": 9,
+          "trialMae": 6.528,
+          "bestMae": 6.384
+        },
+        {
+          "loop": 10,
+          "trialMae": 6.388,
+          "bestMae": 6.384
+        },
+        {
+          "loop": 11,
+          "trialMae": 6.364,
+          "bestMae": 6.364
+        },
+        {
+          "loop": 12,
+          "trialMae": 6.419,
+          "bestMae": 6.364
+        },
+        {
+          "loop": 13,
+          "trialMae": 6.431,
+          "bestMae": 6.364
+        },
+        {
+          "loop": 14,
+          "trialMae": 6.386,
+          "bestMae": 6.364
+        },
+        {
+          "loop": 15,
+          "trialMae": 6.339,
+          "bestMae": 6.339
+        },
+        {
+          "loop": 16,
+          "trialMae": 6.304,
+          "bestMae": 6.304
+        },
+        {
+          "loop": 17,
+          "trialMae": 6.306,
+          "bestMae": 6.304
+        },
+        {
+          "loop": 18,
+          "trialMae": 6.287,
+          "bestMae": 6.287
+        },
+        {
+          "loop": 19,
+          "trialMae": 6.344,
+          "bestMae": 6.287
+        },
+        {
+          "loop": 20,
+          "trialMae": 6.325,
+          "bestMae": 6.287
+        },
+        {
+          "loop": 21,
+          "trialMae": 6.327,
+          "bestMae": 6.287
+        },
+        {
+          "loop": 22,
+          "trialMae": 6.344,
+          "bestMae": 6.287
+        },
+        {
+          "loop": 23,
+          "trialMae": 6.328,
+          "bestMae": 6.287
+        },
+        {
+          "loop": 24,
+          "trialMae": 6.339,
+          "bestMae": 6.287
+        },
+        {
+          "loop": 25,
+          "trialMae": 6.282,
+          "bestMae": 6.282
+        },
+        {
+          "loop": 26,
+          "trialMae": 6.278,
+          "bestMae": 6.278
+        },
+        {
+          "loop": 27,
+          "trialMae": 6.298,
+          "bestMae": 6.278
+        },
+        {
+          "loop": 28,
+          "trialMae": 6.282,
+          "bestMae": 6.278
+        },
+        {
+          "loop": 29,
+          "trialMae": 6.319,
+          "bestMae": 6.278
+        },
+        {
+          "loop": 30,
+          "trialMae": 6.302,
+          "bestMae": 6.278
+        },
+        {
+          "loop": 31,
+          "trialMae": 6.302,
+          "bestMae": 6.278
+        },
+        {
+          "loop": 32,
+          "trialMae": 6.303,
+          "bestMae": 6.278
+        },
+        {
+          "loop": 33,
+          "trialMae": 6.288,
+          "bestMae": 6.278
+        },
+        {
+          "loop": 34,
+          "trialMae": 6.276,
+          "bestMae": 6.276
+        },
+        {
+          "loop": 35,
+          "trialMae": 6.302,
+          "bestMae": 6.276
+        },
+        {
+          "loop": 36,
+          "trialMae": 6.283,
+          "bestMae": 6.276
+        },
+        {
+          "loop": 37,
+          "trialMae": 6.29,
+          "bestMae": 6.276
+        },
+        {
+          "loop": 38,
+          "trialMae": 6.287,
+          "bestMae": 6.276
+        },
+        {
+          "loop": 39,
+          "trialMae": 6.286,
+          "bestMae": 6.276
+        },
+        {
+          "loop": 40,
+          "trialMae": 6.319,
+          "bestMae": 6.276
+        },
+        {
+          "loop": 41,
+          "trialMae": 6.296,
+          "bestMae": 6.276
+        },
+        {
+          "loop": 42,
+          "trialMae": 6.311,
+          "bestMae": 6.276
+        },
+        {
+          "loop": 43,
+          "trialMae": 6.299,
+          "bestMae": 6.276
+        },
+        {
+          "loop": 44,
+          "trialMae": 6.282,
+          "bestMae": 6.276
+        },
+        {
+          "loop": 45,
+          "trialMae": 6.288,
+          "bestMae": 6.276
+        },
+        {
+          "loop": 46,
+          "trialMae": 6.285,
+          "bestMae": 6.276
+        },
+        {
+          "loop": 47,
+          "trialMae": 6.288,
+          "bestMae": 6.276
+        },
+        {
+          "loop": 48,
+          "trialMae": 6.298,
+          "bestMae": 6.276
+        },
+        {
+          "loop": 49,
+          "trialMae": 6.292,
+          "bestMae": 6.276
+        },
+        {
+          "loop": 50,
+          "trialMae": 6.292,
+          "bestMae": 6.276
+        }
+      ]
     },
     "port_to_dry": {
       "samples": 135,
@@ -62,22 +589,285 @@
       "minDays": 0.0,
       "maxDays": 21.0,
       "stdDays": 2.97,
-      "bestModel": "TimeDecayWeightedEnsemble",
+      "bestModel": "TimeDecayOptuna50Ensemble",
       "ensembleWeights": {
-        "GradientBoostingHuber": 0.32,
-        "RandomForest": 0.362,
-        "Ridge": 0.318
+        "GradientBoostingHuber": 0.011,
+        "HistGradientBoosting": 0.059,
+        "ExtraTrees": 0.21,
+        "RandomForest": 0.147,
+        "Ridge": 0.169,
+        "LightGBM": 0.219,
+        "XGBoost": 0.185
       },
+      "shrinkageFactor": 0.116,
       "cvMaeDays": {
-        "GradientBoostingHuber": 2.04,
-        "RandomForest": 1.9,
-        "Ridge": 2.05,
-        "TimeDecayWeightedEnsemble": 1.89
+        "GradientBoostingHuber": 2.13,
+        "HistGradientBoosting": 2.05,
+        "ExtraTrees": 2.0,
+        "RandomForest": 1.98,
+        "Ridge": 2.11,
+        "LightGBM": 2.03,
+        "XGBoost": 1.96,
+        "TimeDecayOptuna50Ensemble": 1.85
       },
-      "ensembleCvMaeDays": 1.89,
-      "ensembleTrainMaeDays": 0.95,
-      "ensembleTrainRmseDays": 1.44,
-      "quantileP10ToP90SpreadDays": 4.86
+      "ensembleCvMaeDays": 1.85,
+      "oofWithin3DaysPct": 80.0,
+      "oofWithin5DaysPct": 91.9,
+      "ensembleTrainMaeDays": 1.18,
+      "ensembleTrainRmseDays": 1.94,
+      "quantileP10ToP90SpreadDays": 4.89,
+      "optuna50LoopTrace": [
+        {
+          "loop": 1,
+          "trialMae": 1.882,
+          "bestMae": 1.882
+        },
+        {
+          "loop": 2,
+          "trialMae": 1.92,
+          "bestMae": 1.882
+        },
+        {
+          "loop": 3,
+          "trialMae": 1.898,
+          "bestMae": 1.882
+        },
+        {
+          "loop": 4,
+          "trialMae": 1.911,
+          "bestMae": 1.882
+        },
+        {
+          "loop": 5,
+          "trialMae": 1.88,
+          "bestMae": 1.88
+        },
+        {
+          "loop": 6,
+          "trialMae": 1.903,
+          "bestMae": 1.88
+        },
+        {
+          "loop": 7,
+          "trialMae": 1.862,
+          "bestMae": 1.862
+        },
+        {
+          "loop": 8,
+          "trialMae": 1.885,
+          "bestMae": 1.862
+        },
+        {
+          "loop": 9,
+          "trialMae": 1.928,
+          "bestMae": 1.862
+        },
+        {
+          "loop": 10,
+          "trialMae": 1.899,
+          "bestMae": 1.862
+        },
+        {
+          "loop": 11,
+          "trialMae": 1.868,
+          "bestMae": 1.862
+        },
+        {
+          "loop": 12,
+          "trialMae": 1.856,
+          "bestMae": 1.856
+        },
+        {
+          "loop": 13,
+          "trialMae": 1.86,
+          "bestMae": 1.856
+        },
+        {
+          "loop": 14,
+          "trialMae": 1.865,
+          "bestMae": 1.856
+        },
+        {
+          "loop": 15,
+          "trialMae": 1.855,
+          "bestMae": 1.855
+        },
+        {
+          "loop": 16,
+          "trialMae": 1.856,
+          "bestMae": 1.855
+        },
+        {
+          "loop": 17,
+          "trialMae": 1.867,
+          "bestMae": 1.855
+        },
+        {
+          "loop": 18,
+          "trialMae": 1.868,
+          "bestMae": 1.855
+        },
+        {
+          "loop": 19,
+          "trialMae": 1.868,
+          "bestMae": 1.855
+        },
+        {
+          "loop": 20,
+          "trialMae": 1.857,
+          "bestMae": 1.855
+        },
+        {
+          "loop": 21,
+          "trialMae": 1.855,
+          "bestMae": 1.855
+        },
+        {
+          "loop": 22,
+          "trialMae": 1.862,
+          "bestMae": 1.855
+        },
+        {
+          "loop": 23,
+          "trialMae": 1.854,
+          "bestMae": 1.854
+        },
+        {
+          "loop": 24,
+          "trialMae": 1.855,
+          "bestMae": 1.854
+        },
+        {
+          "loop": 25,
+          "trialMae": 1.857,
+          "bestMae": 1.854
+        },
+        {
+          "loop": 26,
+          "trialMae": 1.863,
+          "bestMae": 1.854
+        },
+        {
+          "loop": 27,
+          "trialMae": 1.857,
+          "bestMae": 1.854
+        },
+        {
+          "loop": 28,
+          "trialMae": 1.855,
+          "bestMae": 1.854
+        },
+        {
+          "loop": 29,
+          "trialMae": 1.863,
+          "bestMae": 1.854
+        },
+        {
+          "loop": 30,
+          "trialMae": 1.857,
+          "bestMae": 1.854
+        },
+        {
+          "loop": 31,
+          "trialMae": 1.855,
+          "bestMae": 1.854
+        },
+        {
+          "loop": 32,
+          "trialMae": 1.859,
+          "bestMae": 1.854
+        },
+        {
+          "loop": 33,
+          "trialMae": 1.861,
+          "bestMae": 1.854
+        },
+        {
+          "loop": 34,
+          "trialMae": 1.862,
+          "bestMae": 1.854
+        },
+        {
+          "loop": 35,
+          "trialMae": 1.857,
+          "bestMae": 1.854
+        },
+        {
+          "loop": 36,
+          "trialMae": 1.857,
+          "bestMae": 1.854
+        },
+        {
+          "loop": 37,
+          "trialMae": 1.859,
+          "bestMae": 1.854
+        },
+        {
+          "loop": 38,
+          "trialMae": 1.857,
+          "bestMae": 1.854
+        },
+        {
+          "loop": 39,
+          "trialMae": 1.856,
+          "bestMae": 1.854
+        },
+        {
+          "loop": 40,
+          "trialMae": 1.853,
+          "bestMae": 1.853
+        },
+        {
+          "loop": 41,
+          "trialMae": 1.856,
+          "bestMae": 1.853
+        },
+        {
+          "loop": 42,
+          "trialMae": 1.852,
+          "bestMae": 1.852
+        },
+        {
+          "loop": 43,
+          "trialMae": 1.853,
+          "bestMae": 1.852
+        },
+        {
+          "loop": 44,
+          "trialMae": 1.855,
+          "bestMae": 1.852
+        },
+        {
+          "loop": 45,
+          "trialMae": 1.856,
+          "bestMae": 1.852
+        },
+        {
+          "loop": 46,
+          "trialMae": 1.854,
+          "bestMae": 1.852
+        },
+        {
+          "loop": 47,
+          "trialMae": 1.86,
+          "bestMae": 1.852
+        },
+        {
+          "loop": 48,
+          "trialMae": 1.854,
+          "bestMae": 1.852
+        },
+        {
+          "loop": 49,
+          "trialMae": 1.856,
+          "bestMae": 1.852
+        },
+        {
+          "loop": 50,
+          "trialMae": 1.854,
+          "bestMae": 1.852
+        }
+      ]
     },
     "port_to_deliv": {
       "samples": 136,
@@ -85,22 +875,285 @@
       "minDays": 2.0,
       "maxDays": 45.0,
       "stdDays": 7.55,
-      "bestModel": "GradientBoostingHuber",
+      "bestModel": "TimeDecayOptuna50Ensemble",
       "ensembleWeights": {
-        "GradientBoostingHuber": 0.39,
-        "RandomForest": 0.331,
-        "Ridge": 0.279
+        "GradientBoostingHuber": 0.276,
+        "HistGradientBoosting": 0.27,
+        "ExtraTrees": 0.048,
+        "RandomForest": 0.222,
+        "Ridge": 0.113,
+        "LightGBM": 0.064,
+        "XGBoost": 0.007
       },
+      "shrinkageFactor": 0.0005,
       "cvMaeDays": {
-        "GradientBoostingHuber": 2.83,
-        "RandomForest": 3.1,
-        "Ridge": 3.4,
-        "TimeDecayWeightedEnsemble": 2.91
+        "GradientBoostingHuber": 2.88,
+        "HistGradientBoosting": 3.02,
+        "ExtraTrees": 3.28,
+        "RandomForest": 3.05,
+        "Ridge": 3.52,
+        "LightGBM": 3.19,
+        "XGBoost": 3.58,
+        "TimeDecayOptuna50Ensemble": 2.84
       },
-      "ensembleCvMaeDays": 2.91,
-      "ensembleTrainMaeDays": 1.33,
-      "ensembleTrainRmseDays": 2.88,
-      "quantileP10ToP90SpreadDays": 10.09
+      "ensembleCvMaeDays": 2.84,
+      "oofWithin3DaysPct": 74.3,
+      "oofWithin5DaysPct": 87.5,
+      "ensembleTrainMaeDays": 1.42,
+      "ensembleTrainRmseDays": 3.4,
+      "quantileP10ToP90SpreadDays": 10.18,
+      "optuna50LoopTrace": [
+        {
+          "loop": 1,
+          "trialMae": 2.998,
+          "bestMae": 2.998
+        },
+        {
+          "loop": 2,
+          "trialMae": 2.925,
+          "bestMae": 2.925
+        },
+        {
+          "loop": 3,
+          "trialMae": 2.999,
+          "bestMae": 2.925
+        },
+        {
+          "loop": 4,
+          "trialMae": 2.975,
+          "bestMae": 2.925
+        },
+        {
+          "loop": 5,
+          "trialMae": 3.005,
+          "bestMae": 2.925
+        },
+        {
+          "loop": 6,
+          "trialMae": 2.999,
+          "bestMae": 2.925
+        },
+        {
+          "loop": 7,
+          "trialMae": 3.082,
+          "bestMae": 2.925
+        },
+        {
+          "loop": 8,
+          "trialMae": 3.157,
+          "bestMae": 2.925
+        },
+        {
+          "loop": 9,
+          "trialMae": 3.025,
+          "bestMae": 2.925
+        },
+        {
+          "loop": 10,
+          "trialMae": 2.988,
+          "bestMae": 2.925
+        },
+        {
+          "loop": 11,
+          "trialMae": 3.063,
+          "bestMae": 2.925
+        },
+        {
+          "loop": 12,
+          "trialMae": 2.951,
+          "bestMae": 2.925
+        },
+        {
+          "loop": 13,
+          "trialMae": 2.965,
+          "bestMae": 2.925
+        },
+        {
+          "loop": 14,
+          "trialMae": 2.924,
+          "bestMae": 2.924
+        },
+        {
+          "loop": 15,
+          "trialMae": 2.957,
+          "bestMae": 2.924
+        },
+        {
+          "loop": 16,
+          "trialMae": 2.94,
+          "bestMae": 2.924
+        },
+        {
+          "loop": 17,
+          "trialMae": 2.944,
+          "bestMae": 2.924
+        },
+        {
+          "loop": 18,
+          "trialMae": 2.94,
+          "bestMae": 2.924
+        },
+        {
+          "loop": 19,
+          "trialMae": 2.876,
+          "bestMae": 2.876
+        },
+        {
+          "loop": 20,
+          "trialMae": 2.948,
+          "bestMae": 2.876
+        },
+        {
+          "loop": 21,
+          "trialMae": 2.905,
+          "bestMae": 2.876
+        },
+        {
+          "loop": 22,
+          "trialMae": 2.9,
+          "bestMae": 2.876
+        },
+        {
+          "loop": 23,
+          "trialMae": 2.904,
+          "bestMae": 2.876
+        },
+        {
+          "loop": 24,
+          "trialMae": 2.893,
+          "bestMae": 2.876
+        },
+        {
+          "loop": 25,
+          "trialMae": 2.864,
+          "bestMae": 2.864
+        },
+        {
+          "loop": 26,
+          "trialMae": 2.885,
+          "bestMae": 2.864
+        },
+        {
+          "loop": 27,
+          "trialMae": 2.873,
+          "bestMae": 2.864
+        },
+        {
+          "loop": 28,
+          "trialMae": 2.882,
+          "bestMae": 2.864
+        },
+        {
+          "loop": 29,
+          "trialMae": 2.903,
+          "bestMae": 2.864
+        },
+        {
+          "loop": 30,
+          "trialMae": 2.855,
+          "bestMae": 2.855
+        },
+        {
+          "loop": 31,
+          "trialMae": 2.872,
+          "bestMae": 2.855
+        },
+        {
+          "loop": 32,
+          "trialMae": 2.857,
+          "bestMae": 2.855
+        },
+        {
+          "loop": 33,
+          "trialMae": 2.874,
+          "bestMae": 2.855
+        },
+        {
+          "loop": 34,
+          "trialMae": 2.883,
+          "bestMae": 2.855
+        },
+        {
+          "loop": 35,
+          "trialMae": 2.865,
+          "bestMae": 2.855
+        },
+        {
+          "loop": 36,
+          "trialMae": 2.865,
+          "bestMae": 2.855
+        },
+        {
+          "loop": 37,
+          "trialMae": 2.864,
+          "bestMae": 2.855
+        },
+        {
+          "loop": 38,
+          "trialMae": 2.862,
+          "bestMae": 2.855
+        },
+        {
+          "loop": 39,
+          "trialMae": 2.876,
+          "bestMae": 2.855
+        },
+        {
+          "loop": 40,
+          "trialMae": 2.88,
+          "bestMae": 2.855
+        },
+        {
+          "loop": 41,
+          "trialMae": 2.855,
+          "bestMae": 2.855
+        },
+        {
+          "loop": 42,
+          "trialMae": 2.871,
+          "bestMae": 2.855
+        },
+        {
+          "loop": 43,
+          "trialMae": 2.843,
+          "bestMae": 2.843
+        },
+        {
+          "loop": 44,
+          "trialMae": 2.863,
+          "bestMae": 2.843
+        },
+        {
+          "loop": 45,
+          "trialMae": 2.863,
+          "bestMae": 2.843
+        },
+        {
+          "loop": 46,
+          "trialMae": 2.87,
+          "bestMae": 2.843
+        },
+        {
+          "loop": 47,
+          "trialMae": 2.865,
+          "bestMae": 2.843
+        },
+        {
+          "loop": 48,
+          "trialMae": 2.855,
+          "bestMae": 2.843
+        },
+        {
+          "loop": 49,
+          "trialMae": 2.858,
+          "bestMae": 2.843
+        },
+        {
+          "loop": 50,
+          "trialMae": 2.857,
+          "bestMae": 2.843
+        }
+      ]
     },
     "sea_clearance_buffer": {
       "samples": 35,
@@ -108,22 +1161,285 @@
       "minDays": 2.0,
       "maxDays": 45.0,
       "stdDays": 7.52,
-      "bestModel": "TimeDecayWeightedEnsemble",
+      "bestModel": "TimeDecayOptuna50Ensemble",
       "ensembleWeights": {
-        "GradientBoostingHuber": 0.337,
-        "RandomForest": 0.323,
-        "Ridge": 0.341
+        "GradientBoostingHuber": 0.024,
+        "HistGradientBoosting": 0.212,
+        "ExtraTrees": 0.128,
+        "RandomForest": 0.043,
+        "Ridge": 0.379,
+        "LightGBM": 0.213,
+        "XGBoost": 0.001
       },
+      "shrinkageFactor": 0.0995,
       "cvMaeDays": {
-        "GradientBoostingHuber": 4.9,
-        "RandomForest": 5.01,
-        "Ridge": 4.87,
-        "TimeDecayWeightedEnsemble": 4.57
+        "GradientBoostingHuber": 4.97,
+        "HistGradientBoosting": 4.48,
+        "ExtraTrees": 5.34,
+        "RandomForest": 4.74,
+        "Ridge": 4.66,
+        "LightGBM": 4.49,
+        "XGBoost": 4.82,
+        "TimeDecayOptuna50Ensemble": 4.26
       },
-      "ensembleCvMaeDays": 4.57,
-      "ensembleTrainMaeDays": 1.63,
-      "ensembleTrainRmseDays": 3.39,
-      "quantileP10ToP90SpreadDays": 12.58
+      "ensembleCvMaeDays": 4.26,
+      "oofWithin3DaysPct": 51.4,
+      "oofWithin5DaysPct": 71.4,
+      "ensembleTrainMaeDays": 2.34,
+      "ensembleTrainRmseDays": 4.82,
+      "quantileP10ToP90SpreadDays": 12.24,
+      "optuna50LoopTrace": [
+        {
+          "loop": 1,
+          "trialMae": 4.419,
+          "bestMae": 4.419
+        },
+        {
+          "loop": 2,
+          "trialMae": 4.458,
+          "bestMae": 4.419
+        },
+        {
+          "loop": 3,
+          "trialMae": 4.378,
+          "bestMae": 4.378
+        },
+        {
+          "loop": 4,
+          "trialMae": 4.409,
+          "bestMae": 4.378
+        },
+        {
+          "loop": 5,
+          "trialMae": 4.425,
+          "bestMae": 4.378
+        },
+        {
+          "loop": 6,
+          "trialMae": 4.428,
+          "bestMae": 4.378
+        },
+        {
+          "loop": 7,
+          "trialMae": 4.384,
+          "bestMae": 4.378
+        },
+        {
+          "loop": 8,
+          "trialMae": 4.389,
+          "bestMae": 4.378
+        },
+        {
+          "loop": 9,
+          "trialMae": 4.44,
+          "bestMae": 4.378
+        },
+        {
+          "loop": 10,
+          "trialMae": 4.39,
+          "bestMae": 4.378
+        },
+        {
+          "loop": 11,
+          "trialMae": 4.354,
+          "bestMae": 4.354
+        },
+        {
+          "loop": 12,
+          "trialMae": 4.42,
+          "bestMae": 4.354
+        },
+        {
+          "loop": 13,
+          "trialMae": 4.367,
+          "bestMae": 4.354
+        },
+        {
+          "loop": 14,
+          "trialMae": 4.44,
+          "bestMae": 4.354
+        },
+        {
+          "loop": 15,
+          "trialMae": 4.366,
+          "bestMae": 4.354
+        },
+        {
+          "loop": 16,
+          "trialMae": 4.345,
+          "bestMae": 4.345
+        },
+        {
+          "loop": 17,
+          "trialMae": 4.396,
+          "bestMae": 4.345
+        },
+        {
+          "loop": 18,
+          "trialMae": 4.36,
+          "bestMae": 4.345
+        },
+        {
+          "loop": 19,
+          "trialMae": 4.358,
+          "bestMae": 4.345
+        },
+        {
+          "loop": 20,
+          "trialMae": 4.362,
+          "bestMae": 4.345
+        },
+        {
+          "loop": 21,
+          "trialMae": 4.403,
+          "bestMae": 4.345
+        },
+        {
+          "loop": 22,
+          "trialMae": 4.368,
+          "bestMae": 4.345
+        },
+        {
+          "loop": 23,
+          "trialMae": 4.376,
+          "bestMae": 4.345
+        },
+        {
+          "loop": 24,
+          "trialMae": 4.352,
+          "bestMae": 4.345
+        },
+        {
+          "loop": 25,
+          "trialMae": 4.377,
+          "bestMae": 4.345
+        },
+        {
+          "loop": 26,
+          "trialMae": 4.326,
+          "bestMae": 4.326
+        },
+        {
+          "loop": 27,
+          "trialMae": 4.325,
+          "bestMae": 4.325
+        },
+        {
+          "loop": 28,
+          "trialMae": 4.307,
+          "bestMae": 4.307
+        },
+        {
+          "loop": 29,
+          "trialMae": 4.308,
+          "bestMae": 4.307
+        },
+        {
+          "loop": 30,
+          "trialMae": 4.328,
+          "bestMae": 4.307
+        },
+        {
+          "loop": 31,
+          "trialMae": 4.332,
+          "bestMae": 4.307
+        },
+        {
+          "loop": 32,
+          "trialMae": 4.313,
+          "bestMae": 4.307
+        },
+        {
+          "loop": 33,
+          "trialMae": 4.311,
+          "bestMae": 4.307
+        },
+        {
+          "loop": 34,
+          "trialMae": 4.309,
+          "bestMae": 4.307
+        },
+        {
+          "loop": 35,
+          "trialMae": 4.307,
+          "bestMae": 4.307
+        },
+        {
+          "loop": 36,
+          "trialMae": 4.288,
+          "bestMae": 4.288
+        },
+        {
+          "loop": 37,
+          "trialMae": 4.271,
+          "bestMae": 4.271
+        },
+        {
+          "loop": 38,
+          "trialMae": 4.305,
+          "bestMae": 4.271
+        },
+        {
+          "loop": 39,
+          "trialMae": 4.278,
+          "bestMae": 4.271
+        },
+        {
+          "loop": 40,
+          "trialMae": 4.293,
+          "bestMae": 4.271
+        },
+        {
+          "loop": 41,
+          "trialMae": 4.304,
+          "bestMae": 4.271
+        },
+        {
+          "loop": 42,
+          "trialMae": 4.273,
+          "bestMae": 4.271
+        },
+        {
+          "loop": 43,
+          "trialMae": 4.269,
+          "bestMae": 4.269
+        },
+        {
+          "loop": 44,
+          "trialMae": 4.274,
+          "bestMae": 4.269
+        },
+        {
+          "loop": 45,
+          "trialMae": 4.269,
+          "bestMae": 4.269
+        },
+        {
+          "loop": 46,
+          "trialMae": 4.275,
+          "bestMae": 4.269
+        },
+        {
+          "loop": 47,
+          "trialMae": 4.277,
+          "bestMae": 4.269
+        },
+        {
+          "loop": 48,
+          "trialMae": 4.275,
+          "bestMae": 4.269
+        },
+        {
+          "loop": 49,
+          "trialMae": 4.268,
+          "bestMae": 4.268
+        },
+        {
+          "loop": 50,
+          "trialMae": 4.263,
+          "bestMae": 4.263
+        }
+      ]
     },
     "dry_clearance_buffer": {
       "samples": 65,
@@ -131,22 +1447,285 @@
       "minDays": 0.0,
       "maxDays": 33.0,
       "stdDays": 7.2,
-      "bestModel": "RandomForest",
+      "bestModel": "LightGBM",
       "ensembleWeights": {
-        "GradientBoostingHuber": 0.323,
-        "RandomForest": 0.437,
-        "Ridge": 0.24
+        "GradientBoostingHuber": 0.058,
+        "HistGradientBoosting": 0.287,
+        "ExtraTrees": 0.21,
+        "RandomForest": 0.159,
+        "Ridge": 0.021,
+        "LightGBM": 0.251,
+        "XGBoost": 0.014
       },
+      "shrinkageFactor": 0.0982,
       "cvMaeDays": {
-        "GradientBoostingHuber": 3.26,
-        "RandomForest": 2.76,
-        "Ridge": 3.83,
-        "TimeDecayWeightedEnsemble": 2.97
+        "GradientBoostingHuber": 3.18,
+        "HistGradientBoosting": 2.56,
+        "ExtraTrees": 3.19,
+        "RandomForest": 3.23,
+        "Ridge": 3.84,
+        "LightGBM": 2.44,
+        "XGBoost": 4.67,
+        "TimeDecayOptuna50Ensemble": 2.59
       },
-      "ensembleCvMaeDays": 2.97,
-      "ensembleTrainMaeDays": 1.06,
-      "ensembleTrainRmseDays": 1.83,
-      "quantileP10ToP90SpreadDays": 10.79
+      "ensembleCvMaeDays": 2.59,
+      "oofWithin3DaysPct": 80.0,
+      "oofWithin5DaysPct": 86.2,
+      "ensembleTrainMaeDays": 1.54,
+      "ensembleTrainRmseDays": 3.46,
+      "quantileP10ToP90SpreadDays": 8.36,
+      "optuna50LoopTrace": [
+        {
+          "loop": 1,
+          "trialMae": 2.705,
+          "bestMae": 2.705
+        },
+        {
+          "loop": 2,
+          "trialMae": 2.923,
+          "bestMae": 2.705
+        },
+        {
+          "loop": 3,
+          "trialMae": 2.938,
+          "bestMae": 2.705
+        },
+        {
+          "loop": 4,
+          "trialMae": 2.991,
+          "bestMae": 2.705
+        },
+        {
+          "loop": 5,
+          "trialMae": 2.857,
+          "bestMae": 2.705
+        },
+        {
+          "loop": 6,
+          "trialMae": 2.774,
+          "bestMae": 2.705
+        },
+        {
+          "loop": 7,
+          "trialMae": 2.933,
+          "bestMae": 2.705
+        },
+        {
+          "loop": 8,
+          "trialMae": 3.317,
+          "bestMae": 2.705
+        },
+        {
+          "loop": 9,
+          "trialMae": 2.833,
+          "bestMae": 2.705
+        },
+        {
+          "loop": 10,
+          "trialMae": 2.931,
+          "bestMae": 2.705
+        },
+        {
+          "loop": 11,
+          "trialMae": 2.86,
+          "bestMae": 2.705
+        },
+        {
+          "loop": 12,
+          "trialMae": 2.817,
+          "bestMae": 2.705
+        },
+        {
+          "loop": 13,
+          "trialMae": 2.69,
+          "bestMae": 2.69
+        },
+        {
+          "loop": 14,
+          "trialMae": 2.709,
+          "bestMae": 2.69
+        },
+        {
+          "loop": 15,
+          "trialMae": 2.732,
+          "bestMae": 2.69
+        },
+        {
+          "loop": 16,
+          "trialMae": 2.71,
+          "bestMae": 2.69
+        },
+        {
+          "loop": 17,
+          "trialMae": 2.774,
+          "bestMae": 2.69
+        },
+        {
+          "loop": 18,
+          "trialMae": 2.658,
+          "bestMae": 2.658
+        },
+        {
+          "loop": 19,
+          "trialMae": 2.693,
+          "bestMae": 2.658
+        },
+        {
+          "loop": 20,
+          "trialMae": 2.7,
+          "bestMae": 2.658
+        },
+        {
+          "loop": 21,
+          "trialMae": 2.718,
+          "bestMae": 2.658
+        },
+        {
+          "loop": 22,
+          "trialMae": 2.736,
+          "bestMae": 2.658
+        },
+        {
+          "loop": 23,
+          "trialMae": 2.716,
+          "bestMae": 2.658
+        },
+        {
+          "loop": 24,
+          "trialMae": 2.67,
+          "bestMae": 2.658
+        },
+        {
+          "loop": 25,
+          "trialMae": 2.646,
+          "bestMae": 2.646
+        },
+        {
+          "loop": 26,
+          "trialMae": 2.697,
+          "bestMae": 2.646
+        },
+        {
+          "loop": 27,
+          "trialMae": 2.719,
+          "bestMae": 2.646
+        },
+        {
+          "loop": 28,
+          "trialMae": 2.697,
+          "bestMae": 2.646
+        },
+        {
+          "loop": 29,
+          "trialMae": 2.73,
+          "bestMae": 2.646
+        },
+        {
+          "loop": 30,
+          "trialMae": 2.679,
+          "bestMae": 2.646
+        },
+        {
+          "loop": 31,
+          "trialMae": 2.698,
+          "bestMae": 2.646
+        },
+        {
+          "loop": 32,
+          "trialMae": 2.665,
+          "bestMae": 2.646
+        },
+        {
+          "loop": 33,
+          "trialMae": 2.662,
+          "bestMae": 2.646
+        },
+        {
+          "loop": 34,
+          "trialMae": 2.656,
+          "bestMae": 2.646
+        },
+        {
+          "loop": 35,
+          "trialMae": 2.693,
+          "bestMae": 2.646
+        },
+        {
+          "loop": 36,
+          "trialMae": 2.692,
+          "bestMae": 2.646
+        },
+        {
+          "loop": 37,
+          "trialMae": 2.63,
+          "bestMae": 2.63
+        },
+        {
+          "loop": 38,
+          "trialMae": 2.626,
+          "bestMae": 2.626
+        },
+        {
+          "loop": 39,
+          "trialMae": 2.715,
+          "bestMae": 2.626
+        },
+        {
+          "loop": 40,
+          "trialMae": 2.608,
+          "bestMae": 2.608
+        },
+        {
+          "loop": 41,
+          "trialMae": 2.713,
+          "bestMae": 2.608
+        },
+        {
+          "loop": 42,
+          "trialMae": 2.658,
+          "bestMae": 2.608
+        },
+        {
+          "loop": 43,
+          "trialMae": 2.617,
+          "bestMae": 2.608
+        },
+        {
+          "loop": 44,
+          "trialMae": 2.629,
+          "bestMae": 2.608
+        },
+        {
+          "loop": 45,
+          "trialMae": 2.589,
+          "bestMae": 2.589
+        },
+        {
+          "loop": 46,
+          "trialMae": 2.602,
+          "bestMae": 2.589
+        },
+        {
+          "loop": 47,
+          "trialMae": 2.649,
+          "bestMae": 2.589
+        },
+        {
+          "loop": 48,
+          "trialMae": 2.622,
+          "bestMae": 2.589
+        },
+        {
+          "loop": 49,
+          "trialMae": 2.609,
+          "bestMae": 2.589
+        },
+        {
+          "loop": 50,
+          "trialMae": 2.609,
+          "bestMae": 2.589
+        }
+      ]
     },
     "rec_to_port": {
       "samples": 131,
@@ -154,22 +1733,285 @@
       "minDays": 24.0,
       "maxDays": 120.0,
       "stdDays": 21.09,
-      "bestModel": "TimeDecayWeightedEnsemble",
+      "bestModel": "TimeDecayOptuna50Ensemble",
       "ensembleWeights": {
-        "GradientBoostingHuber": 0.316,
-        "RandomForest": 0.347,
-        "Ridge": 0.337
+        "GradientBoostingHuber": 0.166,
+        "HistGradientBoosting": 0.164,
+        "ExtraTrees": 0.182,
+        "RandomForest": 0.013,
+        "Ridge": 0.212,
+        "LightGBM": 0.153,
+        "XGBoost": 0.109
       },
+      "shrinkageFactor": 0.1085,
       "cvMaeDays": {
-        "GradientBoostingHuber": 16.54,
-        "RandomForest": 15.75,
-        "Ridge": 15.99,
-        "TimeDecayWeightedEnsemble": 15.56
+        "GradientBoostingHuber": 16.39,
+        "HistGradientBoosting": 15.41,
+        "ExtraTrees": 16.46,
+        "RandomForest": 16.32,
+        "Ridge": 16.11,
+        "LightGBM": 15.97,
+        "XGBoost": 15.79,
+        "TimeDecayOptuna50Ensemble": 15.18
       },
-      "ensembleCvMaeDays": 15.56,
-      "ensembleTrainMaeDays": 7.91,
-      "ensembleTrainRmseDays": 11.15,
-      "quantileP10ToP90SpreadDays": 47.78
+      "ensembleCvMaeDays": 15.18,
+      "oofWithin3DaysPct": 13.0,
+      "oofWithin5DaysPct": 19.1,
+      "ensembleTrainMaeDays": 8.7,
+      "ensembleTrainRmseDays": 13.51,
+      "quantileP10ToP90SpreadDays": 50.0,
+      "optuna50LoopTrace": [
+        {
+          "loop": 1,
+          "trialMae": 15.31,
+          "bestMae": 15.31
+        },
+        {
+          "loop": 2,
+          "trialMae": 15.401,
+          "bestMae": 15.31
+        },
+        {
+          "loop": 3,
+          "trialMae": 15.289,
+          "bestMae": 15.289
+        },
+        {
+          "loop": 4,
+          "trialMae": 15.356,
+          "bestMae": 15.289
+        },
+        {
+          "loop": 5,
+          "trialMae": 15.383,
+          "bestMae": 15.289
+        },
+        {
+          "loop": 6,
+          "trialMae": 15.474,
+          "bestMae": 15.289
+        },
+        {
+          "loop": 7,
+          "trialMae": 15.266,
+          "bestMae": 15.266
+        },
+        {
+          "loop": 8,
+          "trialMae": 15.37,
+          "bestMae": 15.266
+        },
+        {
+          "loop": 9,
+          "trialMae": 15.519,
+          "bestMae": 15.266
+        },
+        {
+          "loop": 10,
+          "trialMae": 15.358,
+          "bestMae": 15.266
+        },
+        {
+          "loop": 11,
+          "trialMae": 15.341,
+          "bestMae": 15.266
+        },
+        {
+          "loop": 12,
+          "trialMae": 15.314,
+          "bestMae": 15.266
+        },
+        {
+          "loop": 13,
+          "trialMae": 15.243,
+          "bestMae": 15.243
+        },
+        {
+          "loop": 14,
+          "trialMae": 15.241,
+          "bestMae": 15.241
+        },
+        {
+          "loop": 15,
+          "trialMae": 15.285,
+          "bestMae": 15.241
+        },
+        {
+          "loop": 16,
+          "trialMae": 15.242,
+          "bestMae": 15.241
+        },
+        {
+          "loop": 17,
+          "trialMae": 15.26,
+          "bestMae": 15.241
+        },
+        {
+          "loop": 18,
+          "trialMae": 15.26,
+          "bestMae": 15.241
+        },
+        {
+          "loop": 19,
+          "trialMae": 15.285,
+          "bestMae": 15.241
+        },
+        {
+          "loop": 20,
+          "trialMae": 15.24,
+          "bestMae": 15.24
+        },
+        {
+          "loop": 21,
+          "trialMae": 15.269,
+          "bestMae": 15.24
+        },
+        {
+          "loop": 22,
+          "trialMae": 15.291,
+          "bestMae": 15.24
+        },
+        {
+          "loop": 23,
+          "trialMae": 15.256,
+          "bestMae": 15.24
+        },
+        {
+          "loop": 24,
+          "trialMae": 15.259,
+          "bestMae": 15.24
+        },
+        {
+          "loop": 25,
+          "trialMae": 15.245,
+          "bestMae": 15.24
+        },
+        {
+          "loop": 26,
+          "trialMae": 15.256,
+          "bestMae": 15.24
+        },
+        {
+          "loop": 27,
+          "trialMae": 15.22,
+          "bestMae": 15.22
+        },
+        {
+          "loop": 28,
+          "trialMae": 15.238,
+          "bestMae": 15.22
+        },
+        {
+          "loop": 29,
+          "trialMae": 15.219,
+          "bestMae": 15.219
+        },
+        {
+          "loop": 30,
+          "trialMae": 15.246,
+          "bestMae": 15.219
+        },
+        {
+          "loop": 31,
+          "trialMae": 15.246,
+          "bestMae": 15.219
+        },
+        {
+          "loop": 32,
+          "trialMae": 15.237,
+          "bestMae": 15.219
+        },
+        {
+          "loop": 33,
+          "trialMae": 15.229,
+          "bestMae": 15.219
+        },
+        {
+          "loop": 34,
+          "trialMae": 15.208,
+          "bestMae": 15.208
+        },
+        {
+          "loop": 35,
+          "trialMae": 15.196,
+          "bestMae": 15.196
+        },
+        {
+          "loop": 36,
+          "trialMae": 15.211,
+          "bestMae": 15.196
+        },
+        {
+          "loop": 37,
+          "trialMae": 15.208,
+          "bestMae": 15.196
+        },
+        {
+          "loop": 38,
+          "trialMae": 15.209,
+          "bestMae": 15.196
+        },
+        {
+          "loop": 39,
+          "trialMae": 15.187,
+          "bestMae": 15.187
+        },
+        {
+          "loop": 40,
+          "trialMae": 15.208,
+          "bestMae": 15.187
+        },
+        {
+          "loop": 41,
+          "trialMae": 15.214,
+          "bestMae": 15.187
+        },
+        {
+          "loop": 42,
+          "trialMae": 15.207,
+          "bestMae": 15.187
+        },
+        {
+          "loop": 43,
+          "trialMae": 15.189,
+          "bestMae": 15.187
+        },
+        {
+          "loop": 44,
+          "trialMae": 15.2,
+          "bestMae": 15.187
+        },
+        {
+          "loop": 45,
+          "trialMae": 15.18,
+          "bestMae": 15.18
+        },
+        {
+          "loop": 46,
+          "trialMae": 15.194,
+          "bestMae": 15.18
+        },
+        {
+          "loop": 47,
+          "trialMae": 15.204,
+          "bestMae": 15.18
+        },
+        {
+          "loop": 48,
+          "trialMae": 15.187,
+          "bestMae": 15.18
+        },
+        {
+          "loop": 49,
+          "trialMae": 15.181,
+          "bestMae": 15.18
+        },
+        {
+          "loop": 50,
+          "trialMae": 15.184,
+          "bestMae": 15.18
+        }
+      ]
     },
     "rec_to_eta": {
       "samples": 131,
@@ -177,22 +2019,285 @@
       "minDays": 34.0,
       "maxDays": 129.0,
       "stdDays": 21.59,
-      "bestModel": "TimeDecayWeightedEnsemble",
+      "bestModel": "TimeDecayOptuna50Ensemble",
       "ensembleWeights": {
-        "GradientBoostingHuber": 0.314,
-        "RandomForest": 0.342,
-        "Ridge": 0.344
+        "GradientBoostingHuber": 0.027,
+        "HistGradientBoosting": 0.005,
+        "ExtraTrees": 0.345,
+        "RandomForest": 0.025,
+        "Ridge": 0.276,
+        "LightGBM": 0.012,
+        "XGBoost": 0.31
       },
+      "shrinkageFactor": 0.0897,
       "cvMaeDays": {
-        "GradientBoostingHuber": 16.74,
-        "RandomForest": 16.01,
-        "Ridge": 15.98,
-        "TimeDecayWeightedEnsemble": 15.78
+        "GradientBoostingHuber": 16.68,
+        "HistGradientBoosting": 16.09,
+        "ExtraTrees": 16.09,
+        "RandomForest": 16.59,
+        "Ridge": 16.26,
+        "LightGBM": 16.04,
+        "XGBoost": 15.58,
+        "TimeDecayOptuna50Ensemble": 15.37
       },
-      "ensembleCvMaeDays": 15.78,
-      "ensembleTrainMaeDays": 7.84,
-      "ensembleTrainRmseDays": 10.84,
-      "quantileP10ToP90SpreadDays": 50.51
+      "ensembleCvMaeDays": 15.37,
+      "oofWithin3DaysPct": 10.7,
+      "oofWithin5DaysPct": 24.4,
+      "ensembleTrainMaeDays": 9.32,
+      "ensembleTrainRmseDays": 13.67,
+      "quantileP10ToP90SpreadDays": 50.16,
+      "optuna50LoopTrace": [
+        {
+          "loop": 1,
+          "trialMae": 15.654,
+          "bestMae": 15.654
+        },
+        {
+          "loop": 2,
+          "trialMae": 15.774,
+          "bestMae": 15.654
+        },
+        {
+          "loop": 3,
+          "trialMae": 15.559,
+          "bestMae": 15.559
+        },
+        {
+          "loop": 4,
+          "trialMae": 15.653,
+          "bestMae": 15.559
+        },
+        {
+          "loop": 5,
+          "trialMae": 15.601,
+          "bestMae": 15.559
+        },
+        {
+          "loop": 6,
+          "trialMae": 15.725,
+          "bestMae": 15.559
+        },
+        {
+          "loop": 7,
+          "trialMae": 15.513,
+          "bestMae": 15.513
+        },
+        {
+          "loop": 8,
+          "trialMae": 15.534,
+          "bestMae": 15.513
+        },
+        {
+          "loop": 9,
+          "trialMae": 15.744,
+          "bestMae": 15.513
+        },
+        {
+          "loop": 10,
+          "trialMae": 15.576,
+          "bestMae": 15.513
+        },
+        {
+          "loop": 11,
+          "trialMae": 15.553,
+          "bestMae": 15.513
+        },
+        {
+          "loop": 12,
+          "trialMae": 15.459,
+          "bestMae": 15.459
+        },
+        {
+          "loop": 13,
+          "trialMae": 15.492,
+          "bestMae": 15.459
+        },
+        {
+          "loop": 14,
+          "trialMae": 15.425,
+          "bestMae": 15.425
+        },
+        {
+          "loop": 15,
+          "trialMae": 15.428,
+          "bestMae": 15.425
+        },
+        {
+          "loop": 16,
+          "trialMae": 15.455,
+          "bestMae": 15.425
+        },
+        {
+          "loop": 17,
+          "trialMae": 15.403,
+          "bestMae": 15.403
+        },
+        {
+          "loop": 18,
+          "trialMae": 15.406,
+          "bestMae": 15.403
+        },
+        {
+          "loop": 19,
+          "trialMae": 15.458,
+          "bestMae": 15.403
+        },
+        {
+          "loop": 20,
+          "trialMae": 15.409,
+          "bestMae": 15.403
+        },
+        {
+          "loop": 21,
+          "trialMae": 15.435,
+          "bestMae": 15.403
+        },
+        {
+          "loop": 22,
+          "trialMae": 15.44,
+          "bestMae": 15.403
+        },
+        {
+          "loop": 23,
+          "trialMae": 15.446,
+          "bestMae": 15.403
+        },
+        {
+          "loop": 24,
+          "trialMae": 15.411,
+          "bestMae": 15.403
+        },
+        {
+          "loop": 25,
+          "trialMae": 15.451,
+          "bestMae": 15.403
+        },
+        {
+          "loop": 26,
+          "trialMae": 15.43,
+          "bestMae": 15.403
+        },
+        {
+          "loop": 27,
+          "trialMae": 15.438,
+          "bestMae": 15.403
+        },
+        {
+          "loop": 28,
+          "trialMae": 15.444,
+          "bestMae": 15.403
+        },
+        {
+          "loop": 29,
+          "trialMae": 15.457,
+          "bestMae": 15.403
+        },
+        {
+          "loop": 30,
+          "trialMae": 15.384,
+          "bestMae": 15.384
+        },
+        {
+          "loop": 31,
+          "trialMae": 15.394,
+          "bestMae": 15.384
+        },
+        {
+          "loop": 32,
+          "trialMae": 15.392,
+          "bestMae": 15.384
+        },
+        {
+          "loop": 33,
+          "trialMae": 15.401,
+          "bestMae": 15.384
+        },
+        {
+          "loop": 34,
+          "trialMae": 15.384,
+          "bestMae": 15.384
+        },
+        {
+          "loop": 35,
+          "trialMae": 15.384,
+          "bestMae": 15.384
+        },
+        {
+          "loop": 36,
+          "trialMae": 15.4,
+          "bestMae": 15.384
+        },
+        {
+          "loop": 37,
+          "trialMae": 15.38,
+          "bestMae": 15.38
+        },
+        {
+          "loop": 38,
+          "trialMae": 15.395,
+          "bestMae": 15.38
+        },
+        {
+          "loop": 39,
+          "trialMae": 15.384,
+          "bestMae": 15.38
+        },
+        {
+          "loop": 40,
+          "trialMae": 15.429,
+          "bestMae": 15.38
+        },
+        {
+          "loop": 41,
+          "trialMae": 15.398,
+          "bestMae": 15.38
+        },
+        {
+          "loop": 42,
+          "trialMae": 15.383,
+          "bestMae": 15.38
+        },
+        {
+          "loop": 43,
+          "trialMae": 15.386,
+          "bestMae": 15.38
+        },
+        {
+          "loop": 44,
+          "trialMae": 15.373,
+          "bestMae": 15.373
+        },
+        {
+          "loop": 45,
+          "trialMae": 15.404,
+          "bestMae": 15.373
+        },
+        {
+          "loop": 46,
+          "trialMae": 15.379,
+          "bestMae": 15.373
+        },
+        {
+          "loop": 47,
+          "trialMae": 15.401,
+          "bestMae": 15.373
+        },
+        {
+          "loop": 48,
+          "trialMae": 15.385,
+          "bestMae": 15.373
+        },
+        {
+          "loop": 49,
+          "trialMae": 15.373,
+          "bestMae": 15.373
+        },
+        {
+          "loop": 50,
+          "trialMae": 15.368,
+          "bestMae": 15.368
+        }
+      ]
     },
     "rec_to_deliv": {
       "samples": 135,
@@ -200,22 +2305,285 @@
       "minDays": 33.0,
       "maxDays": 150.0,
       "stdDays": 24.6,
-      "bestModel": "TimeDecayWeightedEnsemble",
+      "bestModel": "TimeDecayOptuna50Ensemble",
       "ensembleWeights": {
-        "GradientBoostingHuber": 0.305,
-        "RandomForest": 0.343,
-        "Ridge": 0.352
+        "GradientBoostingHuber": 0.026,
+        "HistGradientBoosting": 0.111,
+        "ExtraTrees": 0.348,
+        "RandomForest": 0.019,
+        "Ridge": 0.289,
+        "LightGBM": 0.166,
+        "XGBoost": 0.041
       },
+      "shrinkageFactor": 0.0512,
       "cvMaeDays": {
-        "GradientBoostingHuber": 17.87,
-        "RandomForest": 16.84,
-        "Ridge": 16.61,
-        "TimeDecayWeightedEnsemble": 16.09
+        "GradientBoostingHuber": 17.93,
+        "HistGradientBoosting": 16.77,
+        "ExtraTrees": 15.47,
+        "RandomForest": 17.8,
+        "Ridge": 16.81,
+        "LightGBM": 16.73,
+        "XGBoost": 16.47,
+        "TimeDecayOptuna50Ensemble": 15.27
       },
-      "ensembleCvMaeDays": 16.09,
-      "ensembleTrainMaeDays": 8.44,
-      "ensembleTrainRmseDays": 11.52,
-      "quantileP10ToP90SpreadDays": 51.13
+      "ensembleCvMaeDays": 15.27,
+      "oofWithin3DaysPct": 17.0,
+      "oofWithin5DaysPct": 30.4,
+      "ensembleTrainMaeDays": 9.19,
+      "ensembleTrainRmseDays": 14.06,
+      "quantileP10ToP90SpreadDays": 50.46,
+      "optuna50LoopTrace": [
+        {
+          "loop": 1,
+          "trialMae": 16.105,
+          "bestMae": 16.105
+        },
+        {
+          "loop": 2,
+          "trialMae": 16.286,
+          "bestMae": 16.105
+        },
+        {
+          "loop": 3,
+          "trialMae": 15.771,
+          "bestMae": 15.771
+        },
+        {
+          "loop": 4,
+          "trialMae": 16.111,
+          "bestMae": 15.771
+        },
+        {
+          "loop": 5,
+          "trialMae": 15.895,
+          "bestMae": 15.771
+        },
+        {
+          "loop": 6,
+          "trialMae": 16.419,
+          "bestMae": 15.771
+        },
+        {
+          "loop": 7,
+          "trialMae": 15.78,
+          "bestMae": 15.771
+        },
+        {
+          "loop": 8,
+          "trialMae": 16.018,
+          "bestMae": 15.771
+        },
+        {
+          "loop": 9,
+          "trialMae": 16.419,
+          "bestMae": 15.771
+        },
+        {
+          "loop": 10,
+          "trialMae": 15.701,
+          "bestMae": 15.701
+        },
+        {
+          "loop": 11,
+          "trialMae": 15.914,
+          "bestMae": 15.701
+        },
+        {
+          "loop": 12,
+          "trialMae": 15.713,
+          "bestMae": 15.701
+        },
+        {
+          "loop": 13,
+          "trialMae": 15.852,
+          "bestMae": 15.701
+        },
+        {
+          "loop": 14,
+          "trialMae": 15.825,
+          "bestMae": 15.701
+        },
+        {
+          "loop": 15,
+          "trialMae": 15.572,
+          "bestMae": 15.572
+        },
+        {
+          "loop": 16,
+          "trialMae": 15.644,
+          "bestMae": 15.572
+        },
+        {
+          "loop": 17,
+          "trialMae": 15.666,
+          "bestMae": 15.572
+        },
+        {
+          "loop": 18,
+          "trialMae": 15.613,
+          "bestMae": 15.572
+        },
+        {
+          "loop": 19,
+          "trialMae": 15.667,
+          "bestMae": 15.572
+        },
+        {
+          "loop": 20,
+          "trialMae": 15.719,
+          "bestMae": 15.572
+        },
+        {
+          "loop": 21,
+          "trialMae": 15.549,
+          "bestMae": 15.549
+        },
+        {
+          "loop": 22,
+          "trialMae": 15.819,
+          "bestMae": 15.549
+        },
+        {
+          "loop": 23,
+          "trialMae": 15.644,
+          "bestMae": 15.549
+        },
+        {
+          "loop": 24,
+          "trialMae": 15.67,
+          "bestMae": 15.549
+        },
+        {
+          "loop": 25,
+          "trialMae": 15.536,
+          "bestMae": 15.536
+        },
+        {
+          "loop": 26,
+          "trialMae": 15.689,
+          "bestMae": 15.536
+        },
+        {
+          "loop": 27,
+          "trialMae": 15.449,
+          "bestMae": 15.449
+        },
+        {
+          "loop": 28,
+          "trialMae": 15.402,
+          "bestMae": 15.402
+        },
+        {
+          "loop": 29,
+          "trialMae": 15.603,
+          "bestMae": 15.402
+        },
+        {
+          "loop": 30,
+          "trialMae": 15.505,
+          "bestMae": 15.402
+        },
+        {
+          "loop": 31,
+          "trialMae": 15.451,
+          "bestMae": 15.402
+        },
+        {
+          "loop": 32,
+          "trialMae": 15.384,
+          "bestMae": 15.384
+        },
+        {
+          "loop": 33,
+          "trialMae": 15.365,
+          "bestMae": 15.365
+        },
+        {
+          "loop": 34,
+          "trialMae": 15.427,
+          "bestMae": 15.365
+        },
+        {
+          "loop": 35,
+          "trialMae": 15.447,
+          "bestMae": 15.365
+        },
+        {
+          "loop": 36,
+          "trialMae": 15.422,
+          "bestMae": 15.365
+        },
+        {
+          "loop": 37,
+          "trialMae": 15.33,
+          "bestMae": 15.33
+        },
+        {
+          "loop": 38,
+          "trialMae": 15.282,
+          "bestMae": 15.282
+        },
+        {
+          "loop": 39,
+          "trialMae": 15.414,
+          "bestMae": 15.282
+        },
+        {
+          "loop": 40,
+          "trialMae": 15.37,
+          "bestMae": 15.282
+        },
+        {
+          "loop": 41,
+          "trialMae": 15.402,
+          "bestMae": 15.282
+        },
+        {
+          "loop": 42,
+          "trialMae": 15.266,
+          "bestMae": 15.266
+        },
+        {
+          "loop": 43,
+          "trialMae": 15.311,
+          "bestMae": 15.266
+        },
+        {
+          "loop": 44,
+          "trialMae": 15.296,
+          "bestMae": 15.266
+        },
+        {
+          "loop": 45,
+          "trialMae": 15.299,
+          "bestMae": 15.266
+        },
+        {
+          "loop": 46,
+          "trialMae": 15.4,
+          "bestMae": 15.266
+        },
+        {
+          "loop": 47,
+          "trialMae": 15.319,
+          "bestMae": 15.266
+        },
+        {
+          "loop": 48,
+          "trialMae": 15.322,
+          "bestMae": 15.266
+        },
+        {
+          "loop": 49,
+          "trialMae": 15.269,
+          "bestMae": 15.266
+        },
+        {
+          "loop": 50,
+          "trialMae": 15.327,
+          "bestMae": 15.266
+        }
+      ]
     },
     "load_to_deliv": {
       "samples": 136,
@@ -223,22 +2591,285 @@
       "minDays": 23.0,
       "maxDays": 65.0,
       "stdDays": 8.73,
-      "bestModel": "TimeDecayWeightedEnsemble",
+      "bestModel": "TimeDecayOptuna50Ensemble",
       "ensembleWeights": {
-        "GradientBoostingHuber": 0.338,
-        "RandomForest": 0.324,
-        "Ridge": 0.338
+        "GradientBoostingHuber": 0.042,
+        "HistGradientBoosting": 0.226,
+        "ExtraTrees": 0.354,
+        "RandomForest": 0.008,
+        "Ridge": 0.321,
+        "LightGBM": 0.02,
+        "XGBoost": 0.029
       },
+      "shrinkageFactor": 0.0084,
       "cvMaeDays": {
-        "GradientBoostingHuber": 5.85,
-        "RandomForest": 5.98,
-        "Ridge": 5.85,
-        "TimeDecayWeightedEnsemble": 5.79
+        "GradientBoostingHuber": 5.95,
+        "HistGradientBoosting": 6.15,
+        "ExtraTrees": 5.88,
+        "RandomForest": 6.2,
+        "Ridge": 5.93,
+        "LightGBM": 6.42,
+        "XGBoost": 6.45,
+        "TimeDecayOptuna50Ensemble": 5.62
       },
-      "ensembleCvMaeDays": 5.79,
-      "ensembleTrainMaeDays": 2.95,
-      "ensembleTrainRmseDays": 4.06,
-      "quantileP10ToP90SpreadDays": 18.88
+      "ensembleCvMaeDays": 5.62,
+      "oofWithin3DaysPct": 39.0,
+      "oofWithin5DaysPct": 53.7,
+      "ensembleTrainMaeDays": 2.99,
+      "ensembleTrainRmseDays": 4.29,
+      "quantileP10ToP90SpreadDays": 18.63,
+      "optuna50LoopTrace": [
+        {
+          "loop": 1,
+          "trialMae": 5.806,
+          "bestMae": 5.806
+        },
+        {
+          "loop": 2,
+          "trialMae": 5.903,
+          "bestMae": 5.806
+        },
+        {
+          "loop": 3,
+          "trialMae": 5.774,
+          "bestMae": 5.774
+        },
+        {
+          "loop": 4,
+          "trialMae": 5.884,
+          "bestMae": 5.774
+        },
+        {
+          "loop": 5,
+          "trialMae": 5.807,
+          "bestMae": 5.774
+        },
+        {
+          "loop": 6,
+          "trialMae": 6.067,
+          "bestMae": 5.774
+        },
+        {
+          "loop": 7,
+          "trialMae": 5.849,
+          "bestMae": 5.774
+        },
+        {
+          "loop": 8,
+          "trialMae": 6.093,
+          "bestMae": 5.774
+        },
+        {
+          "loop": 9,
+          "trialMae": 6.086,
+          "bestMae": 5.774
+        },
+        {
+          "loop": 10,
+          "trialMae": 5.751,
+          "bestMae": 5.751
+        },
+        {
+          "loop": 11,
+          "trialMae": 5.904,
+          "bestMae": 5.751
+        },
+        {
+          "loop": 12,
+          "trialMae": 5.77,
+          "bestMae": 5.751
+        },
+        {
+          "loop": 13,
+          "trialMae": 5.79,
+          "bestMae": 5.751
+        },
+        {
+          "loop": 14,
+          "trialMae": 5.824,
+          "bestMae": 5.751
+        },
+        {
+          "loop": 15,
+          "trialMae": 5.71,
+          "bestMae": 5.71
+        },
+        {
+          "loop": 16,
+          "trialMae": 5.71,
+          "bestMae": 5.71
+        },
+        {
+          "loop": 17,
+          "trialMae": 5.702,
+          "bestMae": 5.702
+        },
+        {
+          "loop": 18,
+          "trialMae": 5.677,
+          "bestMae": 5.677
+        },
+        {
+          "loop": 19,
+          "trialMae": 5.737,
+          "bestMae": 5.677
+        },
+        {
+          "loop": 20,
+          "trialMae": 5.67,
+          "bestMae": 5.67
+        },
+        {
+          "loop": 21,
+          "trialMae": 5.69,
+          "bestMae": 5.67
+        },
+        {
+          "loop": 22,
+          "trialMae": 5.692,
+          "bestMae": 5.67
+        },
+        {
+          "loop": 23,
+          "trialMae": 5.706,
+          "bestMae": 5.67
+        },
+        {
+          "loop": 24,
+          "trialMae": 5.71,
+          "bestMae": 5.67
+        },
+        {
+          "loop": 25,
+          "trialMae": 5.707,
+          "bestMae": 5.67
+        },
+        {
+          "loop": 26,
+          "trialMae": 5.689,
+          "bestMae": 5.67
+        },
+        {
+          "loop": 27,
+          "trialMae": 5.684,
+          "bestMae": 5.67
+        },
+        {
+          "loop": 28,
+          "trialMae": 5.678,
+          "bestMae": 5.67
+        },
+        {
+          "loop": 29,
+          "trialMae": 5.72,
+          "bestMae": 5.67
+        },
+        {
+          "loop": 30,
+          "trialMae": 5.707,
+          "bestMae": 5.67
+        },
+        {
+          "loop": 31,
+          "trialMae": 5.673,
+          "bestMae": 5.67
+        },
+        {
+          "loop": 32,
+          "trialMae": 5.673,
+          "bestMae": 5.67
+        },
+        {
+          "loop": 33,
+          "trialMae": 5.703,
+          "bestMae": 5.67
+        },
+        {
+          "loop": 34,
+          "trialMae": 5.647,
+          "bestMae": 5.647
+        },
+        {
+          "loop": 35,
+          "trialMae": 5.633,
+          "bestMae": 5.633
+        },
+        {
+          "loop": 36,
+          "trialMae": 5.651,
+          "bestMae": 5.633
+        },
+        {
+          "loop": 37,
+          "trialMae": 5.654,
+          "bestMae": 5.633
+        },
+        {
+          "loop": 38,
+          "trialMae": 5.671,
+          "bestMae": 5.633
+        },
+        {
+          "loop": 39,
+          "trialMae": 5.641,
+          "bestMae": 5.633
+        },
+        {
+          "loop": 40,
+          "trialMae": 5.646,
+          "bestMae": 5.633
+        },
+        {
+          "loop": 41,
+          "trialMae": 5.655,
+          "bestMae": 5.633
+        },
+        {
+          "loop": 42,
+          "trialMae": 5.63,
+          "bestMae": 5.63
+        },
+        {
+          "loop": 43,
+          "trialMae": 5.631,
+          "bestMae": 5.63
+        },
+        {
+          "loop": 44,
+          "trialMae": 5.629,
+          "bestMae": 5.629
+        },
+        {
+          "loop": 45,
+          "trialMae": 5.634,
+          "bestMae": 5.629
+        },
+        {
+          "loop": 46,
+          "trialMae": 5.62,
+          "bestMae": 5.62
+        },
+        {
+          "loop": 47,
+          "trialMae": 5.632,
+          "bestMae": 5.62
+        },
+        {
+          "loop": 48,
+          "trialMae": 5.642,
+          "bestMae": 5.62
+        },
+        {
+          "loop": 49,
+          "trialMae": 5.645,
+          "bestMae": 5.62
+        },
+        {
+          "loop": 50,
+          "trialMae": 5.667,
+          "bestMae": 5.62
+        }
+      ]
     }
   },
   "remarkTimestampMetrics": {

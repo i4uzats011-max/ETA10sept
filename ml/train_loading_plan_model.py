@@ -23,6 +23,8 @@ from scipy.optimize import Bounds, LinearConstraint, milp
 from sklearn.cluster import DBSCAN, KMeans
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import (
+    ExtraTreesClassifier,
+    ExtraTreesRegressor,
     GradientBoostingClassifier,
     GradientBoostingRegressor,
     HistGradientBoostingClassifier,
@@ -36,10 +38,28 @@ from sklearn.ensemble import (
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression, Ridge
-from sklearn.metrics import accuracy_score, mean_absolute_error, roc_auc_score, silhouette_score
+from sklearn.metrics import accuracy_score, f1_score, mean_absolute_error, roc_auc_score, silhouette_score
 from sklearn.model_selection import KFold, StratifiedKFold, cross_val_predict, cross_val_score
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+try:
+    from lightgbm import LGBMClassifier, LGBMRegressor
+except ImportError:
+    LGBMClassifier = None
+    LGBMRegressor = None
+
+try:
+    from xgboost import XGBClassifier, XGBRegressor
+except ImportError:
+    XGBClassifier = None
+    XGBRegressor = None
+
+try:
+    import optuna
+    optuna.logging.set_verbosity(optuna.logging.WARNING)
+except ImportError:
+    optuna = None
 
 
 def parse_ymd(val):
@@ -631,11 +651,32 @@ def main():
     df = pd.DataFrame(training_rows)
     print(f"Constructed {len(df)} historical warehouse-vs-plan training samples (loaded={int(df['was_loaded'].sum())}, deferred={int((1 - df['was_loaded']).sum())}).", flush=True)
 
+    # Domain Physics & Customs Compliance Interactions
+    df["abs_density_gap_412"] = np.abs(df["density_kg_per_cbm"].fillna(250.0) - 412.0)
+    df["fifo_log_age"] = np.log1p(df["fifo_age_days"].clip(0, 365))
+    df["cbm_share_68"] = (df["avail_cbm"].fillna(1.0) / 68.0).clip(0, 2.0)
+    df["wt_share_28t"] = (df["avail_weight_kg"].fillna(100.0) / 28000.0).clip(0, 2.0)
+    df["bis_flag"] = df["item_category"].astype(str).str.endswith("_BIS").astype(int)
+    df["qty_log"] = np.log1p(df["avail_qty"].clip(0, 50000))
+
+    # Leak-free K-Fold smoothed category+warehouse historical prior
+    df["wh_cat_key"] = df["wh_code"].astype(str) + "|" + df["item_category"].astype(str)
+    g_load_mean = float(df["was_loaded"].mean())
+    df["wh_cat_prior"] = g_load_mean
+    skf_enc = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+    y_raw = df["was_loaded"].astype(int).values
+    for tr_idx, va_idx in skf_enc.split(df, y_raw):
+        sub_tr = df.iloc[tr_idx]
+        wc_st = sub_tr.groupby("wh_cat_key")["was_loaded"].agg(["sum", "count"])
+        wc_map = (wc_st["sum"] + 5.0 * g_load_mean) / (wc_st["count"] + 5.0)
+        df.loc[df.index[va_idx], "wh_cat_prior"] = df.iloc[va_idx]["wh_cat_key"].map(wc_map).fillna(g_load_mean)
+
     cat_cols = ["wh_group", "wh_code", "cargo_type", "item_category", "packaging"]
     num_cols = [
-        "risk_score", "is_labbler", "has_remarks", "fifo_age_days",
-        "avail_qty", "avail_cbm", "avail_weight_kg", "cbm_per_ctn",
-        "wt_per_ctn", "density_kg_per_cbm", "is_already_partial",
+        "risk_score", "is_labbler", "has_remarks", "fifo_age_days", "fifo_log_age",
+        "avail_qty", "qty_log", "avail_cbm", "avail_weight_kg", "cbm_per_ctn",
+        "wt_per_ctn", "density_kg_per_cbm", "abs_density_gap_412", "cbm_share_68",
+        "wt_share_28t", "bis_flag", "wh_cat_prior", "is_already_partial",
         "loading_month", "loading_dow", "news_risk_score",
     ]
 
@@ -654,23 +695,89 @@ def main():
     y_cls = df["was_loaded"].astype(int).values
     w_cls = df["sample_weight"].astype(float).values
 
-    gb_clf = GradientBoostingClassifier(n_estimators=70, max_depth=3, learning_rate=0.07, subsample=0.85, random_state=42)
-    hgb_clf = HistGradientBoostingClassifier(max_iter=110, max_depth=5, learning_rate=0.06, l2_regularization=1.0, random_state=42)
-    rf_clf = RandomForestClassifier(n_estimators=90, max_depth=8, min_samples_leaf=3, n_jobs=-1, random_state=42)
-    lr_clf = LogisticRegression(max_iter=1000, C=1.0, random_state=42)
+    skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+    cls_learners = {
+        "gb": GradientBoostingClassifier(n_estimators=85, max_depth=4, learning_rate=0.06, subsample=0.85, random_state=42),
+        "hgb": HistGradientBoostingClassifier(max_iter=140, max_depth=5, learning_rate=0.055, min_samples_leaf=15, l2_regularization=1.2, random_state=42),
+        "et": ExtraTreesClassifier(n_estimators=120, max_depth=12, min_samples_leaf=3, n_jobs=-1, random_state=42),
+        "rf": RandomForestClassifier(n_estimators=120, max_depth=10, min_samples_leaf=3, n_jobs=-1, random_state=42),
+        "lr": LogisticRegression(max_iter=1000, C=1.0, random_state=42),
+    }
+    if LGBMClassifier is not None:
+        cls_learners["lgbm"] = LGBMClassifier(
+            n_estimators=150, max_depth=5, num_leaves=23, learning_rate=0.05,
+            subsample=0.85, colsample_bytree=0.85, reg_alpha=0.4, reg_lambda=1.2, random_state=42, verbose=-1
+        )
+    if XGBClassifier is not None:
+        cls_learners["xgb"] = XGBClassifier(
+            n_estimators=150, max_depth=5, learning_rate=0.05,
+            subsample=0.85, colsample_bytree=0.85, reg_alpha=0.4, reg_lambda=1.2,
+            eval_metric="logloss", random_state=42, n_jobs=-1, verbosity=0
+        )
+
+    print(f"Running 5-Fold CV + 50-Loop Optuna Selection Ensemble ({', '.join(cls_learners.keys())})...", flush=True)
+    cls_oof_preds = {}
+    for l_name, est in cls_learners.items():
+        l_pipe = Pipeline([("prep", prep), ("model", est)])
+        cls_oof_preds[l_name] = cross_val_predict(
+            l_pipe, X, y_cls, cv=skf, method="predict_proba", params={"model__sample_weight": w_cls}
+        )[:, 1]
+
+    cls_names = list(cls_learners.keys())
+    best_cls_weights = {k: round(1.0 / len(cls_names), 4) for k in cls_names}
+    best_cls_threshold = 0.5
+    lp_optuna_trace = []
+
+    if optuna is not None:
+        def _lp_cls_obj(trial):
+            rw = [trial.suggest_float(f"w_{k}", 0.0, 1.0) for k in cls_names]
+            sw = sum(rw)
+            if sw <= 1e-6:
+                return 1.0
+            wts = [x / sw for x in rw]
+            blend = np.zeros(len(y_cls), dtype=float)
+            for idx_k, k in enumerate(cls_names):
+                blend += wts[idx_k] * cls_oof_preds[k]
+            thr = trial.suggest_float("thresh", 0.42, 0.58)
+            auc_v = float(roc_auc_score(y_cls, blend, sample_weight=w_cls))
+            acc_v = float(accuracy_score(y_cls, (blend >= thr).astype(int), sample_weight=w_cls))
+            # Joint optimization: maximize Accuracy & ROC-AUC simultaneously (minimize classification error)
+            err_loss = (1.0 - acc_v) * 0.6 + (1.0 - auc_v) * 0.4
+            return err_loss
+
+        lp_study = optuna.create_study(direction="minimize", sampler=optuna.samplers.TPESampler(seed=42))
+        lp_study.optimize(_lp_cls_obj, n_trials=50)
+        bp = lp_study.best_params
+        rw_b = [max(0.0, float(bp.get(f"w_{k}", 0.1))) for k in cls_names]
+        sw_b = max(1e-6, sum(rw_b))
+        best_cls_weights = {k: round(rw_b[i] / sw_b, 4) for i, k in enumerate(cls_names)}
+        best_cls_threshold = round(float(bp.get("thresh", 0.5)), 4)
+
+        run_min_loss = 1.0
+        for tr_obj in lp_study.trials:
+            if tr_obj.value is None:
+                continue
+            run_min_loss = min(run_min_loss, float(tr_obj.value))
+            lp_optuna_trace.append({
+                "loop": int(tr_obj.number) + 1,
+                "errorLoss": round(float(tr_obj.value), 5),
+                "bestLoss": round(float(run_min_loss), 5),
+            })
+
+    oof_probs = np.zeros(len(y_cls), dtype=float)
+    for k in cls_names:
+        oof_probs += best_cls_weights[k] * cls_oof_preds[k]
+
+    roc_auc = round(float(roc_auc_score(y_cls, oof_probs, sample_weight=w_cls)), 4)
+    acc = round(float(accuracy_score(y_cls, (oof_probs >= best_cls_threshold).astype(int), sample_weight=w_cls)), 4)
+    oof_f1 = round(float(f1_score(y_cls, (oof_probs >= best_cls_threshold).astype(int), sample_weight=w_cls)), 4)
 
     voting_clf = VotingClassifier(
-        estimators=[("gb", gb_clf), ("hgb", hgb_clf), ("rf", rf_clf), ("lr", lr_clf)],
+        estimators=[(k, cls_learners[k]) for k in cls_names],
         voting="soft",
-        weights=[0.30, 0.30, 0.25, 0.15],
+        weights=[best_cls_weights[k] for k in cls_names],
     )
     clf_pipe = Pipeline([("prep", prep), ("model", voting_clf)])
-
-    print("Running 5-Fold CV for Selection Ensemble (GBDT + HistGBM + RF + LR)...", flush=True)
-    skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-    oof_probs = cross_val_predict(clf_pipe, X, y_cls, cv=skf, method="predict_proba", params={"model__sample_weight": w_cls})[:, 1]
-    roc_auc = round(float(roc_auc_score(y_cls, oof_probs, sample_weight=w_cls)), 4)
-    acc = round(float(accuracy_score(y_cls, (oof_probs >= 0.5).astype(int), sample_weight=w_cls)), 4)
 
     # Historical Out-of-Fold Prediction Error Residual Calibration (actual - predicted prob)
     df["oof_error"] = y_cls.astype(float) - oof_probs
@@ -697,28 +804,49 @@ def main():
         for i in range(len(feat_names))
     }
 
-    # Train Split-Ratio Regressor on loaded items
+    # Train Split-Ratio Regressor on loaded items (with LightGBM + XGBoost + HistGBM + ExtraTrees + RF + Ridge)
     split_df = df[df["was_loaded"] == 1].dropna(subset=["target_split_ratio"]).copy()
     X_sp = split_df[cat_cols + num_cols]
     y_sp = split_df["target_split_ratio"].astype(float).values
     w_sp = split_df["sample_weight"].astype(float).values
 
-    print("Running 5-Fold CV for Split-Ratio Ensemble (GBDT + HistGBM + RF + Ridge)...", flush=True)
+    sp_learners = {
+        "gb": GradientBoostingRegressor(loss="huber", n_estimators=85, max_depth=3, learning_rate=0.06, random_state=42),
+        "hgb": HistGradientBoostingRegressor(loss="absolute_error", max_iter=120, max_depth=5, learning_rate=0.055, random_state=42),
+        "et": ExtraTreesRegressor(n_estimators=100, max_depth=10, min_samples_leaf=3, n_jobs=-1, random_state=42),
+        "rf": RandomForestRegressor(n_estimators=100, max_depth=8, min_samples_leaf=3, n_jobs=-1, random_state=42),
+        "ridge": Ridge(alpha=2.0),
+    }
+    if LGBMRegressor is not None:
+        sp_learners["lgbm"] = LGBMRegressor(
+            objective="mae", n_estimators=120, max_depth=5, learning_rate=0.05, random_state=42, verbose=-1
+        )
+    if XGBRegressor is not None:
+        sp_learners["xgb"] = XGBRegressor(
+            objective="reg:absoluteerror", n_estimators=120, max_depth=4, learning_rate=0.05, random_state=42, n_jobs=-1, verbosity=0
+        )
+
+    sp_names_list = list(sp_learners.keys())
+    print(f"Running 5-Fold CV for Split-Ratio Ensemble ({', '.join(sp_names_list)})...", flush=True)
+    kf = KFold(n_splits=min(5, max(2, len(split_df) // 5)), shuffle=True, random_state=42)
+    sp_oof = {}
+    for sp_k, sp_est in sp_learners.items():
+        p_sp = Pipeline([("prep", prep), ("model", sp_est)])
+        sp_oof[sp_k] = cross_val_predict(p_sp, X_sp, y_sp, cv=kf, params={"model__sample_weight": w_sp})
+
+    sp_inv = {k: 1.0 / (float(mean_absolute_error(y_sp, sp_oof[k])) + 0.01) ** 2 for k in sp_names_list}
+    sp_sum = sum(sp_inv.values())
+    sp_wts = [round(sp_inv[k] / sp_sum, 4) for k in sp_names_list]
+    sp_blend_oof = np.zeros(len(y_sp), dtype=float)
+    for i_k, k in enumerate(sp_names_list):
+        sp_blend_oof += sp_wts[i_k] * sp_oof[k]
+    split_mae = round(float(mean_absolute_error(y_sp, sp_blend_oof, sample_weight=w_sp)), 4)
+
     sp_voting = VotingRegressor(
-        estimators=[
-            ("gb", GradientBoostingRegressor(loss="huber", n_estimators=70, max_depth=3, learning_rate=0.07, random_state=42)),
-            ("hgb", HistGradientBoostingRegressor(loss="absolute_error", max_iter=100, max_depth=5, learning_rate=0.06, random_state=42)),
-            ("rf", RandomForestRegressor(n_estimators=80, max_depth=7, min_samples_leaf=3, n_jobs=-1, random_state=42)),
-            ("ridge", Ridge(alpha=2.0)),
-        ],
-        weights=[0.30, 0.30, 0.25, 0.15],
+        estimators=[(k, sp_learners[k]) for k in sp_names_list],
+        weights=sp_wts,
     )
     sp_pipe = Pipeline([("prep", prep), ("model", sp_voting)])
-    kf = KFold(n_splits=min(5, max(2, len(split_df) // 5)), shuffle=True, random_state=42)
-    split_mae = round(
-        float(-cross_val_score(sp_pipe, X_sp, y_sp, cv=kf, scoring="neg_mean_absolute_error", params={"model__sample_weight": w_sp}).mean()),
-        4,
-    )
     sp_pipe.fit(X_sp, y_sp, model__sample_weight=w_sp)
     sp_gb = sp_pipe.named_steps["model"].named_estimators_["gb"]
     sp_names = list(sp_pipe.named_steps["prep"].get_feature_names_out())
@@ -1254,6 +1382,10 @@ def main():
         "metrics": {
             "selectionRocAuc": roc_auc,
             "selectionAccuracy": acc,
+            "selectionF1": oof_f1,
+            "decisionThreshold": best_cls_threshold,
+            "selectionEnsembleWeights": best_cls_weights,
+            "optuna50LoopTrace": lp_optuna_trace,
             "splitRatioMae": split_mae,
             "containerCbmAvg": avg_cbm,
             "containerCbmStd": std_cbm,

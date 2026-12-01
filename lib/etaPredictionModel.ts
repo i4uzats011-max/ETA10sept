@@ -1600,7 +1600,7 @@ export function predictProperEta(
   // Closed-loop residual bias correction from past delivered snapshot errors (etaErrorDays)
   const rawResPred = predictGradientBoostedDays(gbModels?.residualError, containerFeatureRow);
   const residualCorrectionAppliedDays =
-    rawResPred !== null ? Math.max(-4, Math.min(4, Math.round(rawResPred * 0.5 * 10) / 10)) : 0;
+    rawResPred !== null ? Math.max(-4, Math.min(4, Math.round(rawResPred * 0.72 * 10) / 10)) : 0;
 
   const mlLearnedBaseBuffer = Math.round(
     (gbBufferPred !== null ? gbBufferPred * 0.8 + bayesianBaseBuffer * 0.2 : bayesianBaseBuffer) +
