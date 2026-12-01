@@ -272,6 +272,419 @@ export async function GET(req: NextRequest) {
       });
     }
 
+    // Dedicated Comprehensive Analytics & Charts Endpoint (?analytics=1)
+    if (searchParams.get('analytics') === '1') {
+      type RiskTierKey = 'veryRisky' | 'risky' | 'normal' | 'safe';
+      const classifyFourRiskTier = (riskScore: number, cargoType: string, riskLevel: string): RiskTierKey => {
+        const lvl = String(riskLevel || '').toUpperCase();
+        const cType = String(cargoType || '').toLowerCase();
+        if (lvl === 'CRITICAL' || cType === 'battery' || cType === 'copy' || riskScore >= 80) return 'veryRisky';
+        if (lvl === 'HIGH' || cType === 'custom' || riskScore >= 55) return 'risky';
+        if (lvl === 'MEDIUM' || riskScore >= 25) return 'normal';
+        return 'safe';
+      };
+
+      const makeTierBucket = () => ({
+        veryRisky: { cbm: 0, cartons: 0, weightKg: 0, items: 0 },
+        risky: { cbm: 0, cartons: 0, weightKg: 0, items: 0 },
+        normal: { cbm: 0, cartons: 0, weightKg: 0, items: 0 },
+        safe: { cbm: 0, cartons: 0, weightKg: 0, items: 0 },
+        totalCbm: 0,
+        totalCartons: 0,
+        totalWeightKg: 0,
+        totalItems: 0,
+      });
+
+      const addTierMetrics = (bucket: ReturnType<typeof makeTierBucket>, tier: RiskTierKey, cbm: number, ctn: number, wt: number) => {
+        bucket[tier].cbm += cbm;
+        bucket[tier].cartons += ctn;
+        bucket[tier].weightKg += wt;
+        bucket[tier].items += 1;
+        bucket.totalCbm += cbm;
+        bucket.totalCartons += ctn;
+        bucket.totalWeightKg += wt;
+        bucket.totalItems += 1;
+      };
+
+      const formatTierPercentages = (bucket: ReturnType<typeof makeTierBucket>) => {
+        const pct = (part: number, tot: number) => (tot > 0 ? Math.round((part / tot) * 1000) / 10 : 0);
+        return {
+          totalCbm: Math.round(bucket.totalCbm * 100) / 100,
+          totalCartons: Math.round(bucket.totalCartons),
+          totalWeightKg: Math.round(bucket.totalWeightKg),
+          totalItems: bucket.totalItems,
+          cbm: {
+            veryRisky: Math.round(bucket.veryRisky.cbm * 100) / 100,
+            risky: Math.round(bucket.risky.cbm * 100) / 100,
+            normal: Math.round(bucket.normal.cbm * 100) / 100,
+            safe: Math.round(bucket.safe.cbm * 100) / 100,
+            veryRiskyPct: pct(bucket.veryRisky.cbm, bucket.totalCbm),
+            riskyPct: pct(bucket.risky.cbm, bucket.totalCbm),
+            normalPct: pct(bucket.normal.cbm, bucket.totalCbm),
+            safePct: pct(bucket.safe.cbm, bucket.totalCbm),
+            combinedRiskPct: pct(bucket.veryRisky.cbm + bucket.risky.cbm, bucket.totalCbm),
+          },
+          cartons: {
+            veryRisky: bucket.veryRisky.cartons,
+            risky: bucket.risky.cartons,
+            normal: bucket.normal.cartons,
+            safe: bucket.safe.cartons,
+            veryRiskyPct: pct(bucket.veryRisky.cartons, bucket.totalCartons),
+            riskyPct: pct(bucket.risky.cartons, bucket.totalCartons),
+            normalPct: pct(bucket.normal.cartons, bucket.totalCartons),
+            safePct: pct(bucket.safe.cartons, bucket.totalCartons),
+            combinedRiskPct: pct(bucket.veryRisky.cartons + bucket.risky.cartons, bucket.totalCartons),
+          },
+          weight: {
+            veryRisky: Math.round(bucket.veryRisky.weightKg),
+            risky: Math.round(bucket.risky.weightKg),
+            normal: Math.round(bucket.normal.weightKg),
+            safe: Math.round(bucket.safe.weightKg),
+            veryRiskyPct: pct(bucket.veryRisky.weightKg, bucket.totalWeightKg),
+            riskyPct: pct(bucket.risky.weightKg, bucket.totalWeightKg),
+            normalPct: pct(bucket.normal.weightKg, bucket.totalWeightKg),
+            safePct: pct(bucket.safe.weightKg, bucket.totalWeightKg),
+            combinedRiskPct: pct(bucket.veryRisky.weightKg + bucket.risky.weightKg, bucket.totalWeightKg),
+          },
+        };
+      };
+
+      const modelState = await getOrInitModelState();
+      const [{ candidates }, containersList, predictedPlansList] = await Promise.all([
+        buildEnrichedUnloadedStock(modelState),
+        Container.find({})
+          .sort({ loadingDate: -1, createdAt: -1 })
+          .limit(45)
+          .select('container containerNumber shippingLine warehouse loadingDate startDate eta actualDeliveryDate isDelivered isFinalized planStatus status shipmentCount totalQuantity totalVolume totalWeight')
+          .lean(),
+        LoadingPlanPrediction.find({ status: { $ne: 'Confirmed' } }).sort({ createdAt: -1 }).limit(10).lean(),
+      ]);
+
+      // 1. Warehouse Balance Stock Risk Analysis (by CBM, Cartons, Weight) + Space Utilization
+      const overallWhBucket = makeTierBucket();
+      const perWarehouseBuckets: Record<string, ReturnType<typeof makeTierBucket>> = {};
+      const perGroupBuckets: Record<string, ReturnType<typeof makeTierBucket>> = {};
+      const waitingAges: number[] = [];
+      const waitingByWh: Record<string, number[]> = {};
+      const elapsedByWh: Record<string, number[]> = {};
+
+      for (const c of candidates) {
+        const tier = classifyFourRiskTier(c.riskScore, c.cargoType, c.riskLevel);
+        addTierMetrics(overallWhBucket, tier, c.availableCbm, c.availableQty, c.availableWeightKg);
+        const whName = String(c.warehouse || 'UNKNOWN').toUpperCase().trim();
+        if (!perWarehouseBuckets[whName]) perWarehouseBuckets[whName] = makeTierBucket();
+        addTierMetrics(perWarehouseBuckets[whName], tier, c.availableCbm, c.availableQty, c.availableWeightKg);
+        if (!perGroupBuckets[c.warehouseGroup]) perGroupBuckets[c.warehouseGroup] = makeTierBucket();
+        addTierMetrics(perGroupBuckets[c.warehouseGroup], tier, c.availableCbm, c.availableQty, c.availableWeightKg);
+        if (!c.dateAnomaly && c.fifoAgeDays >= 0) {
+          waitingAges.push(c.fifoAgeDays);
+          (waitingByWh[whName] ||= []).push(c.fifoAgeDays);
+        }
+      }
+
+      // 2. Container-wise Risk & Loading Elapsed Time Analysis across ALL Statuses (Loading, In Transit, Delivered, Predicted)
+      const contNames = (containersList as any[]).map((c) => c.container).filter(Boolean);
+      const allContShips = contNames.length
+        ? await Shipment.find({ container: { $in: contNames } })
+            .select('container receipt warehouse date loadingDate quantity weight volume commodity english chinese type packaging mainMarka subMarka notes remarks isLabblerGoods status isDelivered')
+            .lean()
+        : [];
+
+      const shipsByCont = new Map<string, any[]>();
+      for (const s of allContShips as any[]) {
+        const k = String(s.container || '').trim().toUpperCase();
+        if (!shipsByCont.has(k)) shipsByCont.set(k, []);
+        shipsByCont.get(k)!.push(s);
+      }
+
+      const globalElapsedSamples: Array<{ days: number; receipt: string; cbm: number; container: string }> = [];
+      const containerRecords: any[] = [];
+
+      for (const c of containersList as any[]) {
+        const cAlias = String(c.container || '').trim().toUpperCase();
+        const cShips = shipsByCont.get(cAlias) || [];
+        const bucket = makeTierBucket();
+        let riskScoreSum = 0;
+        let riskScoreCnt = 0;
+
+        const ldStr = String(c.loadingDate || c.startDate || '').slice(0, 10);
+        const ldMs = /^\d{4}-\d{2}-\d{2}$/.test(ldStr) ? new Date(ldStr + 'T00:00:00Z').getTime() : NaN;
+        const contDays: Array<{ days: number; receipt: string }> = [];
+
+        for (const s of cShips) {
+          const v = parseMetricNumber(s.volume);
+          const w = parseMetricNumber(s.weight);
+          const q = Math.max(1, parseInt(String(s.quantity || '1'), 10) || 1);
+          const ev = evaluateItemCustomsRisk({
+            commodity: s.commodity,
+            english: s.english,
+            chinese: s.chinese,
+            notes: s.notes,
+            remarks: s.remarks,
+            packaging: s.packaging,
+            type: s.type,
+            isLabblerGoods: s.isLabblerGoods,
+            mainMarka: s.mainMarka,
+            subMarka: s.subMarka,
+            warehouse: c.warehouse,
+            remainingQuantity: q,
+            quantity: q,
+          });
+          const tier = classifyFourRiskTier(ev.riskScore, ev.cargoType, ev.riskLevel);
+          addTierMetrics(bucket, tier, v, q, w);
+          riskScoreSum += ev.riskScore;
+          riskScoreCnt++;
+
+          const sLdStr = String(s.loadingDate || ldStr || '').slice(0, 10);
+          const sLdMs = /^\d{4}-\d{2}-\d{2}$/.test(sLdStr) ? new Date(sLdStr + 'T00:00:00Z').getTime() : ldMs;
+          const recStr = String(s.date || '').slice(0, 10);
+          const recMs = /^\d{4}-\d{2}-\d{2}$/.test(recStr) ? new Date(recStr + 'T00:00:00Z').getTime() : NaN;
+          if (!isNaN(sLdMs) && !isNaN(recMs)) {
+            const diffDays = Math.round((sLdMs - recMs) / 86400000);
+            if (diffDays >= 0 && diffDays <= 365) {
+              const rNo = String(s.receipt || '');
+              contDays.push({ days: diffDays, receipt: rNo });
+              globalElapsedSamples.push({ days: diffDays, receipt: rNo, cbm: v, container: c.container });
+              const sWh = String(s.warehouse || c.warehouse || 'UNKNOWN').toUpperCase().trim();
+              if (sWh) (elapsedByWh[sWh] ||= []).push(diffDays);
+            }
+          }
+        }
+
+        const totCbm = Math.round((bucket.totalCbm || parseMetricNumber(c.totalVolume)) * 100) / 100;
+        const totWt = Math.round(bucket.totalWeightKg || parseMetricNumber(c.totalWeight));
+        const liveStatusRes = computeContainerStatus(c);
+        const liveStatus = liveStatusRes?.status || '';
+        let statusBucket: 'Loading' | 'In Transit' | 'Delivered' = 'In Transit';
+        const hasActualCntr = Boolean(String(c.containerNumber || '').trim());
+        if (c.isDelivered || /delivered/i.test(String(liveStatus || c.planStatus || c.status || ''))) {
+          statusBucket = 'Delivered';
+        } else if ((!c.isFinalized && !hasActualCntr) || /planning|draft|loading/i.test(String(c.planStatus || ''))) {
+          statusBucket = 'Loading';
+        }
+
+        const dVals = contDays.map((d) => d.days);
+        const avgD = dVals.length ? dVals.reduce((a, b) => a + b, 0) / dVals.length : 0;
+        const stdD = dVals.length > 1
+          ? Math.sqrt(dVals.reduce((a, b) => a + (b - avgD) ** 2, 0) / dVals.length)
+          : 0;
+        let minItem = contDays[0] || null;
+        let maxItem = contDays[0] || null;
+        for (const item of contDays) {
+          if (!minItem || item.days < minItem.days) minItem = item;
+          if (!maxItem || item.days > maxItem.days) maxItem = item;
+        }
+
+        containerRecords.push({
+          container: c.container,
+          containerNumber: c.containerNumber || '',
+          warehouse: c.warehouse || '',
+          warehouseGroup: resolveWarehouseGroup(c.warehouse || '').groupKey,
+          statusBucket,
+          rawStatus: liveStatus || c.planStatus || c.status || statusBucket,
+          loadingDate: ldStr,
+          spaceUtilPct: Math.round((totCbm / 68.0) * 1000) / 10,
+          weightUtilPct: Math.round((totWt / 28000) * 1000) / 10,
+          avgRiskScore: riskScoreCnt > 0 ? Math.round(riskScoreSum / riskScoreCnt) : 0,
+          avgDaysToLoad: Math.round(avgD * 10) / 10,
+          minDaysToLoad: minItem?.days ?? 0,
+          minReceipt: minItem?.receipt || '',
+          minReceiptCount: minItem ? contDays.filter((x) => x.days === minItem!.days).length : 0,
+          maxDaysToLoad: maxItem?.days ?? 0,
+          maxReceipt: maxItem?.receipt || '',
+          maxReceiptCount: maxItem ? contDays.filter((x) => x.days === maxItem!.days).length : 0,
+          stdDevDays: Math.round(stdD * 10) / 10,
+          riskAnalysis: formatTierPercentages({
+            ...bucket,
+            totalCbm: totCbm || bucket.totalCbm,
+            totalWeightKg: totWt || bucket.totalWeightKg,
+          }),
+        });
+      }
+
+      // Add Predicted Loading Plans into containerRecords
+      (predictedPlansList as any[]).forEach((p, idx) => {
+        const items = Array.isArray(p.items) ? p.items : [];
+        const bucket = makeTierBucket();
+        let riskScoreSum = 0;
+        const ages: Array<{ days: number; receipt: string }> = [];
+
+        for (const it of items) {
+          const tier = classifyFourRiskTier(Number(it.riskScore || 15), String(it.cargoType || 'normal'), String(it.riskLevel || 'LOW'));
+          addTierMetrics(bucket, tier, Number(it.plannedCbm || 0), Number(it.plannedQty || 0), Number(it.plannedWeightKg || 0));
+          riskScoreSum += Number(it.riskScore || 15);
+          if (it.fifoAgeDays !== undefined) {
+            ages.push({ days: Number(it.fifoAgeDays || 0), receipt: String(it.receipt || '') });
+          }
+        }
+        const avgD = ages.length ? ages.reduce((a, b) => a + b.days, 0) / ages.length : 0;
+        const stdD = ages.length > 1 ? Math.sqrt(ages.reduce((a, b) => a + (b.days - avgD) ** 2, 0) / ages.length) : 0;
+        let minItem = ages[0] || null;
+        let maxItem = ages[0] || null;
+        for (const a of ages) {
+          if (!minItem || a.days < minItem.days) minItem = a;
+          if (!maxItem || a.days > maxItem.days) maxItem = a;
+        }
+        containerRecords.unshift({
+          container: `${p.suggestedPlanAlias} (P${idx + 1})`,
+          containerNumber: '',
+          warehouse: (p.warehouses || []).join(', '),
+          warehouseGroup: p.warehouseGroup,
+          statusBucket: 'Predicted',
+          rawStatus: 'Predicted Plan',
+          loadingDate: p.createdAt ? new Date(p.createdAt).toISOString().slice(0, 10) : '',
+          spaceUtilPct: Math.round((bucket.totalCbm / 68.0) * 1000) / 10,
+          weightUtilPct: Math.round((bucket.totalWeightKg / 28000) * 1000) / 10,
+          avgRiskScore: items.length > 0 ? Math.round(riskScoreSum / items.length) : 0,
+          avgDaysToLoad: Math.round(avgD * 10) / 10,
+          minDaysToLoad: minItem?.days ?? 0,
+          minReceipt: minItem?.receipt || '',
+          minReceiptCount: minItem ? ages.filter((x) => x.days === minItem!.days).length : 0,
+          maxDaysToLoad: maxItem?.days ?? 0,
+          maxReceipt: maxItem?.receipt || '',
+          maxReceiptCount: maxItem ? ages.filter((x) => x.days === maxItem!.days).length : 0,
+          stdDevDays: Math.round(stdD * 10) / 10,
+          riskAnalysis: formatTierPercentages(bucket),
+        });
+      });
+
+      // 3. Loading Elapsed Time Global Statistical Breakdown (Mean, Min, Max, StdDev, StdError & Exact Receipt Counts)
+      const nSamples = globalElapsedSamples.length;
+      const gMean = nSamples > 0 ? globalElapsedSamples.reduce((a, b) => a + b.days, 0) / nSamples : 0;
+      const gStdDev = nSamples > 1
+        ? Math.sqrt(globalElapsedSamples.reduce((a, b) => a + (b.days - gMean) ** 2, 0) / nSamples)
+        : 0;
+      const gStdErr = nSamples > 0 ? gStdDev / Math.sqrt(nSamples) : 0;
+      const gMin = nSamples > 0 ? Math.min(...globalElapsedSamples.map((s) => s.days)) : 0;
+      const gMax = nSamples > 0 ? Math.max(...globalElapsedSamples.map((s) => s.days)) : 0;
+
+      const minExactSamples = globalElapsedSamples.filter((s) => s.days === gMin);
+      const minNearBandSamples = globalElapsedSamples.filter((s) => s.days <= gMin + 2);
+      const maxExactSamples = globalElapsedSamples.filter((s) => s.days === gMax);
+      const avgNearBandSamples = globalElapsedSamples.filter((s) => Math.abs(s.days - gMean) <= 3);
+      const withinOneSigma = globalElapsedSamples.filter((s) => Math.abs(s.days - gMean) <= gStdDev);
+      const earlyFast = globalElapsedSamples.filter((s) => s.days < gMean - gStdDev);
+      const elevatedSlow = globalElapsedSamples.filter((s) => s.days > gMean + gStdDev && s.days <= gMean + 2 * gStdDev);
+      const stdDevErrorOutliers = globalElapsedSamples.filter((s) => s.days > gMean + 2 * gStdDev);
+      const aboveMeanPlusOneSigma = globalElapsedSamples.filter((s) => s.days > gMean + gStdDev);
+
+      const histBuckets = [
+        { label: '0-5d', min: 0, max: 5 },
+        { label: '6-10d', min: 6, max: 10 },
+        { label: '11-15d', min: 11, max: 15 },
+        { label: '16-20d', min: 16, max: 20 },
+        { label: '21-30d', min: 21, max: 30 },
+        { label: '31-45d', min: 31, max: 45 },
+        { label: '46+d', min: 46, max: 999 },
+      ].map((b) => {
+        const matches = globalElapsedSamples.filter((s) => s.days >= b.min && s.days <= b.max);
+        return {
+          label: b.label,
+          receiptCount: matches.length,
+          cbm: Math.round(matches.reduce((sum, m) => sum + m.cbm, 0) * 100) / 100,
+        };
+      });
+
+      const wAvg = waitingAges.length ? waitingAges.reduce((a, b) => a + b, 0) / waitingAges.length : 0;
+      const wStd = waitingAges.length > 1
+        ? Math.sqrt(waitingAges.reduce((a, b) => a + (b - wAvg) ** 2, 0) / waitingAges.length)
+        : 0;
+
+      const ovWhFormatted = formatTierPercentages(overallWhBucket);
+      const containersByStatusCounts = {
+        Loading: containerRecords.filter((c) => c.statusBucket === 'Loading').length,
+        'In Transit': containerRecords.filter((c) => c.statusBucket === 'In Transit').length,
+        Delivered: containerRecords.filter((c) => c.statusBucket === 'Delivered').length,
+        Predicted: containerRecords.filter((c) => c.statusBucket === 'Predicted').length,
+      };
+
+      const warehouseMovement = Array.from(
+        new Set([...Object.keys(perWarehouseBuckets), ...Object.keys(elapsedByWh), ...Object.keys(waitingByWh)])
+      )
+        .filter((w) => w && w !== 'UNKNOWN')
+        .map((wh) => {
+          const eArr = elapsedByWh[wh] || [];
+          const wArr = waitingByWh[wh] || [];
+          const eAvg = eArr.length ? eArr.reduce((a, b) => a + b, 0) / eArr.length : 0;
+          const eStd = eArr.length > 1 ? Math.sqrt(eArr.reduce((a, b) => a + (b - eAvg) ** 2, 0) / eArr.length) : 0;
+          const wAvgWh = wArr.length ? wArr.reduce((a, b) => a + b, 0) / wArr.length : 0;
+          return {
+            warehouse: wh,
+            loadedSamplesCount: eArr.length,
+            avgDaysToLoad: Math.round(eAvg * 10) / 10,
+            minDaysToLoad: eArr.length ? Math.min(...eArr) : 0,
+            maxDaysToLoad: eArr.length ? Math.max(...eArr) : 0,
+            stdDevDaysToLoad: Math.round(eStd * 10) / 10,
+            waitingCount: wArr.length,
+            waitingAvgDays: Math.round(wAvgWh * 10) / 10,
+            waitingMaxDays: wArr.length ? Math.max(...wArr) : 0,
+          };
+        });
+
+      return NextResponse.json({
+        success: true,
+        warehouseMovement,
+        warehouseRiskAnalysis: {
+          overall: {
+            ...ovWhFormatted,
+            containersNeededBy68Cbm: Math.round((ovWhFormatted.totalCbm / 68.0) * 10) / 10,
+            containersNeededBy28Ton: Math.round((ovWhFormatted.totalWeightKg / 28000) * 10) / 10,
+            avgBalanceDensityKgPerCbm: ovWhFormatted.totalCbm > 0 ? Math.round(ovWhFormatted.totalWeightKg / ovWhFormatted.totalCbm) : 0,
+          },
+          byWarehouse: Object.entries(perWarehouseBuckets).map(([warehouse, b]) => {
+            const fmt = formatTierPercentages(b);
+            return {
+              warehouse,
+              ...fmt,
+              containersNeededBy68Cbm: Math.round((fmt.totalCbm / 68.0) * 10) / 10,
+              containersNeededBy28Ton: Math.round((fmt.totalWeightKg / 28000) * 10) / 10,
+            };
+          }),
+          byGroup: Object.entries(perGroupBuckets).map(([warehouseGroup, b]) => {
+            const fmt = formatTierPercentages(b);
+            return {
+              warehouseGroup,
+              ...fmt,
+              containersNeededBy68Cbm: Math.round((fmt.totalCbm / 68.0) * 10) / 10,
+              containersNeededBy28Ton: Math.round((fmt.totalWeightKg / 28000) * 10) / 10,
+            };
+          }),
+        },
+        containersByStatus: containerRecords,
+        statusCounts: containersByStatusCounts,
+        loadingTimeStats: {
+          totalSampleReceipts: nSamples,
+          avgDays: Math.round(gMean * 10) / 10,
+          stdDevDays: Math.round(gStdDev * 10) / 10,
+          stdErrorDays: Math.round(gStdErr * 100) / 100,
+          minDays: gMin,
+          minExactReceiptCount: minExactSamples.length,
+          minNearBandReceiptCount: minNearBandSamples.length,
+          minSampleReceipts: minExactSamples.slice(0, 6).map((s) => s.receipt),
+          maxDays: gMax,
+          maxExactReceiptCount: maxExactSamples.length,
+          maxOutlierReceiptCount: aboveMeanPlusOneSigma.length,
+          maxSampleReceipts: maxExactSamples.slice(0, 6).map((s) => s.receipt),
+          avgNearBandReceiptCount: avgNearBandSamples.length,
+          withinOneSigmaCount: withinOneSigma.length,
+          withinOneSigmaPct: nSamples > 0 ? Math.round((withinOneSigma.length / nSamples) * 1000) / 10 : 0,
+          earlyFastCount: earlyFast.length,
+          elevatedSlowCount: elevatedSlow.length,
+          stdDevErrorOutlierCount: stdDevErrorOutliers.length,
+          aboveOneSigmaErrorCount: aboveMeanPlusOneSigma.length,
+          aboveOneSigmaErrorPct: nSamples > 0 ? Math.round((aboveMeanPlusOneSigma.length / nSamples) * 1000) / 10 : 0,
+          histogram: histBuckets,
+          waitingStockAge: {
+            receiptCount: waitingAges.length,
+            avgDays: Math.round(wAvg * 10) / 10,
+            minDays: waitingAges.length ? Math.min(...waitingAges) : 0,
+            maxDays: waitingAges.length ? Math.max(...waitingAges) : 0,
+            stdDevDays: Math.round(wStd * 10) / 10,
+          },
+        },
+      });
+    }
+
     const includeStock = searchParams.get('includeStock') !== 'false';
     const stockOnly = searchParams.get('stockOnly') === '1';
 
@@ -292,9 +705,127 @@ export async function GET(req: NextRequest) {
           Container.find({})
             .sort({ loadingDate: -1, createdAt: -1 })
             .limit(25)
-            .select('container containerNumber shippingLine warehouse loadingDate planStatus shipmentCount totalQuantity totalVolume totalWeight')
+            .select('container containerNumber shippingLine warehouse loadingDate startDate planStatus shipmentCount totalQuantity totalVolume totalWeight')
             .lean(),
         ]);
+
+    // Compute Container-wise Charts Telemetry (Space vs Weight %, Time-to-Load Avg/Min/Max, % Risk & Very Risky/Normal/Safe breakdown)
+    let containerAnalytics: any[] = [];
+    if (!stockOnly && recentContainers.length > 0) {
+      const topRecent = (recentContainers as any[]).slice(0, 12);
+      const topNames = topRecent.map((c) => c.container).filter(Boolean);
+      const topShips = topNames.length
+        ? await Shipment.find({ container: { $in: topNames } })
+            .select('container receipt date loadingDate quantity weight volume commodity english chinese type packaging mainMarka subMarka notes remarks isLabblerGoods')
+            .lean()
+        : [];
+
+      const byCont = new Map<string, any[]>();
+      for (const s of topShips as any[]) {
+        const k = String(s.container || '').trim().toUpperCase();
+        if (!byCont.has(k)) byCont.set(k, []);
+        byCont.get(k)!.push(s);
+      }
+
+      containerAnalytics = topRecent.map((c) => {
+        const cAlias = String(c.container || '').trim().toUpperCase();
+        const cShips = byCont.get(cAlias) || [];
+        let cbm = 0;
+        let wt = 0;
+        let riskyCbm = 0;
+        let veryRiskyCbm = 0;
+        let normalModCbm = 0;
+        let safeCbm = 0;
+        let riskScoreSum = 0;
+        let riskScoreCnt = 0;
+
+        const ldStr = String(c.loadingDate || c.startDate || '').slice(0, 10);
+        const ldMs = /^\d{4}-\d{2}-\d{2}$/.test(ldStr) ? new Date(ldStr + 'T00:00:00Z').getTime() : NaN;
+        let minDays: number | null = null;
+        let maxDays: number | null = null;
+        let minReceipt = '';
+        let maxReceipt = '';
+        let daysSum = 0;
+        let daysCnt = 0;
+
+        for (const s of cShips) {
+          const v = parseMetricNumber(s.volume);
+          const w = parseMetricNumber(s.weight);
+          const q = Math.max(1, parseInt(String(s.quantity || '1'), 10) || 1);
+          cbm += v;
+          wt += w;
+
+          const ev = evaluateItemCustomsRisk({
+            commodity: s.commodity,
+            english: s.english,
+            chinese: s.chinese,
+            notes: s.notes,
+            remarks: s.remarks,
+            packaging: s.packaging,
+            type: s.type,
+            isLabblerGoods: s.isLabblerGoods,
+            mainMarka: s.mainMarka,
+            subMarka: s.subMarka,
+            warehouse: c.warehouse,
+            remainingQuantity: q,
+            quantity: q,
+          });
+          riskScoreSum += ev.riskScore;
+          riskScoreCnt++;
+          if (ev.isRisky || ev.cargoType !== 'normal') riskyCbm += v;
+
+          if (ev.riskLevel === 'CRITICAL' || ev.riskLevel === 'HIGH' || ev.riskScore >= 60) {
+            veryRiskyCbm += v;
+          } else if (ev.riskLevel === 'MEDIUM' || ev.riskScore >= 35) {
+            normalModCbm += v;
+          } else {
+            safeCbm += v;
+          }
+
+          const recStr = String(s.date || '').slice(0, 10);
+          const recMs = /^\d{4}-\d{2}-\d{2}$/.test(recStr) ? new Date(recStr + 'T00:00:00Z').getTime() : NaN;
+          if (!isNaN(ldMs) && !isNaN(recMs)) {
+            const diffDays = Math.round((ldMs - recMs) / 86400000);
+            if (diffDays >= 0 && diffDays <= 365) {
+              daysSum += diffDays;
+              daysCnt++;
+              if (minDays === null || diffDays < minDays) {
+                minDays = diffDays;
+                minReceipt = String(s.receipt || '');
+              }
+              if (maxDays === null || diffDays > maxDays) {
+                maxDays = diffDays;
+                maxReceipt = String(s.receipt || '');
+              }
+            }
+          }
+        }
+
+        const totCbm = Math.round((cbm || parseMetricNumber(c.totalVolume)) * 100) / 100;
+        const totWt = Math.round(wt || parseMetricNumber(c.totalWeight));
+        const denomCbm = Math.max(0.01, cbm);
+        return {
+          container: c.container,
+          warehouseGroup: resolveWarehouseGroup(c.warehouse || '').groupKey,
+          loadingDate: ldStr || '',
+          itemCount: cShips.length,
+          totalCbm: totCbm,
+          totalWeightKg: totWt,
+          spaceUtilPct: Math.round((totCbm / 68.0) * 1000) / 10,
+          weightUtilPct: Math.round((totWt / 28000) * 1000) / 10,
+          avgDaysToLoad: daysCnt > 0 ? Math.round((daysSum / daysCnt) * 10) / 10 : 0,
+          minDaysToLoad: minDays ?? 0,
+          minReceipt,
+          maxDaysToLoad: maxDays ?? 0,
+          maxReceipt,
+          riskPct: cbm > 0 ? Math.round((riskyCbm / denomCbm) * 1000) / 10 : 0,
+          avgRiskScore: riskScoreCnt > 0 ? Math.round(riskScoreSum / riskScoreCnt) : 0,
+          veryRiskyPct: cbm > 0 ? Math.round((veryRiskyCbm / denomCbm) * 1000) / 10 : 0,
+          normalPct: cbm > 0 ? Math.round((normalModCbm / denomCbm) * 1000) / 10 : 0,
+          safePct: cbm > 0 ? Math.round((safeCbm / denomCbm) * 1000) / 10 : 0,
+        };
+      });
+    }
 
     let stockSummary: any = null;
     if (includeStock) {
@@ -411,6 +942,7 @@ export async function GET(req: NextRequest) {
       modelState: sanitizeModelStateForClient(modelState),
       stockSummary,
       predictions,
+      containerAnalytics,
       recentContainers: (recentContainers as any[]).map((c) => ({
         container: c.container,
         containerNumber: c.containerNumber || '',
@@ -448,16 +980,15 @@ export async function POST(req: NextRequest) {
       let pythonOutput = '';
       try {
         const scriptPath = path.join(process.cwd(), 'ml', 'train_loading_plan_model.py');
-        const { stdout } = await execFileAsync('py', [scriptPath], { timeout: 90000 });
+        const { stdout } = await execFileAsync('py', [scriptPath], { timeout: 25000 });
         pythonRan = true;
         pythonOutput = stdout?.slice(-600) || '';
       } catch (pyErr: any) {
         console.warn('[ML Loading Plan] Python training skipped/unavailable, using TypeScript ensemble trainer:', pyErr?.message);
       }
 
-      if (!pythonRan) {
-        await trainLoadingPlanModelInTs();
-      }
+      // Always run TS trainer so partyLoadRates, full warehouse anomaly categoryStats & 4-priority stats stay synced
+      await trainLoadingPlanModelInTs();
       await trainAndPersistTfModel().catch((e) => console.warn('[TF.js Train] Non-fatal:', e?.message));
       await matchAndLearnFromActualPlans({ allowDivergentGroupMatch: true }).catch((e) =>
         console.warn('[Feedback Match] Non-fatal:', e?.message)
@@ -496,11 +1027,14 @@ export async function POST(req: NextRequest) {
             : undefined,
         targetCbm: body.targetCbm !== undefined ? Number(body.targetCbm) : undefined,
         maxCbm: body.maxCbm !== undefined ? Number(body.maxCbm) : undefined,
+        spaceUtilizationPct: body.spaceUtilizationPct !== undefined ? Number(body.spaceUtilizationPct) : undefined,
+        weightUtilizationPct: body.weightUtilizationPct !== undefined ? Number(body.weightUtilizationPct) : undefined,
         tareWeightKg: body.tareWeightKg !== undefined ? Number(body.tareWeightKg) : undefined,
         targetMaxPayloadKg: body.targetMaxPayloadKg !== undefined ? Number(body.targetMaxPayloadKg) : undefined,
         hardMaxPayloadKg: body.hardMaxPayloadKg !== undefined ? Number(body.hardMaxPayloadKg) : undefined,
         maxGrossWeightKg: body.maxGrossWeightKg !== undefined ? Number(body.maxGrossWeightKg) : undefined,
         fifoWeight: body.fifoWeight !== undefined ? Number(body.fifoWeight) : undefined,
+        customerVelocityWeight: body.customerVelocityWeight !== undefined ? Number(body.customerVelocityWeight) : undefined,
         spaceWeightBalance: body.spaceWeightBalance !== undefined ? Number(body.spaceWeightBalance) : undefined,
         riskSplitEnabled: body.riskSplitEnabled !== undefined ? Boolean(body.riskSplitEnabled) : true,
         maxRiskyCbmRatio: body.maxRiskyCbmRatio !== undefined ? Number(body.maxRiskyCbmRatio) : undefined,

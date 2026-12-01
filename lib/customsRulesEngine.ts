@@ -96,13 +96,13 @@ export function resolveWarehouseGroup(warehouseName: string, cityHint?: string):
  * 40ft Container Physical Targets & Safe Limits (as specified by operations)
  */
 export const FORTY_FT_SPECS = {
-  targetCbm: 67.7, // ~67.7 CBM (2,390 cbft)
+  targetCbm: 68.0, // Full 40ft space utilization target (68 CBM)
   minAcceptableCbm: 63.0,
-  maxCbm: 68.5, // slight packing tolerance matching historical avg 67.74 CBM
+  maxCbm: 68.5, // slight packing tolerance around 68 CBM
   tareWeightKg: 3750, // 3,700 - 3,800 kg empty container tare
   minTareWeightKg: 3700,
   maxTareWeightKg: 3800,
-  recommendedMaxPayloadKg: 28000, // 26,700 - 28,750 kg payload band
+  recommendedMaxPayloadKg: 28000, // Full 28 ton payload target
   hardMaxPayloadKg: 28750, // absolute max payload (28.75 ton)
   minGrossWeightKg: 30480,
   maxGrossWeightKg: 32500, // container tare + cargo <= 32,500 kg
@@ -150,6 +150,8 @@ export function evaluateItemCustomsRisk(
     chinese?: string;
     notes?: string;
     remarks?: string;
+    salesRemarks?: string;
+    party?: string;
     type?: string;
     isLabblerGoods?: boolean;
     mainMarka?: string;
@@ -162,7 +164,8 @@ export function evaluateItemCustomsRisk(
     volume?: number | string;
     remainingWeight?: number | string;
     weight?: number | string;
-    items?: Array<{ itemName?: string; english?: string; remarks?: string }>;
+    items?: Array<{ itemName?: string; chinese?: string; english?: string; remarks?: string; mainMarka?: string }>;
+    goodsItems?: Array<{ name?: string; remarks?: string }>;
   },
   options?: {
     newsHasCustomsAlert?: boolean;
@@ -173,15 +176,18 @@ export function evaluateItemCustomsRisk(
     doc.english,
     doc.commodity,
     doc.chinese,
+    doc.packaging,
     doc.notes,
     doc.remarks,
-    ...(Array.isArray(doc.items) ? doc.items.map((i) => `${i.itemName || ''} ${i.english || ''} ${i.remarks || ''}`) : []),
+    doc.salesRemarks,
+    ...(Array.isArray(doc.items) ? doc.items.map((i) => `${i.itemName || ''} ${i.english || ''} ${i.chinese || ''} ${i.remarks || ''} ${i.mainMarka || ''}`) : []),
+    ...(Array.isArray(doc.goodsItems) ? doc.goodsItems.map((g) => `${g.name || ''} ${g.remarks || ''}`) : []),
   ]
     .filter(Boolean)
     .join(' ');
 
   const upperText = itemTextParts.toUpperCase();
-  const markaText = `${doc.mainMarka || ''} ${doc.subMarka || ''}`.toUpperCase();
+  const markaText = `${doc.mainMarka || ''} ${doc.subMarka || ''} ${doc.party || ''}`.toUpperCase();
   const explicitType = normalizeCargoType(doc.type);
   const category = classifyItemCategory(itemTextParts);
   const hsnMatch = inferHsnByItemName(doc.english || doc.commodity || 'General Goods') || {

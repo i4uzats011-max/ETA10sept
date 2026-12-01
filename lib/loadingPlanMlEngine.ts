@@ -27,11 +27,14 @@ export interface IPredictLoadingPlanOptions {
   warehouseContainerCounts?: Record<string, number>; // Exact container count per group or warehouse
   targetCbm?: number;
   maxCbm?: number;
+  spaceUtilizationPct?: number; // e.g. 80..101 (% of 68 CBM)
+  weightUtilizationPct?: number; // e.g. 60..102 (% of 28,000 kg)
   tareWeightKg?: number;
   targetMaxPayloadKg?: number;
   hardMaxPayloadKg?: number;
   maxGrossWeightKg?: number;
   fifoWeight?: number; // 0..1 (default 0.65)
+  customerVelocityWeight?: number; // 0..1 (Priority 4: Fast-moving customer turnaround)
   spaceWeightBalance?: number; // 0 = Max Space/CBM, 0.5 = Balanced Both (Recommended), 1 = Max Weight/KG
   riskSplitEnabled?: boolean;
   maxRiskyCbmRatio?: number;
@@ -97,6 +100,8 @@ interface IEnrichedBalanceCandidate {
   tfRiskAdjustedSplit: number;
   tfRuleRiskIndex: number;
   gnnNodeKey: string;
+  customerVelocityScore: number;
+  salesStatus: string;
 }
 
 function parseSafeReceiptDateMs(rawDate?: string, fallbackDate?: Date | string): { ms: number; anomaly: boolean; displayDate: string } {
@@ -481,8 +486,8 @@ function assign3dSpatialPlacement(
 export async function trainLoadingPlanModelInTs(): Promise<any> {
   const [containers, shipments, receipts, confirmedPreds] = await Promise.all([
     Container.find({}).select('container warehouse loadingDate startDate planStatus shipmentCount totalQuantity createdAt').lean(),
-    Shipment.find({}).select('container receipt warehouse date loadingDate quantity originalTotalQuantity isSplit weight volume commodity english chinese type packaging mainMarka remarks isLabblerGoods').lean(),
-    WarehouseReceipt.find({ quantity: { $gt: 0 } }).select('receipt warehouse date quantity loadedQuantity remainingQuantity weight volume commodity english chinese packaging mainMarka remarks isLabblerGoods type').lean(),
+    Shipment.find({}).select('container receipt warehouse date loadingDate party quantity originalTotalQuantity isSplit weight volume commodity english chinese type packaging mainMarka subMarka remarks notes isLabblerGoods goodsItems').lean(),
+    WarehouseReceipt.find({ quantity: { $gt: 0 } }).select('receipt warehouse warehouseEntry date party weight volume quantity loadedQuantity remainingQuantity commodity english chinese packaging mainMarka subMarka notes remarks salesRemarks salesStatus isLabblerGoods type items goodsItems').lean(),
     LoadingPlanPrediction.find({ feedbackMatch: { $ne: null } }).select('warehouseGroup items feedbackMatch').lean(),
   ]);
 
@@ -498,6 +503,10 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
   const catStats: Record<string, { loaded: number; splits: number; fracSum: number; total: number; ageSum: number; ageCnt: number }> = {};
   const whStats: Record<string, { loaded: number; splits: number; fracSum: number; total: number; ageSum: number; ageCnt: number }> = {};
   const markaStats: Record<string, { loaded: number; splits: number; fracSum: number; total: number; ageSum: number; ageCnt: number }> = {};
+  const partyStats: Record<string, { loaded: number; splits: number; fracSum: number; total: number; ageSum: number; ageCnt: number }> = {};
+  const catDensities: Record<string, number[]> = {};
+  const catWtPerCtn: Record<string, number[]> = {};
+  const catCbmPerCtn: Record<string, number[]> = {};
 
   const bump = (map: any, key: string, frac: number, age: number | null, isLoaded = true) => {
     if (!map[key]) map[key] = { loaded: 0, splits: 0, fracSum: 0, total: 0, ageSum: 0, ageCnt: 0 };
@@ -541,11 +550,16 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
         commodity: s.commodity,
         english: s.english,
         chinese: s.chinese,
+        notes: s.notes,
         remarks: s.remarks,
+        packaging: s.packaging,
         type: s.type,
         isLabblerGoods: s.isLabblerGoods,
         mainMarka: s.mainMarka,
+        subMarka: s.subMarka,
+        party: s.party,
         warehouse: s.warehouse,
+        goodsItems: s.goodsItems,
         remainingQuantity: q,
         quantity: origQ,
       });
@@ -563,6 +577,15 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
       bump(whStats, String(s.warehouse || c.warehouse || 'UNKNOWN').toUpperCase(), frac, age);
       const mk = String(s.mainMarka || 'GENERIC').toUpperCase().trim().slice(0, 24);
       bump(markaStats, mk, frac, age);
+      const pKey = String(s.party || 'GENERAL PARTY').toUpperCase().trim().slice(0, 32);
+      bump(partyStats, pKey, frac, age);
+
+      if (v > 0 && w > 0) {
+        const d = w / Math.max(0.01, v);
+        (catDensities[evalRes.itemCategory] ||= []).push(d);
+        (catWtPerCtn[evalRes.itemCategory] ||= []).push(w / q);
+        (catCbmPerCtn[evalRes.itemCategory] ||= []).push(v / q);
+      }
     }
 
     if (cbm >= 20 && cbm <= 76 && wt >= 1000 && wt <= 31000) {
@@ -577,29 +600,49 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
     }
   }
 
-  // Also incorporate unloaded/remaining WarehouseReceipt stock so loadRate reflects what stayed in warehouse vs what got loaded
+  // Incorporate ALL WarehouseReceipt goods details saved in warehouse so risk model & party velocity learn from full inventory
   for (const r of receipts as any[]) {
     const remQ = r.remainingQuantity !== undefined && r.remainingQuantity !== null
       ? Number(r.remainingQuantity)
       : Math.max(0, Number(r.quantity || 0) - Number(r.loadedQuantity || 0));
-    if (remQ <= 0) continue;
     const evalRes = evaluateItemCustomsRisk({
       commodity: r.commodity,
       english: r.english,
       chinese: r.chinese,
+      notes: r.notes,
       remarks: r.remarks,
+      salesRemarks: r.salesRemarks,
+      packaging: r.packaging,
       type: r.type,
       isLabblerGoods: r.isLabblerGoods,
       mainMarka: r.mainMarka,
+      subMarka: r.subMarka,
+      party: r.party,
       warehouse: r.warehouse,
-      remainingQuantity: remQ,
+      items: r.items,
+      goodsItems: r.goodsItems,
+      remainingQuantity: Math.max(1, remQ),
       quantity: r.quantity,
     });
+
+    const rVol = parseMetricNumber(r.volume);
+    const rWt = parseMetricNumber(r.weight);
+    const rQty = Math.max(1, Number(r.quantity || 1));
+    if (rVol > 0 && rWt > 0) {
+      const d = rWt / Math.max(0.01, rVol);
+      (catDensities[evalRes.itemCategory] ||= []).push(d);
+      (catWtPerCtn[evalRes.itemCategory] ||= []).push(rWt / rQty);
+      (catCbmPerCtn[evalRes.itemCategory] ||= []).push(rVol / rQty);
+    }
+
+    if (remQ <= 0) continue;
     bump(typeStats, evalRes.cargoType, 0, null, false);
     bump(catStats, evalRes.itemCategory, 0, null, false);
     bump(whStats, String(r.warehouse || 'UNKNOWN').toUpperCase(), 0, null, false);
     const mk = String(r.mainMarka || 'GENERIC').toUpperCase().trim().slice(0, 24);
     bump(markaStats, mk, 0, null, false);
+    const pKey = String(r.party || 'GENERAL PARTY').toUpperCase().trim().slice(0, 32);
+    bump(partyStats, pKey, 0, null, false);
   }
 
   const formatRates = (m: typeof typeStats, minSamples = 1) => {
@@ -700,6 +743,33 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
       categoryLoadRates: formatRates(catStats, 1),
       warehouseLoadRates: formatRates(whStats, 1),
       markaLoadRates: formatRates(markaStats, 2),
+      partyLoadRates: formatRates(partyStats, 1),
+    },
+    anomalyDetection: {
+      ...(existing?.anomalyDetection || {}),
+      trainedAt: new Date(),
+      contaminationRate: existing?.anomalyDetection?.contaminationRate ?? 0.08,
+      categoryStats: (() => {
+        const merged: Record<string, any> = { ...(existing?.anomalyDetection?.categoryStats || {}) };
+        const med = (arr: number[]) => {
+          if (!arr.length) return 0;
+          const s = [...arr].sort((a, b) => a - b);
+          return s[Math.floor(s.length / 2)];
+        };
+        for (const [cat, ds] of Object.entries(catDensities)) {
+          if (ds.length === 0) continue;
+          const mean = ds.reduce((a, b) => a + b, 0) / ds.length;
+          const variance = ds.reduce((a, b) => a + (b - mean) ** 2, 0) / ds.length;
+          merged[cat] = {
+            densityMean: Math.round(mean * 10) / 10,
+            densityStd: Math.round(Math.max(25, Math.sqrt(variance)) * 10) / 10,
+            wtPerCtnMedian: Math.round(med(catWtPerCtn[cat] || []) * 100) / 100,
+            cbmPerCtnMedian: Math.round(med(catCbmPerCtn[cat] || []) * 10000) / 10000,
+            sampleCount: ds.length,
+          };
+        }
+        return merged;
+      })(),
     },
     feedbackCalibration: existing?.feedbackCalibration || {
       itemLoadBias: {},
@@ -776,7 +846,7 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
       ],
     })
       .select(
-        'receipt warehouse date uploadedAt createdAt quantity loadedQuantity remainingQuantity volume loadedVolume remainingVolume weight loadedWeight remainingWeight party mainMarka subMarka packaging commodity english chinese notes remarks isLabblerGoods type hasMismatch salesDiscrepancy status stockstatus isDelivered chinaStockState'
+        'receipt warehouse warehouseEntry date uploadedAt createdAt quantity loadedQuantity remainingQuantity volume loadedVolume remainingVolume weight loadedWeight remainingWeight party mainMarka subMarka packaging commodity english chinese notes remarks salesRemarks salesStatus isLabblerGoods type items goodsItems hasMismatch salesDiscrepancy status stockstatus isDelivered chinaStockState'
       )
       .lean(),
     Container.find({}).sort({ loadingDate: -1, createdAt: -1 }).limit(8).select('container warehouse loadingDate startDate shipmentCount totalQuantity').lean(),
@@ -888,6 +958,7 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
   const typeRates = fw.typeLoadRates || {};
   const catRates = fw.categoryLoadRates || {};
   const markaRates = fw.markaLoadRates || {};
+  const partyRates = fw.partyLoadRates || {};
   const itemLoadBias = cal.itemLoadBias || {};
   const itemSplitOverride = cal.itemSplitRatioOverride || {};
   const markaLoadBias = cal.markaLoadBias || {};
@@ -956,11 +1027,21 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
       }
     );
 
-    // ML probability scoring using trained coefficients + historical rates + feedback calibration
+    // ML probability scoring using trained coefficients + historical rates + party velocity + feedback calibration
     const tRate = typeRates[customs.cargoType]?.loadRate ?? 0.65;
     const cRate = catRates[customs.itemCategory]?.loadRate ?? 0.65;
     const mkKey = String(r.mainMarka || 'GENERIC').toUpperCase().trim().slice(0, 24);
     const mRate = markaRates[mkKey]?.loadRate ?? 0.65;
+    const pKey = String(r.party || 'GENERAL PARTY').toUpperCase().trim().slice(0, 32);
+    const pRateObj = partyRates[pKey];
+    const pLoadRate = pRateObj?.loadRate ?? 0.6;
+    const pAvgDays = Number(pRateObj?.avgAgeDays ?? 18);
+    const salesStatusStr = String(r.salesStatus || 'Normal');
+    const salesBoost = /available to deliver/i.test(salesStatusStr) ? 0.22 : /hold/i.test(salesStatusStr) ? -0.45 : 0;
+    const fastTurnBonus = pAvgDays <= 10 ? 0.14 : pAvgDays <= 20 ? 0.06 : 0;
+    const customerVelocityScore = Math.round(
+      Math.max(0, Math.min(1, pLoadRate * 0.5 + mRate * 0.25 + (bal.isPartiallyLoaded ? 0.15 : 0) + fastTurnBonus + salesBoost)) * 1000
+    ) / 1000;
 
     const itemKey = `${whGroup.groupKey}::${recKey}`;
     const fbItemBias = Number(itemLoadBias[itemKey] ?? itemLoadBias[recKey] ?? 0);
@@ -974,6 +1055,7 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
       (tRate - 0.5) * 1.1 +
       (cRate - 0.5) * 0.8 +
       (mRate - 0.5) * 0.6 +
+      (customerVelocityScore - 0.5) * 0.55 +
       (bal.isPartiallyLoaded ? 0.45 : 0) -
       (customs.riskScore / 100) * 0.55 +
       fbItemBias +
@@ -1001,8 +1083,14 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
     // FIFO score (0..1, normalized after sorting)
     const fifoScore = Math.min(1, fifoAgeDays / 120);
 
-    // 1. NLP Text Classification on item name, Chinese/English description, remarks & type
-    const nlpFullText = `${r.english || ''} ${r.commodity || ''} ${r.chinese || ''} ${r.remarks || ''} ${r.notes || ''} ${r.packaging || ''} ${customs.cargoType}`;
+    // 1. NLP Text Classification trained across ALL warehouse goods details (commodity, EN/CN, items, packaging, marks, notes, remarks, salesRemarks)
+    const subItemsText = Array.isArray(r.items)
+      ? r.items.map((it: any) => `${it.itemName || ''} ${it.english || ''} ${it.chinese || ''} ${it.remarks || ''}`).join(' ')
+      : '';
+    const goodsItemsText = Array.isArray(r.goodsItems)
+      ? r.goodsItems.map((g: any) => `${g.name || ''} ${g.remarks || ''}`).join(' ')
+      : '';
+    const nlpFullText = `${r.english || ''} ${r.commodity || ''} ${r.chinese || ''} ${r.packaging || ''} ${r.mainMarka || ''} ${r.subMarka || ''} ${r.remarks || ''} ${r.notes || ''} ${r.salesRemarks || ''} ${subItemsText} ${goodsItemsText} ${customs.cargoType}`;
     const nlpRes = scoreItemWithNlp(nlpFullText, modelState?.nlpModel);
 
     // 2. Unsupervised Anomaly Detection
@@ -1093,6 +1181,8 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
       tfRiskAdjustedSplit: mlSplitRatio,
       tfRuleRiskIndex: customs.riskScore,
       gnnNodeKey: `${customs.itemCategory}|${customs.cargoType}|${clusterRes.stackingZone}`,
+      customerVelocityScore,
+      salesStatus: salesStatusStr,
     });
   }
 
@@ -1225,16 +1315,31 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
   const lc = modelState?.learnedConstraints || {};
   const gnnModel = modelState?.gnnModel || {};
 
-  const targetCbm = Number(options.targetCbm ?? (FORTY_FT_SPECS.targetCbm + Number(cal.cbmTargetAdjustment || 0)));
-  const maxCbm = Number(options.maxCbm ?? Math.max(targetCbm + 0.8, FORTY_FT_SPECS.maxCbm));
+  const spacePctScale =
+    options.spaceUtilizationPct !== undefined
+      ? Math.max(0.4, Math.min(1.05, Number(options.spaceUtilizationPct) / 100))
+      : 1.0;
+  const weightPctScale =
+    options.weightUtilizationPct !== undefined
+      ? Math.max(0.4, Math.min(1.05, Number(options.weightUtilizationPct) / 100))
+      : 1.0;
+
+  const targetCbm = Number(
+    options.targetCbm ??
+      Math.round((FORTY_FT_SPECS.targetCbm * spacePctScale + Number(cal.cbmTargetAdjustment || 0) * spacePctScale) * 100) / 100
+  );
+  const maxCbm = Number(options.maxCbm ?? Math.max(targetCbm + 0.5, FORTY_FT_SPECS.maxCbm));
   const tareWeightKg = Number(options.tareWeightKg ?? FORTY_FT_SPECS.tareWeightKg);
   const hardMaxPayloadKg = Math.min(
     FORTY_FT_SPECS.hardMaxPayloadKg,
     Number(options.hardMaxPayloadKg ?? FORTY_FT_SPECS.hardMaxPayloadKg)
   );
   const learnedPayloadTarget = Math.max(
-    22000,
-    Math.min(hardMaxPayloadKg, FORTY_FT_SPECS.recommendedMaxPayloadKg + Number(cal.payloadTargetAdjustmentKg || 0))
+    18000,
+    Math.min(
+      hardMaxPayloadKg,
+      Math.round((FORTY_FT_SPECS.recommendedMaxPayloadKg + Number(cal.payloadTargetAdjustmentKg || 0)) * weightPctScale)
+    )
   );
   const targetMaxPayloadKg = Math.min(
     hardMaxPayloadKg,
@@ -1247,6 +1352,7 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
   const effectivePayloadCeiling = Math.min(hardMaxPayloadKg, maxGrossWeightKg - tareWeightKg);
 
   const fifoWeight = Math.max(0, Math.min(1, Number(options.fifoWeight ?? 0.65) * Number(cal.fifoWeightMultiplier || 1.0)));
+  const customerVelocityWeight = Math.max(0, Math.min(1, Number(options.customerVelocityWeight ?? 0.35)));
   const riskSplitEnabled = options.riskSplitEnabled !== false;
   const maxRiskyCbmRatio = Math.max(
     0,
@@ -1478,8 +1584,10 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
               zonePhaseBonus = 0.12;
             }
 
-            // Mild safety penalty if severe anomaly (e.g., China mismatch / sales data discrepancy)
-            const anomalyPenalty = cand.anomalyScore >= 50 ? -0.2 : cand.anomalyDetected ? -0.06 : 0;
+            // Priority 3 (Minimized Customs Clearance Risk) & Priority 4 (Fast-Moving Customer Experience)
+            const clearanceSafetyBonus = (1 - Math.min(1, cand.riskScore / 100)) * (maxRiskyCbmRatio < 0.35 ? 0.24 : 0.12);
+            const customerVelocityBonus = cand.customerVelocityScore * customerVelocityWeight * 0.45;
+            const anomalyPenalty = cand.anomalyScore >= 50 ? -0.22 : cand.anomalyDetected ? -0.06 : 0;
 
             const score =
               fifoNorm * fifoWeight +
@@ -1489,6 +1597,8 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
               (gnnAff - 0.5) * 0.25 +
               densityScore * 0.28 +
               dualSpaceWeightScore +
+              clearanceSafetyBonus +
+              customerVelocityBonus +
               zonePhaseBonus +
               partialCarryBonus +
               safeFillerBonus +
@@ -1509,6 +1619,8 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
               const reasons: string[] = [];
               if (cand.fifoRank <= 15) reasons.push(`FIFO #${cand.fifoRank} (${cand.fifoAgeDays}d in WH)`);
               if (cand.isAlreadyPartial) reasons.push('Carry-forward partial balance');
+              if (cand.customerVelocityScore >= 0.62) reasons.push('Fast-moving customer');
+              if (cand.riskScore <= 25) reasons.push('Safe customs clearance');
               if (fitQty < cand.availableQty) {
                 reasons.push(
                   cand.isRisky

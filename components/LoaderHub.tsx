@@ -78,10 +78,12 @@ import {
   Tag,
   Coins,
   Cpu,
+  BarChart3,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import PartyArrivalNotifications from '@/components/PartyArrivalNotifications';
 import MlLoadingPlanPredictor from '@/components/MlLoadingPlanPredictor';
+import LoadingAnalyticsDashboard from '@/components/LoadingAnalyticsDashboard';
 import {
   useReactTable,
   getCoreRowModel,
@@ -137,7 +139,7 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
     uploadHistoryLoading,
   } = useAppSelector((state) => state.loadingPlan);
 
-  const [activeSubTab, setActiveSubTab] = useState<'stock' | 'plans' | 'uploads' | 'notifications' | 'ml-predictor'>('stock');
+  const [activeSubTab, setActiveSubTab] = useState<'stock' | 'plans' | 'uploads' | 'notifications' | 'ml-predictor' | 'analytics-charts'>('stock');
   const [notificationReceiptDate, setNotificationReceiptDate] = useState<string>('');
 
   // Dynamic Shipping Carriers state
@@ -4020,6 +4022,18 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
             <Cpu className="w-4 h-4" />
             <span>5. AI/ML Loading Predictor & Agent</span>
           </button>
+
+          <button
+            onClick={() => setActiveSubTab('analytics-charts')}
+            className={`flex items-center space-x-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+              activeSubTab === 'analytics-charts'
+                ? 'bg-emerald-600 text-white shadow-md shadow-emerald-200'
+                : 'bg-white text-emerald-800 hover:bg-emerald-50 border border-emerald-300'
+            }`}
+          >
+            <BarChart3 className="w-4 h-4" />
+            <span>6. Analytics & Risk Charts</span>
+          </button>
         </div>
 
         <div className="flex items-center space-x-2 flex-wrap gap-y-1.5">
@@ -5442,6 +5456,14 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
             dispatch(fetchLoadingPlans());
           }}
           onOpenPlansTab={() => setActiveSubTab('plans')}
+          onOpenAnalyticsTab={() => setActiveSubTab('analytics-charts')}
+        />
+      )}
+
+      {/* SUBTAB 6: DEDICATED CHARTS-ONLY ANALYTICS & RISK DASHBOARD */}
+      {activeSubTab === 'analytics-charts' && (
+        <LoadingAnalyticsDashboard
+          onOpenPredictorTab={() => setActiveSubTab('ml-predictor')}
         />
       )}
 
