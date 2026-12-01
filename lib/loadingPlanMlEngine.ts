@@ -715,23 +715,32 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
   lastContainersSummary: Array<{ container: string; warehouseGroup: string; loadingDate: string; cbm: number; payloadKg: number }>;
 }> {
   let [warehousesDocs, rawReceipts, recentContainers, recentNews] = await Promise.all([
-    Warehouse.find({}).lean(),
+    Warehouse.find({}).select('name city').lean(),
     WarehouseReceipt.find({
       quantity: { $gt: 0 },
       $or: [
         { remainingQuantity: { $gt: 0 } },
         { status: { $in: ['Received in Warehouse', 'Received', 'Partially Loaded'] } },
       ],
-    }).lean(),
+    })
+      .select(
+        'receipt warehouse date uploadedAt createdAt quantity loadedQuantity remainingQuantity volume loadedVolume remainingVolume weight loadedWeight remainingWeight party mainMarka subMarka packaging commodity english chinese notes remarks isLabblerGoods type hasMismatch salesDiscrepancy status'
+      )
+      .lean(),
     Container.find({}).sort({ loadingDate: -1, createdAt: -1 }).limit(8).select('container warehouse loadingDate startDate shipmentCount totalQuantity').lean(),
-    TradeNewsModel.find({}).sort({ publishedAt: -1 }).limit(12).lean(),
+    TradeNewsModel.find({}).sort({ publishedAt: -1 }).limit(12).select('title description createdAt publishedAt').lean(),
   ]);
 
-  // Refresh live trade news API non-fatally if empty or stale > 12h
+  // Refresh live trade news API non-blocking if stale > 12h (never block ML/UI request for 15s)
   const newestNewsAt = (recentNews as any[])[0]?.createdAt ? new Date((recentNews as any[])[0].createdAt).getTime() : 0;
-  if (recentNews.length === 0 || Date.now() - newestNewsAt > 12 * 60 * 60 * 1000) {
-    await fetchAndStoreTradeNews().catch(() => null);
-    recentNews = await TradeNewsModel.find({}).sort({ publishedAt: -1 }).limit(12).lean();
+  if (recentNews.length === 0) {
+    await Promise.race([
+      fetchAndStoreTradeNews().catch(() => null),
+      new Promise((resolve) => setTimeout(resolve, 1500)),
+    ]);
+    recentNews = await TradeNewsModel.find({}).sort({ publishedAt: -1 }).limit(12).select('title description createdAt publishedAt').lean();
+  } else if (Date.now() - newestNewsAt > 12 * 60 * 60 * 1000) {
+    fetchAndStoreTradeNews().catch(() => null);
   }
 
   const whCityMap = new Map<string, string>();

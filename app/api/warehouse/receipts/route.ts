@@ -17,6 +17,7 @@ import { indexSingleWarehouseReceipt, deleteSingleWarehouseReceipt } from '@/lib
 import { calculateReceiptBalance } from '@/lib/metricUtils';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 // GET: Fetch China Warehouse Inward Receipts
 export async function GET(req: NextRequest) {
@@ -63,28 +64,36 @@ export async function GET(req: NextRequest) {
 
     const limit = limitParam ? Math.min(parseInt(limitParam, 10), 50000) : 20000;
     const receipts = await WarehouseReceipt.find(query)
+      .select(
+        'receipt party warehouse warehouseEntry date quantity loadedQuantity remainingQuantity weight loadedWeight remainingWeight volume loadedVolume remainingVolume commodity chinese english packaging mainMarka subMarka items status stockstatus deliveryDate isDelivered notes remarks isLabblerGoods rate rateFixed totalCost cost goodsItems uploadedAt phone'
+      )
       .sort({ uploadedAt: -1 })
       .limit(limit)
       .lean();
 
-    // Attach active container allocations to each receipt (Warehouse-Isolated)
+    // Attach active container allocations to each receipt using indexed $in queries (never O(N) RegExp $or!)
     const receiptIds = receipts.map((r: any) => r._id);
-    const receiptWarehousePairs = receipts.map((r: any) => ({
-      receipt: r.receipt,
-      warehouse: r.warehouse,
-    }));
+    const receiptNoVariants = new Set<string>();
+    for (const r of receipts as any[]) {
+      const rec = String(r.receipt || '').trim();
+      if (!rec) continue;
+      receiptNoVariants.add(rec);
+      receiptNoVariants.add(rec.toUpperCase());
+      receiptNoVariants.add(rec.toLowerCase());
+    }
+    const receiptNos = Array.from(receiptNoVariants);
 
-    const activeShipments = await Shipment.find({
-      $or: [
-        { receiptId: { $in: receiptIds } },
-        ...receiptWarehousePairs.map((p: any) => ({
-          receipt: new RegExp(`^${(p.receipt || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'),
-          warehouse: new RegExp(`^${(p.warehouse || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'),
-        })),
-      ],
-    })
-      .select('receipt receiptId warehouse container containerNumber shippingLine quantity weight volume commodity english goodsItems isDelivered deliveryDate status')
-      .lean();
+    const activeShipments =
+      receiptIds.length === 0
+        ? []
+        : await Shipment.find({
+            $or: [
+              { receiptId: { $in: receiptIds } },
+              ...(receiptNos.length > 0 ? [{ receipt: { $in: receiptNos } }] : []),
+            ],
+          })
+            .select('receipt receiptId warehouse container containerNumber shippingLine quantity weight volume commodity english goodsItems isDelivered deliveryDate status')
+            .lean();
 
     const containerMapById = new Map<string, Array<any>>();
     const containerMapByWarehouseAndNum = new Map<string, Array<any>>();
@@ -180,10 +189,15 @@ export async function GET(req: NextRequest) {
           cbm: bal.balanceCbm,
           weight: bal.balanceWeight,
         },
-        loadedItems: bal.loadedItems,
+        ...(bal.loadedItems.length > 0 ? { loadedItems: bal.loadedItems } : {}),
         isDelivered,
         status,
-        containers,
+        containers: containers.map((c) => ({
+          container: c.container,
+          containerNumber: c.containerNumber,
+          shippingLine: c.shippingLine,
+          quantity: c.quantity,
+        })),
       };
     });
 

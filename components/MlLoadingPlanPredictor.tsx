@@ -29,6 +29,19 @@ interface MlLoadingPlanPredictorProps {
   onPlanApplied?: () => void;
 }
 
+async function safeParseJson(res: Response): Promise<any> {
+  const text = await res.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    const cleanSnippet = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+    throw new Error(
+      `Server returned HTTP ${res.status} (non-JSON response)${cleanSnippet ? `: ${cleanSnippet}` : ''}`
+    );
+  }
+}
+
 export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied }: MlLoadingPlanPredictorProps) {
   const [loading, setLoading] = useState(true);
   const [training, setTraining] = useState(false);
@@ -67,14 +80,16 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
   const [manualMatchContMap, setManualMatchContMap] = useState<Record<string, string>>({});
   const [showUnloadedPreviewGroup, setShowUnloadedPreviewGroup] = useState<string | null>(null);
 
-  const fetchStatus = async () => {
+  const fetchStatus = async (includeStock = true) => {
     setLoading(true);
     try {
-      const res = await fetch('/api/ml/loading-plan');
-      const data = await res.json();
+      const res = await fetch(`/api/ml/loading-plan${includeStock ? '' : '?includeStock=false'}`);
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to load ML predictor state');
       setModelState(data.modelState || null);
-      setStockSummary(data.stockSummary || null);
+      if (includeStock || data.stockSummary) {
+        setStockSummary(data.stockSummary || null);
+      }
       setPredictions(Array.isArray(data.predictions) ? data.predictions : []);
       setRecentContainers(Array.isArray(data.recentContainers) ? data.recentContainers : []);
       if (data.predictions?.length > 0 && !selectedPredictionId) {
@@ -105,7 +120,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'train' }),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Model training failed');
       setModelState(data.modelState);
       setBannerMsg({ type: 'success', text: data.message });
@@ -159,12 +174,15 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
           withAiReview,
         }),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Prediction failed');
       setBannerMsg({ type: 'success', text: data.message });
-      await fetchStatus();
-      if (data.plans?.length > 0) {
+      if (Array.isArray(data.plans) && data.plans.length > 0) {
+        const newIds = new Set(data.plans.map((p: any) => p._id));
+        setPredictions((prev) => [...data.plans, ...prev.filter((p) => !newIds.has(p._id))]);
         setSelectedPredictionId(data.plans[0]._id);
+      } else {
+        await fetchStatus(false);
       }
     } catch (err: any) {
       setBannerMsg({ type: 'error', text: err?.message || 'Prediction failed' });
@@ -186,13 +204,13 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
           actualContainerAlias,
         }),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Feedback match failed');
       setBannerMsg({
         type: data.matchedCount > 0 ? 'success' : 'info',
         text: data.message,
       });
-      await fetchStatus();
+      await fetchStatus(false);
     } catch (err: any) {
       setBannerMsg({ type: 'error', text: err?.message || 'Match failed' });
     } finally {
@@ -208,7 +226,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'ai-review', predictionId }),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'AI review failed');
       setPredictions((prev) =>
         prev.map((p) => (p._id === predictionId ? { ...p, aiAgentReview: data.aiAgentReview } : p))
@@ -260,10 +278,10 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
           itemsOverride,
         }),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to apply plan');
       setBannerMsg({ type: 'success', text: data.message });
-      await fetchStatus();
+      await fetchStatus(true);
       if (onPlanApplied) onPlanApplied();
     } catch (err: any) {
       setBannerMsg({ type: 'error', text: err?.message || 'Apply failed' });
@@ -287,42 +305,60 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
   };
 
   const handleDownloadPredictionExcel = (pred: any) => {
-    const rows = (pred.items || []).map((it: any, i: number) => ({
-      'S.No': i + 1,
-      'Plan Alias': pred.suggestedPlanAlias,
-      'Warehouse Group': pred.warehouseGroup,
-      'Warehouse': it.warehouse,
-      'Receipt No': it.receipt,
-      'Receipt Date': it.date,
-      'FIFO Age (Days)': it.fifoAgeDays,
-      'FIFO Rank': it.fifoRank,
-      'Party': it.party,
-      'Main Marka': it.mainMarka,
-      'Sub Marka': it.subMarka,
-      'Item Name (EN)': it.english,
-      'Item Name (CN)': it.chinese,
-      'Item Use': it.itemUse,
-      'HSN Code': it.hsnCode,
-      'Packaging': it.packaging,
-      'Type': it.cargoType,
-      'Risk Level': it.riskLevel,
-      'Risk Score': it.riskScore,
-      'Available CTN': it.availableQty,
-      'Planned Load CTN': it.plannedQty,
-      'Partial Split': it.isPartialSplit ? 'YES' : 'NO',
-      'Planned CBM': it.plannedCbm,
-      'Planned Weight (KG)': it.plannedWeightKg,
-      'Density (KG/CBM)': it.densityKgPerCbm,
-      'India Customs Rule': it.indiaCustomsRule,
-      'China Export Rule': it.chinaCustomsRule,
-      'Notes / Remarks': [it.notes, it.remarks].filter(Boolean).join(' | '),
-      'ML Reason': it.selectionReason,
-    }));
+    try {
+      const items = Array.isArray(pred?.items) ? pred.items : [];
+      const rows = items.map((it: any, i: number) => {
+        const editKey = `${pred._id}_${it.receiptId}`;
+        const curQty = editedQtyMap[editKey] !== undefined ? editedQtyMap[editKey] : it.plannedQty;
+        const scale = it.plannedQty > 0 ? curQty / it.plannedQty : 0;
+        const curCbm = Math.round((it.plannedCbm || 0) * scale * 1000) / 1000;
+        const curWt = Math.round((it.plannedWeightKg || 0) * scale * 100) / 100;
+        return {
+          'S.No': i + 1,
+          'Plan Alias': pred.suggestedPlanAlias,
+          'Warehouse Group': pred.warehouseGroup,
+          'Warehouse': it.warehouse,
+          'Receipt No': it.receipt,
+          'Receipt Date': it.date,
+          'FIFO Age (Days)': it.fifoAgeDays,
+          'FIFO Rank': it.fifoRank,
+          'Party': it.party,
+          'Main Marka': it.mainMarka,
+          'Sub Marka': it.subMarka,
+          'Item Name (EN)': it.english,
+          'Item Name (CN)': it.chinese,
+          'Item Use': it.itemUse,
+          'HSN Code': it.hsnCode,
+          'Packaging': it.packaging,
+          'Type': it.cargoType,
+          'Risk Level': it.riskLevel,
+          'Risk Score': it.riskScore,
+          'Available CTN': it.availableQty,
+          'Planned Load CTN': curQty,
+          'Partial Split': curQty < it.availableQty ? 'YES' : 'NO',
+          'Planned CBM': curCbm,
+          'Planned Weight (KG)': curWt,
+          'Density (KG/CBM)': it.densityKgPerCbm,
+          'India Customs Rule': it.indiaCustomsRule,
+          'China Export Rule': it.chinaCustomsRule,
+          'Notes / Remarks': [it.notes, it.remarks].filter(Boolean).join(' | '),
+          'ML Reason': it.selectionReason,
+        };
+      });
 
-    const ws = XLSX.utils.json_to_sheet(rows);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Predicted_Loading_Plan');
-    XLSX.writeFile(wb, `${pred.suggestedPlanAlias || 'ML_Loading_Plan'}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      const exportRows =
+        rows.length > 0
+          ? rows
+          : [{ Notice: `No cargo items in predicted plan ${pred?.suggestedPlanAlias || ''}` }];
+
+      const ws = XLSX.utils.json_to_sheet(exportRows);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Predicted_Loading_Plan');
+      const safeAlias = String(pred?.suggestedPlanAlias || 'ML_Loading_Plan').replace(/[^a-zA-Z0-9_-]/g, '_');
+      XLSX.writeFile(wb, `${safeAlias}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    } catch (err: any) {
+      setBannerMsg({ type: 'error', text: err?.message || 'Failed to download predicted Excel sheet' });
+    }
   };
 
   // Live recalculated totals when user edits quantities inline
@@ -446,7 +482,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
             <button
               type="button"
               disabled={loading}
-              onClick={fetchStatus}
+              onClick={() => fetchStatus(true)}
               className="flex items-center space-x-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold transition"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />

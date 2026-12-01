@@ -13,6 +13,7 @@ import { notifyWebPushOfGoodsLoaded } from '@/lib/webPushNotifier';
 import { notifyTelegramOfGoodsLoaded } from '@/lib/telegramNotifier';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 // GET: Fetch loading plans and their manifest items
 export async function GET(req: NextRequest) {
@@ -23,14 +24,22 @@ export async function GET(req: NextRequest) {
   try {
     await connectToDatabase();
 
-    // Fetch all containers / loading plans
-    const containers = await Container.find({}).sort({ updatedAt: -1, container: 1 }).lean();
+    // Fetch all containers / loading plans (lean projection excluding heavy jsonCargoData/apiCallHistory)
+    const containers = await Container.find({})
+      .select(
+        'container containerNumber shippingLine warehouse planStatus isFinalized finalizedAt allottedActualAt loadingDate shippedTo deliveryDate daysToDeliver isDelivered eta rawEta destinationDate etaBufferDays portDate remarks status lastApiSync etaUpdatedAt updatedAt apiCallCount apiCalled totalQuantity totalWeight totalVolume'
+      )
+      .sort({ updatedAt: -1, container: 1 })
+      .lean();
 
-    // Fetch all shipments grouped by container
+    // Fetch all shipments grouped by container (lean projection excluding jsonCargoData)
     const containerAliases = containers.map((c) => c.container);
     const shipments = await Shipment.find({
       container: { $in: containerAliases },
     })
+      .select(
+        'receipt receiptId party container containerNumber shippingLine quantity originalTotalQuantity isSplit splitIndex weight volume commodity chinese english packaging mainMarka subMarka warehouse date loadingDate deliveryDate daysToDeliver isDelivered rawEta eta destinationDate etaBufferDays etaUpdatedAt status rate rateFixed totalCost cost remarks isLabblerGoods goodsItems'
+      )
       .sort({ createdAt: -1 })
       .lean();
 

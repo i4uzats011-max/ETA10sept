@@ -223,6 +223,19 @@ const initialState: LoadingPlanState = {
   uploadHistoryLoading: false,
 };
 
+async function safeParseJson(res: Response): Promise<any> {
+  const text = await res.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    const cleanSnippet = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+    throw new Error(
+      `Server returned HTTP ${res.status} (non-JSON response)${cleanSnippet ? `: ${cleanSnippet}` : ''}`
+    );
+  }
+}
+
 // 1. Fetch Warehouse Receipts
 export const fetchWarehouseReceipts = createAsyncThunk(
   'loadingPlan/fetchWarehouseReceipts',
@@ -238,7 +251,7 @@ export const fetchWarehouseReceipts = createAsyncThunk(
       query.set('limit', '20000');
 
       const res = await fetch(`/api/warehouse/receipts?${query.toString()}`);
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to fetch warehouse receipts');
       return data.receipts as WarehouseReceiptItem[];
     } catch (err: any) {
@@ -253,7 +266,7 @@ export const fetchLoadingPlans = createAsyncThunk(
   async (_, { rejectWithValue }) => {
     try {
       const res = await fetch('/api/loading-plan');
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to fetch loading plans');
       return data.plans as LoadingPlanItem[];
     } catch (err: any) {
@@ -278,7 +291,7 @@ export const createLoadingPlan = createAsyncThunk(
           ...payload,
         }),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to create loading plan');
       return data;
     } catch (err: any) {
@@ -312,7 +325,7 @@ export const allocateReceiptSplit = createAsyncThunk(
           ...payload,
         }),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to allocate cargo quantity');
       return data;
     } catch (err: any) {
@@ -337,7 +350,7 @@ export const deallocateItem = createAsyncThunk(
           ...payload,
         }),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to deallocate item');
       return data;
     } catch (err: any) {
@@ -362,7 +375,7 @@ export const unloadContainer = createAsyncThunk(
           ...payload,
         }),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to unload container');
       return data;
     } catch (err: any) {
@@ -395,7 +408,7 @@ export const finalizeAndAllotContainer = createAsyncThunk(
           ...payload,
         }),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to allot actual container');
       return data;
     } catch (err: any) {
@@ -425,7 +438,7 @@ export const markContainerDelivered = createAsyncThunk(
           ...payload,
         }),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to update container delivery status');
       return data;
     } catch (err: any) {
@@ -451,7 +464,7 @@ export const deleteWarehouseReceipt = createAsyncThunk(
       const res = await fetch(`/api/warehouse/receipts?${params.toString()}`, {
         method: 'DELETE',
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to delete warehouse receipt');
       return { id: payload.id, receipt: payload.receipt || data.receipt, message: data.message, unloadedFirst: payload.unloadFirst };
     } catch (err: any) {
@@ -476,7 +489,7 @@ export const bulkDeleteWarehouseReceipts = createAsyncThunk(
           ...payload,
         }),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to delete warehouse receipts');
       return {
         ids: payload.ids || [],
@@ -506,7 +519,7 @@ export const bulkEditWarehouseReceipts = createAsyncThunk(
           ...payload,
         }),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to bulk edit warehouse receipts');
       return {
         receipts: data.receipts as WarehouseReceiptItem[],
@@ -532,7 +545,7 @@ export const editSingleWarehouseReceipt = createAsyncThunk(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(receiptData),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to update warehouse receipt');
       return data.receipt as WarehouseReceiptItem;
     } catch (err: any) {
@@ -554,7 +567,7 @@ export const demapActualContainer = createAsyncThunk(
           ...payload,
         }),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to de-map actual container');
       return data;
     } catch (err: any) {
@@ -590,7 +603,7 @@ export const alterContainer = createAsyncThunk(
           ...payload,
         }),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to alter container');
       return data;
     } catch (err: any) {
@@ -610,7 +623,7 @@ export const deleteLoadingPlan = createAsyncThunk(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ container: payload.container, unloadFirst: payload.unloadFirst }),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to delete loading plan');
       return { container: payload.container, message: data.message, unloadedFirst: payload.unloadFirst };
     } catch (err: any) {
@@ -630,7 +643,7 @@ export const deleteWarehouse = createAsyncThunk(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: payload.name, deleteAllReceiptsFirst: payload.deleteAllReceiptsFirst }),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to delete warehouse');
       return { name: payload.name, message: data.message, deleteAllReceiptsFirst: payload.deleteAllReceiptsFirst };
     } catch (err: any) {
@@ -660,7 +673,7 @@ export const updateWarehouse = createAsyncThunk(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to update warehouse');
       return data;
     } catch (err: any) {
@@ -688,7 +701,7 @@ export const transferWarehouseGoods = createAsyncThunk(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to transfer goods');
       dispatch(fetchWarehouseReceipts());
       dispatch(fetchLoadingPlans());
@@ -713,7 +726,7 @@ export const fetchUploadHistory = createAsyncThunk(
       if (params?.status) query.set('status', params.status);
 
       const res = await fetch(`/api/upload/history?${query.toString()}`);
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to fetch upload history');
       return data.history as UploadHistoryItem[];
     } catch (err: any) {
@@ -730,7 +743,7 @@ export const deleteUploadBatch = createAsyncThunk(
       const res = await fetch(`/api/upload/history?id=${encodeURIComponent(uploadId)}`, {
         method: 'DELETE',
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to delete upload batch');
       dispatch(fetchWarehouseReceipts());
       dispatch(fetchLoadingPlans());
@@ -770,7 +783,7 @@ export const saveRateOfGoods = createAsyncThunk(
           ...payload,
         }),
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to save rate of goods');
       return data;
     } catch (err: any) {

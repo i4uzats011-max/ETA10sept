@@ -26,11 +26,38 @@ import { resolveWarehouseGroup } from '@/lib/customsRulesEngine';
 const execFileAsync = promisify(execFile);
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
-async function generateAiCustomsReview(plan: any): Promise<string> {
+function sanitizeModelStateForClient(modelState: any) {
+  if (!modelState) return null;
+  const { nlpModel, rlPolicy, gnnModel, clusteringModel, anomalyDetection, tfModelWeights, featureWeights, ...rest } = modelState;
+  return {
+    ...rest,
+    tfModelWeights: tfModelWeights ? { modelVersion: tfModelWeights.modelVersion || 'tfjs-loading-risk-v1.0', trainedAt: tfModelWeights.trainedAt } : null,
+  };
+}
+
+function buildDeterministicCustomsReview(plan: any): string {
+  const totals = plan.predictedTotals || {};
+  const cr = plan.customsComplianceReport || {};
+  return [
+    `• Container Utilization: ${totals.totalCbm} / 67.7 CBM (${totals.cbmUtilizationPct}%), Payload ${totals.totalPayloadKg?.toLocaleString()} kg (Max 28,750 kg), Gross ${totals.totalGrossWeightKg?.toLocaleString()} kg (Max 32,500 kg).`,
+    `• Warehouse Grouping: ${plan.warehouseGroup === 'YIWU_GROUP' ? 'Yiwu Cluster (AS-14 + YW-55 safely combined)' : 'Guangzhou Cluster (RS-21 isolated)'}.`,
+    `• India/China Customs: India Risk=${cr.indiaRiskLevel || 'LOW'}, China Risk=${cr.chinaRiskLevel || 'LOW'}, Compliance Score=${totals.complianceScore || 90}/100.`,
+    ...(Array.isArray(cr.recommendations) ? cr.recommendations.map((r: string) => `• ${r}`) : []),
+    ...(Array.isArray(cr.warnings) ? cr.warnings.map((w: string) => `⚠ ${w}`) : []),
+  ].join('\n');
+}
+
+async function generateAiCustomsReview(plan: any, timeoutMs = 4500): Promise<string> {
+  const withTimeout = <T>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
+    Promise.race([p, new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms))]);
+
   const [newsText, notionRes] = await Promise.all([
-    getLatestTradeNewsForContext().catch(() => ''),
-    getNotionApiKey() ? searchNotionResources('customs loading').catch(() => ({ success: false, results: [] })) : Promise.resolve({ success: false, results: [] }),
+    withTimeout(getLatestTradeNewsForContext().catch(() => ''), 1500, ''),
+    getNotionApiKey()
+      ? withTimeout(searchNotionResources('customs loading').catch(() => ({ success: false, results: [] })), 1800, { success: false, results: [] })
+      : Promise.resolve({ success: false, results: [] }),
   ]);
   const notionTitles = (notionRes as any)?.results?.slice(0, 4).map((r: any) => r?.properties?.title?.title?.[0]?.plain_text || r?.id).filter(Boolean).join(', ') || '';
   const totals = plan.predictedTotals || {};
@@ -62,25 +89,22 @@ ${notionTitles ? `Notion Workspace SOPs: ${notionTitles}\n` : ''}${newsText ? `\
 Items:
 ${itemLines}`;
 
-  const ai = await executeDualAiCompletion({
-    systemPrompt,
-    userPrompt,
-    temperature: 0.25,
-    maxTokens: 650,
-    actionContext: 'loading_plan_ml_review',
-  });
+  const ai = await withTimeout(
+    executeDualAiCompletion({
+      systemPrompt,
+      userPrompt,
+      temperature: 0.25,
+      maxTokens: 650,
+      actionContext: 'loading_plan_ml_review',
+    }).catch(() => ({ text: '', provider: 'none' as const })),
+    timeoutMs,
+    { text: '', provider: 'none' as const }
+  );
 
   if (ai.text) return ai.text;
 
-  // Deterministic fallback summary if external LLM keys are rate-limited
-  const cr = plan.customsComplianceReport || {};
-  return [
-    `• Container Utilization: ${totals.totalCbm} / 67.7 CBM (${totals.cbmUtilizationPct}%), Payload ${totals.totalPayloadKg?.toLocaleString()} kg (Max 28,750 kg), Gross ${totals.totalGrossWeightKg?.toLocaleString()} kg (Max 32,500 kg).`,
-    `• Warehouse Grouping: ${plan.warehouseGroup === 'YIWU_GROUP' ? 'Yiwu Cluster (AS-14 + YW-55 safely combined)' : 'Guangzhou Cluster (RS-21 isolated)'}.`,
-    `• India/China Customs: India Risk=${cr.indiaRiskLevel || 'LOW'}, China Risk=${cr.chinaRiskLevel || 'LOW'}, Compliance Score=${totals.complianceScore || 90}/100.`,
-    ...(Array.isArray(cr.recommendations) ? cr.recommendations.map((r: string) => `• ${r}`) : []),
-    ...(Array.isArray(cr.warnings) ? cr.warnings.map((w: string) => `⚠ ${w}`) : []),
-  ].join('\n');
+  // Deterministic fallback summary if external LLM keys are rate-limited or timed out
+  return buildDeterministicCustomsReview(plan);
 }
 
 export async function GET(req: NextRequest) {
@@ -187,7 +211,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      modelState,
+      modelState: sanitizeModelStateForClient(modelState),
       stockSummary,
       predictions,
       recentContainers: (recentContainers as any[]).map((c) => ({
@@ -239,7 +263,7 @@ export async function POST(req: NextRequest) {
         success: true,
         pythonTrained: pythonRan,
         pythonOutput,
-        modelState,
+        modelState: sanitizeModelStateForClient(modelState),
         message: pythonRan
           ? 'All ML models (Ensemble, RL Q-Learning, IsolationForest Anomaly, NLP, KMeans Clustering, 2-Hop GNN & TensorFlow.js) retrained successfully.'
           : 'TypeScript Ensemble + TensorFlow.js neural model retrained successfully from historical loading plans & live API feeds.',
@@ -268,15 +292,17 @@ export async function POST(req: NextRequest) {
         createdBy: user?.username || 'admin',
       });
 
-      // Optionally generate AI Customs & Loading Agent review for the first plan per group
+      // Optionally generate AI Customs & Loading Agent review in parallel (with fast deterministic fallback)
       if (body.withAiReview && predResult.plans.length > 0) {
-        for (const p of predResult.plans.slice(0, 2)) {
-          const review = await generateAiCustomsReview(p).catch(() => '');
-          if (review) {
-            p.aiAgentReview = review;
-            await LoadingPlanPrediction.findByIdAndUpdate(p._id, { $set: { aiAgentReview: review } });
-          }
-        }
+        await Promise.all(
+          predResult.plans.slice(0, 2).map(async (p: any) => {
+            const review = await generateAiCustomsReview(p, 4500).catch(() => buildDeterministicCustomsReview(p));
+            if (review) {
+              p.aiAgentReview = review;
+              await LoadingPlanPrediction.findByIdAndUpdate(p._id, { $set: { aiAgentReview: review } }).catch(() => {});
+            }
+          })
+        );
       }
 
       return NextResponse.json({
@@ -311,6 +337,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: true,
         ...matchResult,
+        modelState: sanitizeModelStateForClient(matchResult.modelState),
         message:
           matchResult.matchedCount > 0
             ? `Matched ${matchResult.matchedCount} predicted plan(s) with actual DB containers and updated ML calibration weights.`
