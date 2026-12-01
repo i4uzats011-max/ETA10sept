@@ -77,9 +77,11 @@ import {
   Calculator,
   Tag,
   Coins,
+  Cpu,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import PartyArrivalNotifications from '@/components/PartyArrivalNotifications';
+import MlLoadingPlanPredictor from '@/components/MlLoadingPlanPredictor';
 import {
   useReactTable,
   getCoreRowModel,
@@ -135,7 +137,7 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
     uploadHistoryLoading,
   } = useAppSelector((state) => state.loadingPlan);
 
-  const [activeSubTab, setActiveSubTab] = useState<'stock' | 'plans' | 'uploads' | 'notifications'>('stock');
+  const [activeSubTab, setActiveSubTab] = useState<'stock' | 'plans' | 'uploads' | 'notifications' | 'ml-predictor'>('stock');
   const [notificationReceiptDate, setNotificationReceiptDate] = useState<string>('');
 
   // Dynamic Shipping Carriers state
@@ -4006,6 +4008,18 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
             <MessageSquare className="w-4 h-4" />
             <span>4. Party Messages (Notifications / WhatsApp)</span>
           </button>
+
+          <button
+            onClick={() => setActiveSubTab('ml-predictor')}
+            className={`flex items-center space-x-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+              activeSubTab === 'ml-predictor'
+                ? 'bg-indigo-600 text-white shadow-md shadow-indigo-200'
+                : 'bg-white text-indigo-800 hover:bg-indigo-50 border border-indigo-300'
+            }`}
+          >
+            <Cpu className="w-4 h-4" />
+            <span>5. AI/ML Loading Predictor & Agent</span>
+          </button>
         </div>
 
         <div className="flex items-center space-x-2 flex-wrap gap-y-1.5">
@@ -5416,6 +5430,17 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
         <PartyArrivalNotifications
           initialDate={notificationReceiptDate}
           onClose={() => setActiveSubTab('stock')}
+        />
+      )}
+
+      {/* SUBTAB 5: AI/ML LOADING PLAN PREDICTOR & CUSTOMS AGENT */}
+      {activeSubTab === 'ml-predictor' && (
+        <MlLoadingPlanPredictor
+          readOnly={readOnly}
+          onPlanApplied={() => {
+            dispatch(fetchWarehouseReceipts());
+            dispatch(fetchLoadingPlans());
+          }}
         />
       )}
 

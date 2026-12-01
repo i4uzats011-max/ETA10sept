@@ -833,6 +833,11 @@ export async function POST(req: NextRequest) {
         { $set: updateShipmentPayload }
       );
 
+      // Non-blocking closed-loop ML feedback trigger when a loading plan is finalized/allotted
+      import('@/lib/loadingPlanMlEngine')
+        .then((m) => m.matchAndLearnFromActualPlans({ actualContainerAlias: targetContainer.container }))
+        .catch(() => {});
+
       return NextResponse.json({
         success: true,
         message: `Plan '${cleanAlias}' finalized. Allotted actual container '${cleanNum}' (${cleanCarrier}) loaded on ${cleanLoadingDate} across ${updateResult.modifiedCount} cargo items.`,

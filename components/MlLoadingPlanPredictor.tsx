@@ -1,0 +1,1476 @@
+'use client';
+
+import React, { useEffect, useMemo, useState } from 'react';
+import * as XLSX from 'xlsx';
+import {
+  Bot,
+  Boxes,
+  CheckCircle2,
+  Cpu,
+  Download,
+  FileSpreadsheet,
+  GitCompare,
+  Layers,
+  AlertTriangle,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Split,
+  Truck,
+  Warehouse,
+  Scale,
+  Clock,
+  Info,
+  Trash2,
+} from 'lucide-react';
+
+interface MlLoadingPlanPredictorProps {
+  readOnly?: boolean;
+  onPlanApplied?: () => void;
+}
+
+export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied }: MlLoadingPlanPredictorProps) {
+  const [loading, setLoading] = useState(true);
+  const [training, setTraining] = useState(false);
+  const [predicting, setPredicting] = useState(false);
+  const [matching, setMatching] = useState(false);
+  const [applyingId, setApplyingId] = useState<string | null>(null);
+  const [reviewingId, setReviewingId] = useState<string | null>(null);
+
+  const [modelState, setModelState] = useState<any>(null);
+  const [stockSummary, setStockSummary] = useState<any>(null);
+  const [predictions, setPredictions] = useState<any[]>([]);
+  const [recentContainers, setRecentContainers] = useState<any[]>([]);
+  const [selectedPredictionId, setSelectedPredictionId] = useState<string | null>(null);
+
+  const [bannerMsg, setBannerMsg] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+
+  // Prediction Parameters (Warehouse-first + Exact Container Count)
+  const [warehouseGroup, setWarehouseGroup] = useState<string>('ALL');
+  const [selectedWarehouses, setSelectedWarehouses] = useState<string[]>(['AS-14', 'YW-55', 'RS-21']);
+  const [yiwuContainersCount, setYiwuContainersCount] = useState<number>(1);
+  const [gzContainersCount, setGzContainersCount] = useState<number>(1);
+  const [targetCbm, setTargetCbm] = useState<number>(67.7);
+  const [tareWeightKg, setTareWeightKg] = useState<number>(3750);
+  const [targetMaxPayloadKg, setTargetMaxPayloadKg] = useState<number>(28000);
+  const [hardMaxPayloadKg, setHardMaxPayloadKg] = useState<number>(28750);
+  const [maxGrossWeightKg, setMaxGrossWeightKg] = useState<number>(32500);
+  const [fifoWeight, setFifoWeight] = useState<number>(0.65);
+  const [riskSplitEnabled, setRiskSplitEnabled] = useState<boolean>(true);
+  const [containersPerGroup, setContainersPerGroup] = useState<number>(1);
+  const [withAiReview, setWithAiReview] = useState<boolean>(true);
+
+  // Inline editable planned quantities & apply alias
+  const [editedQtyMap, setEditedQtyMap] = useState<Record<string, number>>({});
+  const [applyAliasMap, setApplyAliasMap] = useState<Record<string, string>>({});
+  const [applyDateMap, setApplyDateMap] = useState<Record<string, string>>({});
+  const [manualMatchContMap, setManualMatchContMap] = useState<Record<string, string>>({});
+  const [showUnloadedPreviewGroup, setShowUnloadedPreviewGroup] = useState<string | null>(null);
+
+  const fetchStatus = async () => {
+    setLoading(true);
+    try {
+      const res = await fetch('/api/ml/loading-plan');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load ML predictor state');
+      setModelState(data.modelState || null);
+      setStockSummary(data.stockSummary || null);
+      setPredictions(Array.isArray(data.predictions) ? data.predictions : []);
+      setRecentContainers(Array.isArray(data.recentContainers) ? data.recentContainers : []);
+      if (data.predictions?.length > 0 && !selectedPredictionId) {
+        setSelectedPredictionId(data.predictions[0]._id);
+      }
+    } catch (err: any) {
+      setBannerMsg({ type: 'error', text: err?.message || 'Failed to fetch ML state' });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchStatus();
+  }, []);
+
+  const activePrediction = useMemo(() => {
+    if (!predictions.length) return null;
+    return predictions.find((p) => p._id === selectedPredictionId) || predictions[0];
+  }, [predictions, selectedPredictionId]);
+
+  const handleTrainModel = async () => {
+    setTraining(true);
+    setBannerMsg(null);
+    try {
+      const res = await fetch('/api/ml/loading-plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'train' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Model training failed');
+      setModelState(data.modelState);
+      setBannerMsg({ type: 'success', text: data.message });
+    } catch (err: any) {
+      setBannerMsg({ type: 'error', text: err?.message || 'Training failed' });
+    } finally {
+      setTraining(false);
+    }
+  };
+
+  const toggleWarehouse = (wh: string) => {
+    setSelectedWarehouses((prev) => {
+      const next = prev.includes(wh) ? prev.filter((x) => x !== wh) : [...prev, wh];
+      const hasYiwu = next.some((w) => w === 'AS-14' || w === 'YW-55');
+      const hasGz = next.some((w) => w === 'RS-21');
+      if (hasYiwu && hasGz) setWarehouseGroup('ALL');
+      else if (hasYiwu) setWarehouseGroup('YIWU_GROUP');
+      else if (hasGz) setWarehouseGroup('GUANGZHOU_GROUP');
+      return next;
+    });
+  };
+
+  const handlePredict = async () => {
+    if (selectedWarehouses.length === 0) {
+      setBannerMsg({ type: 'error', text: 'Select at least one warehouse (e.g. AS-14, YW-55, RS-21).' });
+      return;
+    }
+    setPredicting(true);
+    setBannerMsg(null);
+    try {
+      const warehouseContainerCounts: Record<string, number> = {
+        YIWU_GROUP: yiwuContainersCount,
+        GUANGZHOU_GROUP: gzContainersCount,
+      };
+      const res = await fetch('/api/ml/loading-plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'predict',
+          warehouseGroup,
+          selectedWarehouses,
+          warehouseContainerCounts,
+          targetCbm,
+          tareWeightKg,
+          targetMaxPayloadKg,
+          hardMaxPayloadKg,
+          maxGrossWeightKg,
+          fifoWeight,
+          riskSplitEnabled,
+          containersPerGroup,
+          withAiReview,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Prediction failed');
+      setBannerMsg({ type: 'success', text: data.message });
+      await fetchStatus();
+      if (data.plans?.length > 0) {
+        setSelectedPredictionId(data.plans[0]._id);
+      }
+    } catch (err: any) {
+      setBannerMsg({ type: 'error', text: err?.message || 'Prediction failed' });
+    } finally {
+      setPredicting(false);
+    }
+  };
+
+  const handleMatchFeedback = async (predictionId?: string, actualContainerAlias?: string) => {
+    setMatching(true);
+    setBannerMsg(null);
+    try {
+      const res = await fetch('/api/ml/loading-plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'match-feedback',
+          predictionId,
+          actualContainerAlias,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Feedback match failed');
+      setBannerMsg({
+        type: data.matchedCount > 0 ? 'success' : 'info',
+        text: data.message,
+      });
+      await fetchStatus();
+    } catch (err: any) {
+      setBannerMsg({ type: 'error', text: err?.message || 'Match failed' });
+    } finally {
+      setMatching(false);
+    }
+  };
+
+  const handleAiReview = async (predictionId: string) => {
+    setReviewingId(predictionId);
+    try {
+      const res = await fetch('/api/ml/loading-plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'ai-review', predictionId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'AI review failed');
+      setPredictions((prev) =>
+        prev.map((p) => (p._id === predictionId ? { ...p, aiAgentReview: data.aiAgentReview } : p))
+      );
+    } catch (err: any) {
+      setBannerMsg({ type: 'error', text: err?.message || 'AI review failed' });
+    } finally {
+      setReviewingId(null);
+    }
+  };
+
+  const handleConfirmApply = async (pred: any) => {
+    if (readOnly) return;
+    const alias = (applyAliasMap[pred._id] || pred.suggestedPlanAlias || '').trim().toUpperCase();
+    if (!alias) {
+      alert('Please enter a Container / Plan Alias (e.g., USSI-369) before applying.');
+      return;
+    }
+
+    const itemsOverride = (pred.items || []).map((it: any) => {
+      const editKey = `${pred._id}_${it.receiptId}`;
+      const editedQty = editedQtyMap[editKey];
+      if (editedQty === undefined || editedQty === it.plannedQty) return it;
+      const safeQty = Math.max(0, Math.min(it.availableQty, editedQty));
+      const scale = it.plannedQty > 0 ? safeQty / it.plannedQty : 0;
+      return {
+        ...it,
+        plannedQty: safeQty,
+        plannedCbm: Math.round(it.plannedCbm * scale * 1000) / 1000,
+        plannedWeightKg: Math.round(it.plannedWeightKg * scale * 100) / 100,
+      };
+    }).filter((it: any) => it.plannedQty > 0);
+
+    if (!confirm(`Create Loading Plan '${alias}' in database with ${itemsOverride.length} items?`)) {
+      return;
+    }
+
+    setApplyingId(pred._id);
+    setBannerMsg(null);
+    try {
+      const res = await fetch('/api/ml/loading-plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'confirm-apply',
+          predictionId: pred._id,
+          containerAlias: alias,
+          loadingDate: applyDateMap[pred._id] || new Date().toISOString().slice(0, 10),
+          itemsOverride,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to apply plan');
+      setBannerMsg({ type: 'success', text: data.message });
+      await fetchStatus();
+      if (onPlanApplied) onPlanApplied();
+    } catch (err: any) {
+      setBannerMsg({ type: 'error', text: err?.message || 'Apply failed' });
+    } finally {
+      setApplyingId(null);
+    }
+  };
+
+  const handleDeletePrediction = async (predictionId: string) => {
+    try {
+      await fetch('/api/ml/loading-plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'delete-prediction', predictionId }),
+      });
+      setPredictions((prev) => prev.filter((p) => p._id !== predictionId));
+      if (selectedPredictionId === predictionId) setSelectedPredictionId(null);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDownloadPredictionExcel = (pred: any) => {
+    const rows = (pred.items || []).map((it: any, i: number) => ({
+      'S.No': i + 1,
+      'Plan Alias': pred.suggestedPlanAlias,
+      'Warehouse Group': pred.warehouseGroup,
+      'Warehouse': it.warehouse,
+      'Receipt No': it.receipt,
+      'Receipt Date': it.date,
+      'FIFO Age (Days)': it.fifoAgeDays,
+      'FIFO Rank': it.fifoRank,
+      'Party': it.party,
+      'Main Marka': it.mainMarka,
+      'Sub Marka': it.subMarka,
+      'Item Name (EN)': it.english,
+      'Item Name (CN)': it.chinese,
+      'Item Use': it.itemUse,
+      'HSN Code': it.hsnCode,
+      'Packaging': it.packaging,
+      'Type': it.cargoType,
+      'Risk Level': it.riskLevel,
+      'Risk Score': it.riskScore,
+      'Available CTN': it.availableQty,
+      'Planned Load CTN': it.plannedQty,
+      'Partial Split': it.isPartialSplit ? 'YES' : 'NO',
+      'Planned CBM': it.plannedCbm,
+      'Planned Weight (KG)': it.plannedWeightKg,
+      'Density (KG/CBM)': it.densityKgPerCbm,
+      'India Customs Rule': it.indiaCustomsRule,
+      'China Export Rule': it.chinaCustomsRule,
+      'Notes / Remarks': [it.notes, it.remarks].filter(Boolean).join(' | '),
+      'ML Reason': it.selectionReason,
+    }));
+
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Predicted_Loading_Plan');
+    XLSX.writeFile(wb, `${pred.suggestedPlanAlias || 'ML_Loading_Plan'}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+
+  // Live recalculated totals when user edits quantities inline
+  const liveEditedTotals = useMemo(() => {
+    if (!activePrediction) return null;
+    let cbm = 0;
+    let wt = 0;
+    let ctn = 0;
+    let riskyCbm = 0;
+    for (const it of activePrediction.items || []) {
+      const k = `${activePrediction._id}_${it.receiptId}`;
+      const q = editedQtyMap[k] !== undefined ? editedQtyMap[k] : it.plannedQty;
+      const scale = it.plannedQty > 0 ? q / it.plannedQty : 0;
+      const iCbm = it.plannedCbm * scale;
+      const iWt = it.plannedWeightKg * scale;
+      cbm += iCbm;
+      wt += iWt;
+      ctn += q;
+      if (it.riskScore >= 60 || it.cargoType !== 'normal') riskyCbm += iCbm;
+    }
+    const tare = activePrediction.targetSpecs?.tareWeightKg ?? tareWeightKg;
+    const tCbm = activePrediction.targetSpecs?.targetCbm ?? 67.7;
+    const hPayload = activePrediction.targetSpecs?.hardMaxPayloadKg ?? 28750;
+    return {
+      cbm: Math.round(cbm * 100) / 100,
+      payloadKg: Math.round(wt * 10) / 10,
+      grossKg: Math.round((tare + wt) * 10) / 10,
+      ctn,
+      riskyCbmPct: cbm > 0 ? Math.round((riskyCbm / cbm) * 1000) / 10 : 0,
+      cbmPct: Math.round((cbm / Math.max(1, tCbm)) * 1000) / 10,
+      payloadPct: Math.round((wt / Math.max(1, hPayload)) * 1000) / 10,
+    };
+  }, [activePrediction, editedQtyMap, tareWeightKg]);
+
+  if (loading && !modelState) {
+    return (
+      <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center">
+        <RefreshCw className="w-7 h-7 animate-spin text-indigo-600 mx-auto mb-2" />
+        <p className="text-xs font-bold text-slate-600">Loading ML Loading Plan Predictor & Warehouse Stock...</p>
+      </div>
+    );
+  }
+
+  const metrics = modelState?.metrics || {};
+  const fbLogs = modelState?.feedbackCalibration?.recentMatchLogs || [];
+
+  return (
+    <div className="space-y-6">
+      {/* Banner Notification */}
+      {bannerMsg && (
+        <div
+          className={`p-3.5 rounded-2xl border flex items-center justify-between text-xs font-bold ${
+            bannerMsg.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : bannerMsg.type === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-900'
+              : 'bg-blue-50 border-blue-200 text-blue-900'
+          }`}
+        >
+          <span>{bannerMsg.text}</span>
+          <button onClick={() => setBannerMsg(null)} className="ml-3 opacity-70 hover:opacity-100">
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* 1. ML Model Status & Closed-Loop Training Header */}
+      <div className="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-2xl p-5 shadow-lg border border-indigo-800/40 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start space-x-3">
+            <div className="w-11 h-11 rounded-xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center shrink-0">
+              <Bot className="w-6 h-6 text-indigo-300" />
+            </div>
+            <div>
+              <div className="flex items-center space-x-2 flex-wrap">
+                <h3 className="text-base font-black tracking-tight">
+                  AI/ML 40ft Loading Plan Predictor & Customs Agent
+                </h3>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-indigo-500/30 border border-indigo-400/40 text-indigo-200">
+                  {modelState?.modelVersion || 'lp-ml-v2'}
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 border border-emerald-400/30 text-emerald-300">
+                  {modelState?.source === 'python_sklearn'
+                    ? 'Scikit-Learn + SciPy MILP'
+                    : modelState?.source === 'closed_loop_feedback'
+                    ? 'Closed-Loop Feedback Calibrated'
+                    : 'TS Ensemble'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-300 mt-1">
+                Trained on <strong className="text-white">{modelState?.historicalContainersAnalyzed || 0}</strong> historical loading plans &amp;{' '}
+                <strong className="text-white">{modelState?.historicalShipmentsAnalyzed || 0}</strong> shipments • Groups:{' '}
+                <span className="text-amber-300 font-semibold">Yiwu (AS-14 + YW-55 combined)</span> &amp;{' '}
+                <span className="text-cyan-300 font-semibold">Guangzhou (RS-21 separate)</span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={training}
+              onClick={handleTrainModel}
+              className="flex items-center space-x-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-xs font-bold shadow transition"
+            >
+              <Cpu className={`w-3.5 h-3.5 ${training ? 'animate-spin' : ''}`} />
+              <span>{training ? 'Training ML...' : 'Train / Retrain Model'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={matching}
+              onClick={() => handleMatchFeedback()}
+              className="flex items-center space-x-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-bold shadow transition"
+              title="Compare predicted plans with your confirmed DB loading plans to make future predictions sharper"
+            >
+              <GitCompare className={`w-3.5 h-3.5 ${matching ? 'animate-spin' : ''}`} />
+              <span>{matching ? 'Matching...' : 'Match Actual DB Plans & Learn'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={loading}
+              onClick={fetchStatus}
+              className="flex items-center space-x-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold transition"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Model Telemetry KPIs */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 pt-2 border-t border-white/10">
+          <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Ensemble ROC-AUC</div>
+            <div className="text-lg font-black text-indigo-300 font-mono">
+              {metrics.selectionRocAuc ? (metrics.selectionRocAuc * 100).toFixed(1) + '%' : '—'}
+            </div>
+            <div className="text-[10px] text-slate-400">
+              MAE: {metrics.splitRatioMae !== undefined ? (metrics.splitRatioMae * 100).toFixed(1) + '%' : '—'}
+            </div>
+          </div>
+          <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">NLP + TF.js API</div>
+            <div className="text-lg font-black text-cyan-300 font-mono">
+              {metrics.nlpAccuracy ? (metrics.nlpAccuracy * 100).toFixed(1) + '%' : '—'}
+            </div>
+            <div className="text-[10px] text-emerald-300 font-semibold">
+              {modelState?.tfModelWeights ? 'TF.js CPU Active' : 'TF.js Ready'}
+            </div>
+          </div>
+          <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Cluster + 3D GNN</div>
+            <div className="text-lg font-black text-violet-300 font-mono">
+              {metrics.clusteringSilhouette !== undefined ? metrics.clusteringSilhouette.toFixed(2) : '—'} sil
+            </div>
+            <div className="text-[10px] text-slate-400">
+              {metrics.gnnNodesCount || 0} GNN nodes
+            </div>
+          </div>
+          <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">RL Policy Reward</div>
+            <div className="text-lg font-black text-amber-300 font-mono">
+              {metrics.rlAvgEpisodeReward !== undefined ? metrics.rlAvgEpisodeReward.toFixed(2) : '—'}
+            </div>
+            <div className="text-[10px] text-slate-400">
+              {metrics.rlStatesLearned || 0} Q-states • {metrics.anomalyFlaggedInStock ?? 0} anom
+            </div>
+          </div>
+          <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Hist. 40ft Avg</div>
+            <div className="text-lg font-black text-emerald-300 font-mono">
+              {metrics.containerCbmAvg || 67.7} CBM
+            </div>
+            <div className="text-[10px] text-slate-400">
+              {metrics.containerPayloadKgAvg ? `${Math.round(metrics.containerPayloadKgAvg).toLocaleString()} kg` : '—'}
+            </div>
+          </div>
+          <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Feedback Matches</div>
+            <div className="text-lg font-black text-pink-300 font-mono">
+              {modelState?.confirmedFeedbackCount || 0}{' '}
+              {metrics.avgMatchedAccuracyPct ? (
+                <span className="text-xs font-bold text-emerald-300">({metrics.avgMatchedAccuracyPct}%)</span>
+              ) : null}
+            </div>
+            <div className="text-[10px] text-slate-400">Closed-loop learning</div>
+          </div>
+        </div>
+      </div>
+
+      {/* 2. Warehouse Group Balance Summary (AS-14+YW-55 vs RS-21) */}
+      {stockSummary?.groups?.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {stockSummary.groups.map((g: any) => (
+            <div key={g.warehouseGroup} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center space-x-2.5">
+                  <div
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center ${
+                      g.warehouseGroup === 'YIWU_GROUP'
+                        ? 'bg-amber-100 text-amber-700'
+                        : 'bg-blue-100 text-blue-700'
+                    }`}
+                  >
+                    <Warehouse className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-black text-slate-900">{g.label}</h4>
+                    <div className="text-[11px] text-slate-500">
+                      Warehouses: <strong className="text-slate-700">{g.warehouses.join(' + ')}</strong> •{' '}
+                      {g.warehouseGroup === 'YIWU_GROUP'
+                        ? 'Combined Yiwu Container Allowed'
+                        : 'Separate Guangzhou Container Only'}
+                    </div>
+                  </div>
+                </div>
+                <span className="px-2.5 py-1 rounded-full text-[11px] font-black bg-slate-100 text-slate-800">
+                  ~{g.estimatedContainersNeeded} x 40ft Needed
+                </span>
+              </div>
+
+              <div className="grid grid-cols-4 gap-2 text-center bg-slate-50 rounded-xl p-2.5 border border-slate-100">
+                <div>
+                  <div className="text-[10px] font-bold text-slate-400 uppercase">Unloaded Lots</div>
+                  <div className="text-sm font-black text-slate-900">{g.receiptCount}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold text-slate-400 uppercase">Balance CTN</div>
+                  <div className="text-sm font-black text-slate-900">{g.totalQty.toLocaleString()}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold text-slate-400 uppercase">Balance CBM</div>
+                  <div className="text-sm font-black text-indigo-700">{g.totalCbm}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold text-slate-400 uppercase">Balance Weight</div>
+                  <div className="text-sm font-black text-emerald-700">{Math.round(g.totalWeightKg).toLocaleString()} kg</div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between text-[11px] text-slate-500">
+                <span>
+                  Earliest FIFO Date: <strong className="text-slate-800 font-mono">{g.earliestDate}</strong> • Risky Lots:{' '}
+                  <strong className="text-amber-700">{g.riskyCount} ({g.riskyCbm} CBM)</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setShowUnloadedPreviewGroup(showUnloadedPreviewGroup === g.warehouseGroup ? null : g.warehouseGroup)
+                  }
+                  className="text-indigo-600 hover:text-indigo-800 font-bold underline"
+                >
+                  {showUnloadedPreviewGroup === g.warehouseGroup ? 'Hide Stock Queue' : 'Inspect FIFO Queue'}
+                </button>
+              </div>
+
+              {showUnloadedPreviewGroup === g.warehouseGroup && (
+                <div className="max-h-64 overflow-auto border border-slate-200 rounded-xl">
+                  <table className="w-full text-[11px] text-left">
+                    <thead className="bg-slate-100 text-slate-600 font-bold sticky top-0">
+                      <tr>
+                        <th className="p-2">FIFO</th>
+                        <th className="p-2">Date</th>
+                        <th className="p-2">WH</th>
+                        <th className="p-2">Receipt / Marka</th>
+                        <th className="p-2">Item &amp; Use (HSN)</th>
+                        <th className="p-2">Risk</th>
+                        <th className="p-2 text-right">Bal CTN / CBM / KG</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(g.topFifoItems || []).map((it: any) => (
+                        <tr key={it.receiptId} className="hover:bg-slate-50">
+                          <td className="p-2 font-mono font-bold text-slate-500">#{it.fifoRank}</td>
+                          <td className="p-2 font-mono whitespace-nowrap">
+                            {it.date}
+                            {it.dateAnomaly && <span className="ml-1 text-rose-600" title="Anomaly date">⚠</span>}
+                          </td>
+                          <td className="p-2 font-bold">{it.warehouse}</td>
+                          <td className="p-2">
+                            <div className="font-mono font-bold text-slate-900">{it.receipt}</div>
+                            <div className="text-[10px] text-slate-400">{it.mainMarka || '—'}</div>
+                          </td>
+                          <td className="p-2">
+                            <div className="font-semibold text-slate-800">{it.commodity}</div>
+                            <div className="text-[10px] text-slate-400">
+                              {it.itemUse} • HSN {it.hsnCode}
+                            </div>
+                          </td>
+                          <td className="p-2">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                it.riskLevel === 'CRITICAL'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : it.riskLevel === 'HIGH'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : it.riskLevel === 'MEDIUM'
+                                  ? 'bg-yellow-100 text-yellow-800'
+                                  : 'bg-emerald-100 text-emerald-800'
+                              }`}
+                            >
+                              {it.cargoType.toUpperCase()} ({it.riskScore})
+                            </span>
+                          </td>
+                          <td className="p-2 text-right font-mono whitespace-nowrap">
+                            {it.availableQty} CTN | {it.availableCbm} m³ | {Math.round(it.availableWeightKg)} kg
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* 3. Prediction Configurator & Generator */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h4 className="text-sm font-black text-slate-900 flex items-center space-x-2">
+              <Sparkles className="w-4 h-4 text-indigo-600" />
+              <span>40ft Container Target Specs &amp; Prediction Rules</span>
+            </h4>
+            <p className="text-[11px] text-slate-500">
+              Optimizes ~67.7 CBM &amp; Payload (26.7–28.75 ton) with FIFO priority, India/China customs rules, and partial splitting of risky items.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={predicting}
+            onClick={handlePredict}
+            className="flex items-center justify-center space-x-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50 text-white text-xs font-black shadow-md transition active:scale-95"
+          >
+            {predicting ? (
+              <>
+                <RefreshCw className="w-4 h-4 animate-spin" />
+                <span>Generating Optimal Plans...</span>
+              </>
+            ) : (
+              <>
+                <Bot className="w-4 h-4" />
+                <span>Predict New 40ft Loading Plan(s)</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* Warehouse-First Selector + Exact Container Counts */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 bg-slate-50 rounded-xl p-3 border border-slate-200">
+          <div className="space-y-1.5">
+            <div className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+              1. Pick Warehouse(s) — Yiwu combines, Guangzhou separate
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {['AS-14', 'YW-55', 'RS-21'].map((wh) => {
+                const active = selectedWarehouses.includes(wh);
+                const isGz = wh === 'RS-21';
+                return (
+                  <button
+                    key={wh}
+                    type="button"
+                    onClick={() => toggleWarehouse(wh)}
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-black transition flex items-center space-x-1.5 ${
+                      active
+                        ? isGz
+                          ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                          : 'bg-amber-600 text-white border-amber-600 shadow-sm'
+                        : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span>{wh}</span>
+                    <span className="text-[10px] font-semibold opacity-80">
+                      ({isGz ? 'Guangzhou' : 'Yiwu'})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[10px] font-black uppercase text-amber-700 mb-1">
+                Yiwu (AS-14/YW-55) Containers
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={10}
+                disabled={!selectedWarehouses.some((w) => w === 'AS-14' || w === 'YW-55')}
+                value={yiwuContainersCount}
+                onChange={(e) => setYiwuContainersCount(Math.max(1, Math.min(10, parseInt(e.target.value, 10) || 1)))}
+                className="w-full px-2.5 py-1.5 rounded-lg border border-amber-200 bg-white text-xs font-mono font-black text-slate-900 disabled:opacity-40"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-black uppercase text-blue-700 mb-1">
+                Guangzhou (RS-21) Containers
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={10}
+                disabled={!selectedWarehouses.includes('RS-21')}
+                value={gzContainersCount}
+                onChange={(e) => setGzContainersCount(Math.max(1, Math.min(10, parseInt(e.target.value, 10) || 1)))}
+                className="w-full px-2.5 py-1.5 rounded-lg border border-blue-200 bg-white text-xs font-mono font-black text-slate-900 disabled:opacity-40"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
+          <div>
+            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Group Filter</label>
+            <select
+              value={warehouseGroup}
+              onChange={(e) => {
+                const v = e.target.value;
+                setWarehouseGroup(v);
+                if (v === 'YIWU_GROUP') setSelectedWarehouses(['AS-14', 'YW-55']);
+                else if (v === 'GUANGZHOU_GROUP') setSelectedWarehouses(['RS-21']);
+                else setSelectedWarehouses(['AS-14', 'YW-55', 'RS-21']);
+              }}
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-slate-800 bg-slate-50"
+            >
+              <option value="ALL">All Groups</option>
+              <option value="YIWU_GROUP">Yiwu (AS-14 + YW-55)</option>
+              <option value="GUANGZHOU_GROUP">Guangzhou (RS-21)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Target CBM</label>
+            <input
+              type="number"
+              step="0.1"
+              value={targetCbm}
+              onChange={(e) => setTargetCbm(parseFloat(e.target.value) || 67.7)}
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Tare Wt (kg)</label>
+            <input
+              type="number"
+              step="50"
+              value={tareWeightKg}
+              onChange={(e) => setTareWeightKg(parseInt(e.target.value, 10) || 3750)}
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Target Payload (kg)</label>
+            <input
+              type="number"
+              step="250"
+              value={targetMaxPayloadKg}
+              onChange={(e) => setTargetMaxPayloadKg(parseInt(e.target.value, 10) || 28000)}
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Max Payload (kg)</label>
+            <input
+              type="number"
+              step="50"
+              value={hardMaxPayloadKg}
+              onChange={(e) => setHardMaxPayloadKg(parseInt(e.target.value, 10) || 28750)}
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Max Gross (kg)</label>
+            <input
+              type="number"
+              step="100"
+              value={maxGrossWeightKg}
+              onChange={(e) => setMaxGrossWeightKg(parseInt(e.target.value, 10) || 32500)}
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Containers / Grp</label>
+            <input
+              type="number"
+              min={1}
+              max={5}
+              value={containersPerGroup}
+              onChange={(e) => setContainersPerGroup(Math.max(1, Math.min(5, parseInt(e.target.value, 10) || 1)))}
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">FIFO Priority ({Math.round(fifoWeight * 100)}%)</label>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={fifoWeight}
+              onChange={(e) => setFifoWeight(parseFloat(e.target.value))}
+              className="w-full mt-1.5 accent-indigo-600"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
+          <label className="flex items-center space-x-2 cursor-pointer font-semibold text-slate-700">
+            <input
+              type="checkbox"
+              checked={riskSplitEnabled}
+              onChange={(e) => setRiskSplitEnabled(e.target.checked)}
+              className="rounded text-indigo-600"
+            />
+            <span>Load Risky Items Partly (Split Custom / Copy / Battery / BIS across containers)</span>
+          </label>
+
+          <label className="flex items-center space-x-2 cursor-pointer font-semibold text-slate-700">
+            <input
+              type="checkbox"
+              checked={withAiReview}
+              onChange={(e) => setWithAiReview(e.target.checked)}
+              className="rounded text-indigo-600"
+            />
+            <span>Auto-Run AI Customs &amp; Loading Agent Review</span>
+          </label>
+        </div>
+      </div>
+
+      {/* 4. Saved & Newly Predicted Loading Plans */}
+      {predictions.length > 0 && (
+        <div className="space-y-4">
+          {/* Prediction Selector Pills */}
+          <div className="flex items-center space-x-2 overflow-x-auto pb-1">
+            {predictions.map((p) => {
+              const isSel = activePrediction?._id === p._id;
+              return (
+                <button
+                  key={p._id}
+                  type="button"
+                  onClick={() => setSelectedPredictionId(p._id)}
+                  className={`px-3.5 py-2 rounded-xl border text-xs font-bold whitespace-nowrap transition flex items-center space-x-2 ${
+                    isSel
+                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-md'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <span>{p.suggestedPlanAlias}</span>
+                  <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${isSel ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'}`}>
+                    {p.warehouseGroup === 'YIWU_GROUP' ? 'AS-14+YW-55' : 'RS-21'}
+                  </span>
+                  <span className={`text-[10px] font-mono ${isSel ? 'text-indigo-100' : 'text-slate-500'}`}>
+                    {p.predictedTotals?.totalCbm} m³
+                  </span>
+                  {p.status === 'Matched' && (
+                    <span className="px-1.5 py-0.5 rounded-full text-[9px] bg-emerald-500 text-white font-black">
+                      Matched {p.feedbackMatch?.overallAccuracyPct}%
+                    </span>
+                  )}
+                  {p.status === 'Confirmed' && (
+                    <span className="px-1.5 py-0.5 rounded-full text-[9px] bg-blue-500 text-white font-black">
+                      Loaded: {p.appliedContainer}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {activePrediction && (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              {/* Plan Summary Header */}
+              <div className="p-5 bg-slate-50 border-b border-slate-200 space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center space-x-2 flex-wrap">
+                      <h4 className="text-lg font-black text-slate-900 font-mono">
+                        {activePrediction.suggestedPlanAlias}
+                      </h4>
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-800">
+                        {activePrediction.warehouseGroup === 'YIWU_GROUP'
+                          ? 'Yiwu Group (AS-14 + YW-55)'
+                          : 'Guangzhou Group (RS-21)'}
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-200 text-slate-700">
+                        Status: {activePrediction.status}
+                        {activePrediction.appliedContainer ? ` → ${activePrediction.appliedContainer}` : ''}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Warehouses: {(activePrediction.warehouses || []).join(', ')} •{' '}
+                      {activePrediction.predictedTotals?.itemCount || 0} items •{' '}
+                      Avg FIFO Age: <strong>{activePrediction.predictedTotals?.avgFifoAgeDays || 0} days</strong>
+                    </p>
+                  </div>
+
+                  <div className="flex items-center flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={reviewingId === activePrediction._id}
+                      onClick={() => handleAiReview(activePrediction._id)}
+                      className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white text-xs font-bold shadow-sm transition"
+                    >
+                      <Bot className="w-3.5 h-3.5" />
+                      <span>{reviewingId === activePrediction._id ? 'Reviewing...' : 'AI Customs Review'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadPredictionExcel(activePrediction)}
+                      className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download Excel</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDeletePrediction(activePrediction._id)}
+                      className="p-1.5 rounded-xl border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200 transition"
+                      title="Delete Prediction"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* 40ft Container Utilization Gauges */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="bg-white rounded-xl p-3 border border-slate-200">
+                    <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 mb-1">
+                      <span>Volume (Target 67.7 CBM)</span>
+                      <span className="font-mono text-indigo-700">{liveEditedTotals?.cbmPct ?? activePrediction.predictedTotals?.cbmUtilizationPct}%</span>
+                    </div>
+                    <div className="text-base font-black text-slate-900 font-mono">
+                      {liveEditedTotals?.cbm ?? activePrediction.predictedTotals?.totalCbm} / {activePrediction.targetSpecs?.targetCbm || 67.7} CBM
+                    </div>
+                    <div className="w-full h-2 bg-slate-100 rounded-full mt-1.5 overflow-hidden">
+                      <div
+                        className="h-full bg-indigo-600 rounded-full"
+                        style={{ width: `${Math.min(100, liveEditedTotals?.cbmPct ?? 0)}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="bg-white rounded-xl p-3 border border-slate-200">
+                    <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 mb-1">
+                      <span>Cargo Payload (Max 28,750 kg)</span>
+                      <span className="font-mono text-emerald-700">{liveEditedTotals?.payloadPct ?? activePrediction.predictedTotals?.payloadUtilizationPct}%</span>
+                    </div>
+                    <div className="text-base font-black text-slate-900 font-mono">
+                      {(liveEditedTotals?.payloadKg ?? activePrediction.predictedTotals?.totalPayloadKg ?? 0).toLocaleString()} kg
+                    </div>
+                    <div className="w-full h-2 bg-slate-100 rounded-full mt-1.5 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${
+                          (liveEditedTotals?.payloadKg ?? 0) > 28000 ? 'bg-amber-500' : 'bg-emerald-600'
+                        }`}
+                        style={{ width: `${Math.min(100, liveEditedTotals?.payloadPct ?? 0)}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="bg-white rounded-xl p-3 border border-slate-200">
+                    <div className="text-[11px] font-bold text-slate-500 mb-1">Gross Weight (Tare + Cargo)</div>
+                    <div className="text-base font-black text-slate-900 font-mono">
+                      {(liveEditedTotals?.grossKg ?? activePrediction.predictedTotals?.totalGrossWeightKg ?? 0).toLocaleString()} / 32,500 kg
+                    </div>
+                    <div className="text-[10px] text-slate-500 mt-1">
+                      Tare: {(activePrediction.targetSpecs?.tareWeightKg || 3750).toLocaleString()} kg •{' '}
+                      Total CTN: <strong>{(liveEditedTotals?.ctn ?? activePrediction.predictedTotals?.totalCartons ?? 0).toLocaleString()}</strong>
+                    </div>
+                  </div>
+
+                  <div className="bg-white rounded-xl p-3 border border-slate-200">
+                    <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 mb-1">
+                      <span>India/China Customs Safety</span>
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">
+                        {activePrediction.predictedTotals?.complianceScore || 90}/100
+                      </span>
+                    </div>
+                    <div className="text-sm font-black text-slate-900">
+                      Risky CBM: {liveEditedTotals?.riskyCbmPct ?? activePrediction.predictedTotals?.riskyCbmPct}%
+                    </div>
+                    <div className="text-[10px] text-slate-500 mt-1">
+                      Custom: {activePrediction.predictedTotals?.customCount || 0} • Copy:{' '}
+                      {activePrediction.predictedTotals?.copyCount || 0} • Battery:{' '}
+                      {activePrediction.predictedTotals?.batteryCount || 0}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 3D Container Space Management (GNN Bays + Weight Balance) & Anomaly / RL Telemetry */}
+                {(activePrediction.stackingSummary || activePrediction.anomalyReport || activePrediction.rlPolicySummary) && (
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+                    {activePrediction.stackingSummary && (
+                      <div className="lg:col-span-2 bg-white rounded-xl p-3.5 border border-slate-200 space-y-2 text-xs">
+                        <div className="flex items-center justify-between flex-wrap gap-2">
+                          <div className="font-black text-slate-800 flex items-center space-x-1.5">
+                            <Layers className="w-4 h-4 text-indigo-600" />
+                            <span>3D Container Space Management (GNN Bays &amp; Axle Balance)</span>
+                          </div>
+                          <div className="flex items-center space-x-2 text-[10px] font-mono">
+                            <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-bold">
+                              Axle Balance: {activePrediction.stackingSummary.axleBalanceScore ?? 95}/100
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-violet-50 text-violet-700 font-bold">
+                              GNN Cohesion: {activePrediction.stackingSummary.gnnSpatialCohesionScore ?? 85}/100
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-bold">
+                              Stacking: {activePrediction.stackingSummary.stackingEfficiencyScore ?? 88}/100
+                            </span>
+                          </div>
+                        </div>
+
+                        {activePrediction.stackingSummary.bayBreakdown?.length > 0 && (
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                            {activePrediction.stackingSummary.bayBreakdown.map((bay: any) => (
+                              <div key={bay.bay} className="bg-slate-50 rounded-lg p-2 border border-slate-200">
+                                <div className="flex items-center justify-between text-[10px] font-black text-slate-700">
+                                  <span>
+                                    Bay {bay.bay} {bay.bay === 1 ? '(Nose)' : bay.bay === 4 ? '(Door)' : ''}
+                                  </span>
+                                  <span className="text-indigo-700 font-mono">{bay.items} lots</span>
+                                </div>
+                                <div className="text-xs font-mono font-bold text-slate-900 mt-0.5">
+                                  {bay.cbm} m³ • {Math.round(bay.weightKg).toLocaleString()} kg
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap gap-2 text-[10px] text-slate-600 pt-1">
+                          <span>Floor Heavy: <strong>{activePrediction.stackingSummary.floorHeavyCbm || 0} m³</strong></span>
+                          <span>• Lower Dense: <strong>{activePrediction.stackingSummary.lowerDenseCbm || 0} m³</strong></span>
+                          <span>• Mid Std: <strong>{activePrediction.stackingSummary.midStandardCbm || 0} m³</strong></span>
+                          <span>• Upper Light: <strong>{activePrediction.stackingSummary.upperLightCbm || 0} m³</strong></span>
+                          <span>• Top Bulky: <strong>{activePrediction.stackingSummary.topBulkyCbm || 0} m³</strong></span>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="bg-white rounded-xl p-3.5 border border-slate-200 space-y-2 text-xs">
+                      <div className="font-black text-slate-800 flex items-center space-x-1.5">
+                        <AlertTriangle className="w-4 h-4 text-amber-600" />
+                        <span>Anomaly &amp; RL Policy Signals</span>
+                      </div>
+                      {activePrediction.rlPolicySummary && (
+                        <div className="flex items-center justify-between text-[11px] bg-amber-50/70 px-2.5 py-1.5 rounded-lg border border-amber-200">
+                          <span className="font-bold text-amber-900">RL Q-Bonus / Splits</span>
+                          <span className="font-mono font-bold text-amber-800">
+                            +{activePrediction.rlPolicySummary.rlAvgQBonus} ({activePrediction.rlPolicySummary.partialSplitActionsChosen} splits)
+                          </span>
+                        </div>
+                      )}
+                      {activePrediction.anomalyReport?.flaggedCount > 0 ? (
+                        <div className="space-y-1 max-h-24 overflow-auto">
+                          <div className="text-[11px] font-bold text-rose-700">
+                            {activePrediction.anomalyReport.flaggedCount} Anomaly Lot(s) Flagged:
+                          </div>
+                          {(activePrediction.anomalyReport.flaggedItems || []).slice(0, 4).map((a: any, i: number) => (
+                            <div key={i} className="text-[10px] bg-rose-50 text-rose-800 px-2 py-1 rounded border border-rose-200">
+                              <strong>#{a.receipt}</strong> ({a.anomalyScore}): {(a.reasons || []).slice(0, 2).join(', ')}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-emerald-700 bg-emerald-50 px-2.5 py-1.5 rounded-lg border border-emerald-200">
+                          ✓ No dimension/weight/date anomalies detected in this load.
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Customs Compliance & AI Agent Review */}
+                {(activePrediction.customsComplianceReport?.recommendations?.length > 0 ||
+                  activePrediction.customsComplianceReport?.warnings?.length > 0 ||
+                  activePrediction.aiAgentReview) && (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                    <div className="bg-white rounded-xl p-3.5 border border-slate-200 space-y-1.5 text-xs">
+                      <div className="font-black text-slate-800 flex items-center space-x-1.5">
+                        <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                        <span>India &amp; China Customs Rules Summary</span>
+                      </div>
+                      {(activePrediction.customsComplianceReport?.warnings || []).map((w: string, i: number) => (
+                        <div key={i} className="text-[11px] text-amber-800 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200">
+                          ⚠ {w}
+                        </div>
+                      ))}
+                      {(activePrediction.customsComplianceReport?.recommendations || []).map((r: string, i: number) => (
+                        <div key={i} className="text-[11px] text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
+                          ✓ {r}
+                        </div>
+                      ))}
+                    </div>
+
+                    {activePrediction.aiAgentReview && (
+                      <div className="bg-indigo-50/70 rounded-xl p-3.5 border border-indigo-200 text-xs space-y-1">
+                        <div className="font-black text-indigo-900 flex items-center space-x-1.5">
+                          <Bot className="w-4 h-4 text-indigo-600" />
+                          <span>AI Loading &amp; Customs Advisor Review</span>
+                        </div>
+                        <pre className="whitespace-pre-wrap font-sans text-[11px] text-slate-700 leading-relaxed max-h-36 overflow-auto">
+                          {activePrediction.aiAgentReview}
+                        </pre>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Predicted Items Table (Full Warehouse Details) */}
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-100 text-slate-600 font-bold text-[11px] uppercase">
+                    <tr>
+                      <th className="p-3">FIFO / Date</th>
+                      <th className="p-3">Receipt / WH</th>
+                      <th className="p-3">Item Name &amp; Use (HSN)</th>
+                      <th className="p-3">Marks / Party / Notes</th>
+                      <th className="p-3">Type &amp; Customs Rule</th>
+                      <th className="p-3 text-right">Planned CTN</th>
+                      <th className="p-3 text-right">CBM / Weight</th>
+                      <th className="p-3">ML Selection Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(activePrediction.items || []).map((it: any) => {
+                      const editKey = `${activePrediction._id}_${it.receiptId}`;
+                      const curQty = editedQtyMap[editKey] !== undefined ? editedQtyMap[editKey] : it.plannedQty;
+                      const scale = it.plannedQty > 0 ? curQty / it.plannedQty : 0;
+                      const curCbm = Math.round(it.plannedCbm * scale * 100) / 100;
+                      const curWt = Math.round(it.plannedWeightKg * scale * 10) / 10;
+
+                      return (
+                        <tr key={it.receiptId} className="hover:bg-slate-50/80 align-top">
+                          <td className="p-3 whitespace-nowrap">
+                            <div className="font-mono font-bold text-slate-900">FIFO #{it.fifoRank}</div>
+                            <div className="text-[11px] text-slate-500 font-mono">{it.date}</div>
+                            <div className="text-[10px] text-slate-400">{it.fifoAgeDays}d in WH</div>
+                          </td>
+                          <td className="p-3 whitespace-nowrap">
+                            <div className="font-mono font-black text-indigo-700">#{it.receipt}</div>
+                            <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
+                              {it.warehouse}
+                            </span>
+                          </td>
+                          <td className="p-3 min-w-[200px]">
+                            <div className="font-bold text-slate-900">{it.english || it.commodity}</div>
+                            {it.chinese && <div className="text-[11px] text-slate-500">{it.chinese}</div>}
+                            <div className="text-[10px] text-indigo-700 font-semibold mt-0.5">
+                              {it.itemUse} (HSN {it.hsnCode})
+                            </div>
+                          </td>
+                          <td className="p-3 min-w-[150px]">
+                            <div className="font-semibold text-slate-800">
+                              {it.mainMarka || '—'} {it.subMarka ? `/ ${it.subMarka}` : ''}
+                            </div>
+                            <div className="text-[10px] text-slate-500">
+                              {it.party || 'General Party'} • {it.packaging || 'Carton'}
+                            </div>
+                            {(it.remarks || it.notes) && (
+                              <div className="text-[10px] text-amber-700 mt-0.5">
+                                Note: {it.remarks || it.notes}
+                              </div>
+                            )}
+                          </td>
+                          <td className="p-3 min-w-[190px]">
+                            <div className="flex items-center space-x-1.5">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-black uppercase ${
+                                  it.cargoType === 'battery'
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : it.cargoType === 'copy'
+                                    ? 'bg-purple-100 text-purple-800'
+                                    : it.cargoType === 'custom'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-emerald-100 text-emerald-800'
+                                }`}
+                              >
+                                {it.cargoType}
+                              </span>
+                              <span className="text-[10px] font-mono text-slate-500">
+                                Risk {it.riskScore}/100
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-slate-500 mt-1 leading-snug" title={it.chinaCustomsRule}>
+                              {it.indiaCustomsRule}
+                            </div>
+                            <div className="flex flex-wrap gap-1 mt-1">
+                              {it.nlpPredictedRiskClass && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[9px] font-bold">
+                                  NLP: {it.nlpPredictedRiskClass}
+                                </span>
+                              )}
+                              {it.anomalyDetected && (
+                                <span
+                                  className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 text-[9px] font-black"
+                                  title={(it.anomalyReasons || []).join(' | ')}
+                                >
+                                  ANOMALY ({it.anomalyScore})
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="p-3 text-right whitespace-nowrap">
+                            <div className="flex items-center justify-end space-x-1">
+                              <input
+                                type="number"
+                                min={0}
+                                max={it.availableQty}
+                                disabled={readOnly || activePrediction.status === 'Confirmed'}
+                                value={curQty}
+                                onChange={(e) =>
+                                  setEditedQtyMap((prev) => ({
+                                    ...prev,
+                                    [editKey]: Math.max(0, Math.min(it.availableQty, parseInt(e.target.value, 10) || 0)),
+                                  }))
+                                }
+                                className="w-16 px-1.5 py-1 border border-slate-200 rounded text-right font-mono font-bold text-slate-900"
+                              />
+                              <span className="text-[10px] text-slate-400">/ {it.availableQty}</span>
+                            </div>
+                            {curQty < it.availableQty && (
+                              <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-black">
+                                PARTIAL SPLIT ({Math.round((curQty / Math.max(1, it.availableQty)) * 100)}%)
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-3 text-right font-mono whitespace-nowrap">
+                            <div className="font-bold text-indigo-700">{curCbm} m³</div>
+                            <div className="text-[11px] text-slate-700">{curWt.toLocaleString()} kg</div>
+                            <div className="text-[10px] text-slate-400">{it.densityKgPerCbm} kg/m³</div>
+                          </td>
+                          <td className="p-3 min-w-[200px] text-[11px] text-slate-600">
+                            <div>{it.selectionReason}</div>
+                            {(it.spatialPlacement || it.stackingZone) && (
+                              <div className="flex flex-wrap gap-1 mt-1">
+                                {it.spatialPlacement && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 font-mono text-[9px] font-bold">
+                                    Bay {it.spatialPlacement.bay} • {it.spatialPlacement.layer} • {it.spatialPlacement.side}
+                                  </span>
+                                )}
+                                {it.stackingZone && (
+                                  <span className="px-1.5 py-0.5 rounded bg-violet-50 text-violet-800 text-[9px] font-bold">
+                                    {it.stackingZone}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Action Footer: Apply to DB + Manual Feedback Match */}
+              <div className="p-4 bg-slate-50 border-t border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                {!readOnly && activePrediction.status !== 'Confirmed' && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      placeholder={`Plan Alias (e.g. ${activePrediction.suggestedPlanAlias})`}
+                      value={applyAliasMap[activePrediction._id] ?? ''}
+                      onChange={(e) =>
+                        setApplyAliasMap((prev) => ({ ...prev, [activePrediction._id]: e.target.value.toUpperCase() }))
+                      }
+                      className="px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono font-bold text-slate-900 w-44"
+                    />
+                    <input
+                      type="date"
+                      value={applyDateMap[activePrediction._id] ?? new Date().toISOString().slice(0, 10)}
+                      onChange={(e) =>
+                        setApplyDateMap((prev) => ({ ...prev, [activePrediction._id]: e.target.value }))
+                      }
+                      className="px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono text-slate-800"
+                    />
+                    <button
+                      type="button"
+                      disabled={applyingId === activePrediction._id}
+                      onClick={() => handleConfirmApply(activePrediction)}
+                      className="flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-black shadow transition"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>
+                        {applyingId === activePrediction._id
+                          ? 'Loading into DB...'
+                          : 'Confirm & Create Plan in DB'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={manualMatchContMap[activePrediction._id] ?? ''}
+                    onChange={(e) =>
+                      setManualMatchContMap((prev) => ({ ...prev, [activePrediction._id]: e.target.value }))
+                    }
+                    className="px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-800 bg-white"
+                  >
+                    <option value="">Auto-Match or Pick DB Container...</option>
+                    {recentContainers.map((c) => (
+                      <option key={c.container} value={c.container}>
+                        {c.container} ({c.warehouse} | {c.loadingDate || 'Draft'} | {c.shipmentCount} items)
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={matching}
+                    onClick={() =>
+                      handleMatchFeedback(
+                        activePrediction._id,
+                        manualMatchContMap[activePrediction._id] || undefined
+                      )
+                    }
+                    className="flex items-center space-x-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white text-xs font-bold transition"
+                  >
+                    <GitCompare className="w-3.5 h-3.5" />
+                    <span>Match &amp; Calibrate ML</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Closed-Loop Feedback Comparison Report */}
+              {activePrediction.feedbackMatch && (
+                <div className="p-4 bg-emerald-50/70 border-t border-emerald-200 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h5 className="text-xs font-black text-emerald-900 flex items-center space-x-1.5">
+                      <GitCompare className="w-4 h-4 text-emerald-700" />
+                      <span>
+                        Closed-Loop Match Report: {activePrediction.suggestedPlanAlias} ↔{' '}
+                        {activePrediction.feedbackMatch.matchedContainer}
+                      </span>
+                    </h5>
+                    <div className="flex items-center space-x-3 text-xs font-mono font-bold">
+                      <span className="text-emerald-800">F1: {activePrediction.feedbackMatch.receiptF1}%</span>
+                      <span className="text-indigo-800">Qty Acc: {activePrediction.feedbackMatch.quantityMatchPct}%</span>
+                      <span className="text-slate-800">
+                        CBM Diff: {activePrediction.feedbackMatch.cbmDiff >= 0 ? '+' : ''}
+                        {activePrediction.feedbackMatch.cbmDiff}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white">
+                        Overall {activePrediction.feedbackMatch.overallAccuracyPct}%
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[11px]">
+                    <div className="bg-white rounded-xl p-2.5 border border-emerald-200">
+                      <div className="font-bold text-slate-700 mb-1">
+                        Split Quantity Differences ({activePrediction.feedbackMatch.splitDiffs?.length || 0})
+                      </div>
+                      {(activePrediction.feedbackMatch.splitDiffs || []).slice(0, 5).map((sd: any, idx: number) => (
+                        <div key={idx} className="text-slate-600">
+                          #{sd.receipt}: Pred {sd.predictedQty} vs Actual {sd.actualQty}
+                        </div>
+                      ))}
+                      {(!activePrediction.feedbackMatch.splitDiffs || activePrediction.feedbackMatch.splitDiffs.length === 0) && (
+                        <div className="text-emerald-700">Exact CTN quantities matched!</div>
+                      )}
+                    </div>
+
+                    <div className="bg-white rounded-xl p-2.5 border border-emerald-200">
+                      <div className="font-bold text-slate-700 mb-1">
+                        User Added (ML Missed: {activePrediction.feedbackMatch.missedReceipts?.length || 0})
+                      </div>
+                      {(activePrediction.feedbackMatch.missedReceipts || []).slice(0, 5).map((m: any, idx: number) => (
+                        <div key={idx} className="text-slate-600">
+                          #{m.receipt} ({m.commodity}) — {m.actualQty} CTN
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="bg-white rounded-xl p-2.5 border border-emerald-200">
+                      <div className="font-bold text-slate-700 mb-1">
+                        ML Calibration Learned ({activePrediction.feedbackMatch.learnedAdjustments?.length || 0})
+                      </div>
+                      {(activePrediction.feedbackMatch.learnedAdjustments || []).slice(0, 5).map((adj: string, idx: number) => (
+                        <div key={idx} className="text-emerald-800">• {adj}</div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Deferred Items Summary */}
+              {activePrediction.deferredItemsSummary?.length > 0 && (
+                <div className="p-4 bg-white border-t border-slate-100">
+                  <div className="text-xs font-bold text-slate-700 mb-2">
+                    Top Warehouse Stock Deferred to Next Container ({activePrediction.deferredItemsSummary.length} shown)
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {activePrediction.deferredItemsSummary.slice(0, 8).map((d: any, idx: number) => (
+                      <div
+                        key={idx}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600"
+                      >
+                        <strong className="font-mono text-slate-800">#{d.receipt}</strong> ({d.warehouse}) • {d.commodity} •{' '}
+                        {d.remainingQty} CTN ({d.remainingCbm} m³) — <span className="text-amber-700">{d.reason}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Recent Closed-Loop Match History */}
+      {fbLogs.length > 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+          <h4 className="text-xs font-black text-slate-800 uppercase tracking-wider mb-2">
+            Recent Closed-Loop Learning History (Predicted ↔ Actual Confirmed DB)
+          </h4>
+          <div className="space-y-1.5 text-xs">
+            {fbLogs.slice(0, 5).map((l: any, idx: number) => (
+              <div key={idx} className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 border border-slate-100">
+                <div>
+                  <strong className="font-mono text-indigo-700">{l.predictedAlias}</strong> ↔{' '}
+                  <strong className="font-mono text-emerald-700">{l.actualContainer}</strong>{' '}
+                  <span className="text-slate-500">({l.warehouseGroup})</span>
+                </div>
+                <div className="text-slate-600 font-mono text-[11px]">{l.notes}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

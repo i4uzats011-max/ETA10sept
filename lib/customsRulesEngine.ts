@@ -1,0 +1,327 @@
+/**
+ * India & China Customs Rules Engine + Cargo Risk & HSN Inference
+ * Evaluates each warehouse item for:
+ *  - India Import Customs rules (CBIC/ICEGATE RMS, BIS QCO, IPR/Copy, IMDG/Battery, High-Duty/Labeller)
+ *  - China Export Customs rules (1039 Yiwu vs Guangzhou General Trade, DG/Battery, Brand/Copy, Road Weight)
+ *  - Safe partial-loading split fractions so risky cargo is never concentrated into a single container
+ */
+import { inferHsnByItemName } from '@/lib/hsnCatalog';
+
+export type CargoTypeNormalized = 'normal' | 'custom' | 'copy' | 'battery';
+export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+
+export interface ICustomsEvaluation {
+  cargoType: CargoTypeNormalized;
+  itemCategory: string;
+  itemUse: string;
+  hsnCode: string;
+  gstRate: number;
+  riskLevel: RiskLevel;
+  riskScore: number; // 0..100
+  isRisky: boolean;
+  requiresPartialLoad: boolean;
+  recommendedMaxFractionPerContainer: number; // e.g. 0.35..1.0
+  maxSingleItemCbmInContainer: number; // e.g. 12..68
+  indiaCustomsRule: string;
+  chinaCustomsRule: string;
+  riskReasons: string[];
+}
+
+export interface IWarehouseGroupInfo {
+  groupKey: 'YIWU_GROUP' | 'GUANGZHOU_GROUP' | string;
+  label: string;
+  city: string;
+  warehouses: string[];
+  canCombineWarehouses: boolean;
+  portOfLoading: string;
+}
+
+/**
+ * Warehouse Group Resolver:
+ * - YIWU_GROUP: AS-14 & YW-55 (and Yiwu) are both in Yiwu, so their cargo CAN share one container plan.
+ * - GUANGZHOU_GROUP: RS-21 (and Guangzhou/GZ) is far from Yiwu in Guangzhou, so RS-21 gets its own separate container plan(s).
+ */
+export function resolveWarehouseGroup(warehouseName: string, cityHint?: string): IWarehouseGroupInfo {
+  const upper = String(warehouseName || '').toUpperCase().trim();
+  const cityUpper = String(cityHint || '').toUpperCase().trim();
+
+  if (
+    upper.includes('AS-14') ||
+    upper.includes('AS14') ||
+    upper.includes('YW-55') ||
+    upper.includes('YW55') ||
+    upper.includes('YIWU') ||
+    upper === 'YW' ||
+    cityUpper.includes('YIWU')
+  ) {
+    return {
+      groupKey: 'YIWU_GROUP',
+      label: 'Yiwu Cluster (AS-14 + YW-55 Combined)',
+      city: 'Yiwu',
+      warehouses: ['AS-14', 'YW-55'],
+      canCombineWarehouses: true,
+      portOfLoading: 'Ningbo / Shanghai, China',
+    };
+  }
+
+  if (
+    upper.includes('RS-21') ||
+    upper.includes('RS21') ||
+    upper.includes('GUANGZHOU') ||
+    upper === 'GZ' ||
+    cityUpper.includes('GUANGZHOU')
+  ) {
+    return {
+      groupKey: 'GUANGZHOU_GROUP',
+      label: 'Guangzhou Cluster (RS-21 Only)',
+      city: 'Guangzhou',
+      warehouses: ['RS-21'],
+      canCombineWarehouses: false,
+      portOfLoading: 'Guangzhou / Nansha, China',
+    };
+  }
+
+  const clean = upper || 'OTHER';
+  return {
+    groupKey: `${clean}_GROUP`,
+    label: `${warehouseName || 'China'} Warehouse`,
+    city: cityHint || warehouseName || 'China',
+    warehouses: [warehouseName || clean],
+    canCombineWarehouses: false,
+    portOfLoading: 'China Port',
+  };
+}
+
+/**
+ * 40ft Container Physical Targets & Safe Limits (as specified by operations)
+ */
+export const FORTY_FT_SPECS = {
+  targetCbm: 67.7, // ~67.7 CBM (2,390 cbft)
+  minAcceptableCbm: 63.0,
+  maxCbm: 68.5, // slight packing tolerance matching historical avg 67.74 CBM
+  tareWeightKg: 3750, // 3,700 - 3,800 kg empty container tare
+  minTareWeightKg: 3700,
+  maxTareWeightKg: 3800,
+  recommendedMaxPayloadKg: 28000, // 26,700 - 28,750 kg payload band
+  hardMaxPayloadKg: 28750, // absolute max payload (28.75 ton)
+  minGrossWeightKg: 30480,
+  maxGrossWeightKg: 32500, // container tare + cargo <= 32,500 kg
+};
+
+export function normalizeCargoType(rawType?: string): CargoTypeNormalized {
+  const t = String(rawType || '').toLowerCase().trim();
+  if (t.includes('battery') || t.includes('lithium') || t.includes('dg')) return 'battery';
+  if (t.includes('copy') || t.includes('brand') || t.includes('replica')) return 'copy';
+  if (t.includes('custom') || t.includes('rms') || t.includes('bis')) return 'custom';
+  return 'normal';
+}
+
+export function classifyItemCategory(rawText: string): string {
+  const upper = String(rawText || '').toUpperCase();
+  if (!upper) return 'GENERAL';
+  if (/BATTERY|POWER BANK|JUMP STARTER|CELL|LITHIUM|INVERTER|SOLAR/.test(upper)) return 'BATTERY_POWER';
+  if (/LED|LIGHT|LAMP|PCB|CHARGER|ADAPTER|SMPS|POWER SUPPLY|CAPACITOR|REMOTE|EARBUD|BLUETOOTH|SPEAKER|CAMERA|ELECTRON|MOTOR|PRINTER|DRYER|WATCH/.test(upper)) {
+    return 'ELECTRONICS_BIS';
+  }
+  if (/TOY|DOLL|PUZZLE|GAME|KIDS|PLUSH/.test(upper)) return 'TOYS_BIS';
+  if (/SHOE|FOOTWEAR|SLIPPER|SANDAL|BOOT|INSOLE/.test(upper)) return 'FOOTWEAR_BIS';
+  if (/COSMETIC|PERFUME|CREAM|LIPSTICK|SERUM|BEAUTY|CHEMICAL|LIQUID|INK|GLUE|POWDER|TATTOO/.test(upper)) {
+    return 'CHEM_COSMETIC';
+  }
+  if (/ALUMINUM|STEEL|PIPE|VALVE|BEARING|SCREW|HARDWARE|TOOL|MACHINE|AUTO|MOTORCYCLE|VEHICLE|TIRE|WHEEL|REGULATOR|IGNITION/.test(upper)) {
+    return 'HARDWARE_AUTO';
+  }
+  if (/CLOTH|GARMENT|T-SHIRT|FABRIC|TEXTILE|BAG|HANDBAG|TOTE|LUGGAGE|CARPET|RUG|SOCKS|CAP|CURTAIN/.test(upper)) {
+    return 'TEXTILE_BAGS';
+  }
+  if (/PLASTIC|MOLD|BOTTLE|SILICONE|FURNITURE|KITCHEN|TIMER|FRAME/.test(upper)) {
+    return 'PLASTIC_HOME';
+  }
+  return 'GENERAL';
+}
+
+/**
+ * Evaluates a warehouse receipt (or shipment) against India & China customs rules.
+ */
+export function evaluateItemCustomsRisk(
+  doc: {
+    commodity?: string;
+    english?: string;
+    chinese?: string;
+    notes?: string;
+    remarks?: string;
+    type?: string;
+    isLabblerGoods?: boolean;
+    mainMarka?: string;
+    subMarka?: string;
+    packaging?: string;
+    warehouse?: string;
+    remainingQuantity?: number;
+    quantity?: number;
+    remainingVolume?: number | string;
+    volume?: number | string;
+    remainingWeight?: number | string;
+    weight?: number | string;
+    items?: Array<{ itemName?: string; english?: string; remarks?: string }>;
+  },
+  options?: {
+    newsHasCustomsAlert?: boolean;
+    feedbackRiskOverride?: number;
+  }
+): ICustomsEvaluation {
+  const itemTextParts = [
+    doc.english,
+    doc.commodity,
+    doc.chinese,
+    doc.notes,
+    doc.remarks,
+    ...(Array.isArray(doc.items) ? doc.items.map((i) => `${i.itemName || ''} ${i.english || ''} ${i.remarks || ''}`) : []),
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const upperText = itemTextParts.toUpperCase();
+  const markaText = `${doc.mainMarka || ''} ${doc.subMarka || ''}`.toUpperCase();
+  const explicitType = normalizeCargoType(doc.type);
+  const category = classifyItemCategory(itemTextParts);
+  const hsnMatch = inferHsnByItemName(doc.english || doc.commodity || 'General Goods') || {
+    hsnCode: '9997',
+    itemName: 'COMMERCIAL GOODS & MISCELLANEOUS CARGO',
+    category: 'General Cargo',
+    gstRate: 18,
+  };
+
+  const riskReasons: string[] = [];
+  let riskScore = 12; // baseline safe general cargo
+  let inferredType: CargoTypeNormalized = explicitType;
+
+  // 1. Explicit type signals (strongest signal from operations/loader team)
+  if (explicitType === 'battery') {
+    riskScore = Math.max(riskScore, 88);
+    riskReasons.push('Marked as BATTERY / DG cargo');
+  } else if (explicitType === 'copy') {
+    riskScore = Math.max(riskScore, 84);
+    riskReasons.push('Marked as COPY / Branded IP sensitive cargo');
+  } else if (explicitType === 'custom') {
+    riskScore = Math.max(riskScore, 74);
+    riskReasons.push('Marked as CUSTOM / RMS inspection sensitive cargo');
+  }
+
+  // 2. Labeller / special remarks check
+  if (doc.isLabblerGoods || /LABEL|LABBLER|BRAND|LOGO|STICKER|COPY|ORIGINAL|CUSTOM|CHECK|RISK|FRAGILE|LIQUID|BATTERY|POWDER/i.test(`${doc.remarks || ''} ${doc.notes || ''}`)) {
+    riskScore += 16;
+    riskReasons.push('Labeller / special remarks noted in warehouse record');
+    if (inferredType === 'normal' && /BRAND|COPY|LOGO/i.test(`${doc.remarks || ''} ${doc.notes || ''}`)) {
+      inferredType = 'copy';
+    }
+  }
+
+  // 3. India Customs BIS QCO / DGFT / WPC / IPR Rules
+  let indiaRule = 'Standard CBIC General Cargo — Normal Green-Channel Profile';
+  if (/BATTERY|LITHIUM|JUMP STARTER|POWER BANK|SOLAR/.test(upperText)) {
+    riskScore = Math.max(riskScore, 86);
+    if (inferredType === 'normal') inferredType = 'battery';
+    indiaRule = 'India DG / BIS IS-16046 Lithium Cell & IMDG Segregation Rule — Load max 1 lot partly';
+    riskReasons.push('Battery/Power storage triggers DG & BIS screening at Indian port');
+  } else if (inferredType === 'copy' || /REPLICA|FIRST COPY|NIKE|ADIDAS|APPLE|SAMSUNG|GUCCI|LV\b|ROLEX|SONY|JBL/.test(`${upperText} ${markaText}`)) {
+    riskScore = Math.max(riskScore, 85);
+    inferredType = 'copy';
+    indiaRule = 'India Customs IPR (Intellectual Property Rights) Rules 2007 — Split across containers to avoid RMS 100% hold';
+    riskReasons.push('Brand/Copy IPR sensitivity at Indian Customs');
+  } else if (/TOY|DOLL|RATTLE|KIDS GAME|PLUSH/.test(upperText)) {
+    riskScore = Math.max(riskScore, 76);
+    if (inferredType === 'normal') inferredType = 'custom';
+    indiaRule = 'India Toys QCO (BIS IS-9873 Mandatory) — High RMS lab-sampling probability; load partly';
+    riskReasons.push('Toys require BIS QCO compliance in India');
+  } else if (/SHOE|FOOTWEAR|SLIPPER|SANDAL|BOOT/.test(upperText)) {
+    riskScore = Math.max(riskScore, 72);
+    if (inferredType === 'normal') inferredType = 'custom';
+    indiaRule = 'India Footwear BIS QCO (IS-17043 / IS-15844) — Do not concentrate full lot in 1 container';
+    riskReasons.push('Footwear covered under India BIS Quality Control Order');
+  } else if (/LED|SMPS|POWER SUPPLY|ADAPTER|CHARGER|REMOTE|BLUETOOTH|EARBUD|DRONE|WIRELESS|RF|CAMERA|PCB|CAPACITOR|TATTOO/.test(upperText)) {
+    riskScore = Math.max(riskScore, 64);
+    indiaRule = 'India BIS CRS (Electronics) & WPC RF/Wireless Rule — Mix lightly with normal filler goods';
+    riskReasons.push('Electronics/LED/RF subject to BIS CRS or WPC scrutiny');
+  } else if (/COSMETIC|PERFUME|CREAM|SERUM|CHEMICAL|LIQUID|INK|GLUE|POWDER/.test(upperText)) {
+    riskScore = Math.max(riskScore, 78);
+    if (inferredType === 'normal') inferredType = 'custom';
+    indiaRule = 'India CDSCO Cosmetic/Chemical NOC & Hazmat Screening — Split partly across containers';
+    riskReasons.push('Cosmetic/Liquid/Chemical triggers CDSCO & lab check');
+  } else if (/ALUMINUM|STEEL|BEARING|VALVE|PIPE|AUTO|MOTORCYCLE|IGNITION/.test(upperText)) {
+    riskScore = Math.max(riskScore, 36);
+    indiaRule = 'India Steel/Auto BIS & Anti-Dumping Check + Heavy Payload Balancing';
+  }
+
+  // 4. China Export Customs Rules (Yiwu 1039 Market Procurement vs Guangzhou General Export)
+  const whGroup = resolveWarehouseGroup(doc.warehouse || '');
+  let chinaRule =
+    whGroup.groupKey === 'YIWU_GROUP'
+      ? 'China Yiwu 1039 Market Procurement Export — Standard Mixed Consolidation Allowed (AS-14 + YW-55)'
+      : 'China Guangzhou/Nansha General Export — Standard Commodity Declaration';
+
+  if (inferredType === 'battery') {
+    chinaRule = 'China Export UN38.3 + MSDS Battery Check (Strict Ningbo/Nansha Port Screening — Partial/Small Qty Only)';
+  } else if (inferredType === 'copy') {
+    chinaRule = 'China Customs IP / Brand Protection Inspection — Keep copy ratio minimal & split across containers';
+  } else if (inferredType === 'custom' || riskScore >= 65) {
+    chinaRule =
+      whGroup.groupKey === 'YIWU_GROUP'
+        ? 'China Yiwu Export Customs Inspection Risk — Keep multi-HSN balance & limit risky share <= 25%'
+        : 'China Guangzhou/Nansha Customs RMS Check — Split large high-risk lot across containers';
+  }
+
+  if (options?.newsHasCustomsAlert && riskScore >= 50) {
+    riskScore = Math.min(100, riskScore + 8);
+    riskReasons.push('Active customs/RMS news alert increases clearance scrutiny');
+  }
+
+  if (options?.feedbackRiskOverride !== undefined) {
+    riskScore = Math.max(0, Math.min(100, Math.round(riskScore * 0.6 + options.feedbackRiskOverride * 0.4)));
+  }
+
+  riskScore = Math.min(100, Math.max(5, Math.round(riskScore)));
+
+  const riskLevel: RiskLevel =
+    riskScore >= 80 ? 'CRITICAL' : riskScore >= 60 ? 'HIGH' : riskScore >= 35 ? 'MEDIUM' : 'LOW';
+
+  const isRisky = riskLevel === 'CRITICAL' || riskLevel === 'HIGH' || inferredType !== 'normal';
+
+  // Determine partial loading protection:
+  // "riskt item we load partly - jis time risk hai usko ek sath load nahi kar taki clearn dikt na aye"
+  const remQty = Number(doc.remainingQuantity ?? doc.quantity ?? 0);
+  const requiresPartialLoad = isRisky && remQty > 1;
+
+  let recommendedMaxFractionPerContainer = 1.0;
+  let maxSingleItemCbmInContainer = 35.0;
+
+  if (inferredType === 'battery' || riskLevel === 'CRITICAL') {
+    recommendedMaxFractionPerContainer = remQty >= 10 ? 0.3 : remQty >= 4 ? 0.5 : 1.0;
+    maxSingleItemCbmInContainer = 6.0;
+  } else if (inferredType === 'copy') {
+    recommendedMaxFractionPerContainer = remQty >= 10 ? 0.35 : remQty >= 4 ? 0.5 : 1.0;
+    maxSingleItemCbmInContainer = 10.0;
+  } else if (inferredType === 'custom' || riskLevel === 'HIGH') {
+    recommendedMaxFractionPerContainer = remQty >= 10 ? 0.4 : remQty >= 4 ? 0.6 : 1.0;
+    maxSingleItemCbmInContainer = 14.0;
+  } else if (riskLevel === 'MEDIUM') {
+    recommendedMaxFractionPerContainer = remQty >= 200 ? 0.65 : 1.0;
+    maxSingleItemCbmInContainer = 24.0;
+  }
+
+  return {
+    cargoType: inferredType,
+    itemCategory: category,
+    itemUse: `${hsnMatch.category} — ${hsnMatch.itemName}`,
+    hsnCode: hsnMatch.hsnCode,
+    gstRate: hsnMatch.gstRate,
+    riskLevel,
+    riskScore,
+    isRisky,
+    requiresPartialLoad,
+    recommendedMaxFractionPerContainer,
+    maxSingleItemCbmInContainer,
+    indiaCustomsRule: indiaRule,
+    chinaCustomsRule: chinaRule,
+    riskReasons,
+  };
+}

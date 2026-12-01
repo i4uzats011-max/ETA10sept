@@ -1,0 +1,231 @@
+import mongoose, { Schema, Document } from 'mongoose';
+
+export interface IPredictedLoadingItem {
+  receiptId: string;
+  receipt: string;
+  warehouse: string;
+  date: string;
+  dateAnomaly?: boolean;
+  fifoAgeDays: number;
+  fifoRank: number;
+  party: string;
+  mainMarka: string;
+  subMarka: string;
+  packaging: string;
+  commodity: string;
+  english: string;
+  chinese: string;
+  itemUse: string;
+  hsnCode: string;
+  notes: string;
+  remarks: string;
+  isLabblerGoods: boolean;
+  cargoType: 'normal' | 'custom' | 'copy' | 'battery';
+  riskLevel: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  riskScore: number;
+  indiaCustomsRule: string;
+  chinaCustomsRule: string;
+  availableQty: number;
+  availableCbm: number;
+  availableWeightKg: number;
+  plannedQty: number;
+  plannedCbm: number;
+  plannedWeightKg: number;
+  isPartialSplit: boolean;
+  splitFraction: number;
+  densityKgPerCbm: number;
+  mlSelectionScore: number;
+  mlPredictedLoadProb: number;
+  mlPredictedSplitRatio: number;
+  rlPolicyBonus?: number;
+  anomalyDetected?: boolean;
+  anomalyScore?: number;
+  anomalyReasons?: string[];
+  nlpPredictedRiskClass?: string;
+  nlpRiskConfidence?: number;
+  stackingClusterId?: number;
+  stackingClusterLabel?: string;
+  stackingZone?: string;
+  gnnSpatialScore?: number;
+  spatialPlacement?: {
+    bay: number; // 1 (Nose) .. 4 (Door)
+    layer: 'FLOOR' | 'MID' | 'TOP';
+    side: 'LEFT' | 'CENTER' | 'RIGHT';
+  };
+  selectionReason: string;
+}
+
+export interface ILoadingPlanPrediction extends Document {
+  predictionBatchId: string;
+  warehouseGroup: string;
+  warehouses: string[];
+  suggestedPlanAlias: string;
+  planSequence: number;
+  status: 'Predicted' | 'Applied' | 'Matched' | 'Confirmed' | 'Archived';
+  appliedContainer?: string;
+  appliedAt?: Date | null;
+  createdBy?: string;
+  modelVersion: string;
+  targetSpecs: {
+    targetCbm: number;
+    maxCbm: number;
+    tareWeightKg: number;
+    targetMaxPayloadKg: number;
+    hardMaxPayloadKg: number;
+    maxGrossWeightKg: number;
+    fifoWeight: number;
+    riskSplitEnabled: boolean;
+  };
+  predictedTotals: {
+    totalCbm: number;
+    totalPayloadKg: number;
+    tareWeightKg: number;
+    totalGrossWeightKg: number;
+    totalCartons: number;
+    itemCount: number;
+    normalCbm: number;
+    riskyCbm: number;
+    riskyCbmPct: number;
+    riskyItemCount: number;
+    customCount: number;
+    copyCount: number;
+    batteryCount: number;
+    avgFifoAgeDays: number;
+    cbmUtilizationPct: number;
+    payloadUtilizationPct: number;
+    densityKgPerCbm: number;
+    complianceScore: number;
+  };
+  items: IPredictedLoadingItem[];
+  deferredItemsSummary: Array<{
+    receipt: string;
+    warehouse: string;
+    commodity: string;
+    date: string;
+    remainingQty: number;
+    remainingCbm: number;
+    remainingWeightKg: number;
+    riskLevel: string;
+    cargoType: string;
+    reason: string;
+  }>;
+  customsComplianceReport: {
+    passed: boolean;
+    indiaRiskLevel: 'LOW' | 'MEDIUM' | 'HIGH';
+    chinaRiskLevel: 'LOW' | 'MEDIUM' | 'HIGH';
+    indiaRulesTriggered: string[];
+    chinaRulesTriggered: string[];
+    warnings: string[];
+    recommendations: string[];
+  };
+  anomalyReport?: {
+    flaggedCount: number;
+    criticalCount: number;
+    avgAnomalyScore: number;
+    flaggedItems: Array<{
+      receipt: string;
+      warehouse: string;
+      commodity: string;
+      anomalyScore: number;
+      reasons: string[];
+    }>;
+  };
+  rlPolicySummary?: {
+    rlAvgQBonus: number;
+    partialSplitActionsChosen: number;
+    estimatedEpisodeReward: number;
+  };
+  stackingSummary?: {
+    floorHeavyCbm: number;
+    lowerDenseCbm: number;
+    midStandardCbm: number;
+    upperLightCbm: number;
+    topBulkyCbm: number;
+    stackingEfficiencyScore: number;
+    gnnSpatialCohesionScore?: number;
+    axleBalanceScore?: number;
+    bayBreakdown?: Array<{ bay: number; cbm: number; weightKg: number; items: number }>;
+  };
+  aiAgentReview?: string;
+  feedbackMatch?: {
+    matchedContainer: string;
+    matchedAt: Date;
+    matchMethod: 'applied_direct' | 'auto_matched' | 'manual_matched';
+    receiptPrecision: number;
+    receiptRecall: number;
+    receiptF1: number;
+    quantityMatchPct: number;
+    cbmDiff: number;
+    weightDiffKg: number;
+    overallAccuracyPct: number;
+    actualTotals?: {
+      totalCbm: number;
+      totalPayloadKg: number;
+      totalCartons: number;
+      itemCount: number;
+    };
+    missedReceipts: Array<{
+      receipt: string;
+      warehouse: string;
+      commodity: string;
+      actualQty: number;
+      actualCbm: number;
+      actualWeightKg: number;
+      cargoType: string;
+    }>;
+    extraPredictedReceipts: Array<{
+      receipt: string;
+      warehouse: string;
+      commodity: string;
+      plannedQty: number;
+      plannedCbm: number;
+    }>;
+    splitDiffs: Array<{
+      receipt: string;
+      commodity: string;
+      predictedQty: number;
+      actualQty: number;
+      diffQty: number;
+    }>;
+    learnedAdjustments: string[];
+  } | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const LoadingPlanPredictionSchema = new Schema<ILoadingPlanPrediction>(
+  {
+    predictionBatchId: { type: String, required: true, index: true },
+    warehouseGroup: { type: String, required: true, index: true },
+    warehouses: { type: [String], default: [] },
+    suggestedPlanAlias: { type: String, required: true, trim: true },
+    planSequence: { type: Number, default: 1 },
+    status: {
+      type: String,
+      enum: ['Predicted', 'Applied', 'Matched', 'Confirmed', 'Archived'],
+      default: 'Predicted',
+      index: true,
+    },
+    appliedContainer: { type: String, default: '', index: true, trim: true },
+    appliedAt: { type: Date, default: null },
+    createdBy: { type: String, default: 'admin', trim: true },
+    modelVersion: { type: String, default: 'lp-ml-v1' },
+    targetSpecs: { type: Schema.Types.Mixed, default: {} },
+    predictedTotals: { type: Schema.Types.Mixed, default: {} },
+    items: { type: Schema.Types.Mixed, default: [] },
+    deferredItemsSummary: { type: Schema.Types.Mixed, default: [] },
+    customsComplianceReport: { type: Schema.Types.Mixed, default: {} },
+    aiAgentReview: { type: String, default: '' },
+    feedbackMatch: { type: Schema.Types.Mixed, default: null },
+  },
+  {
+    timestamps: true,
+    strict: false,
+  }
+);
+
+LoadingPlanPredictionSchema.index({ warehouseGroup: 1, createdAt: -1 });
+LoadingPlanPredictionSchema.index({ status: 1, createdAt: -1 });
+
+export default mongoose.models.LoadingPlanPrediction ||
+  mongoose.model<ILoadingPlanPrediction>('LoadingPlanPrediction', LoadingPlanPredictionSchema);
