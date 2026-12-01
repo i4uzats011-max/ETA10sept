@@ -32,6 +32,7 @@ export interface IPredictLoadingPlanOptions {
   hardMaxPayloadKg?: number;
   maxGrossWeightKg?: number;
   fifoWeight?: number; // 0..1 (default 0.65)
+  spaceWeightBalance?: number; // 0 = Max Space/CBM, 0.5 = Balanced Both (Recommended), 1 = Max Weight/KG
   riskSplitEnabled?: boolean;
   maxRiskyCbmRatio?: number;
   containersPerGroup?: number; // exact number of containers user wants (1..10)
@@ -707,6 +708,7 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
       categorySplitBias: {},
       fifoWeightMultiplier: 1.0,
       cbmTargetAdjustment: 0.0,
+      payloadTargetAdjustmentKg: 0.0,
       riskyShareAdjustment: 0.0,
       recentMatchLogs: [],
     },
@@ -1173,27 +1175,31 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
 export async function trainAndPersistTfModel(): Promise<any> {
   const modelState = await getOrInitModelState();
   const { candidates, newsVector } = await buildEnrichedUnloadedStock(modelState);
-  const samples = candidates.slice(0, 350).map((it) => ({
-    features: {
-      fifoAgeDays: it.fifoAgeDays,
-      availableQty: it.availableQty,
-      availableCbm: it.availableCbm,
-      availableWeightKg: it.availableWeightKg,
-      densityKgPerCbm: it.densityKgPerCbm,
-      isAlreadyPartial: it.isAlreadyPartial,
-      cargoType: it.cargoType,
-      customsRiskScore: it.riskScore,
-      nlpHighRiskProb: it.nlpPredictedRiskClass === 'HIGH_CUSTOMS_RISK' ? it.nlpRiskConfidence : 0.2,
-      isLabblerGoods: it.isLabblerGoods,
-      hasCustomsRuleFlag: it.riskScore >= 60 || it.cargoType !== 'normal',
-      anomalyScore: it.anomalyScore,
-      gnnFloorAffinity: it.stackingZone === 'FLOOR_HEAVY' || it.stackingZone === 'LOWER_DENSE' ? 1 : 0.4,
-    },
-    news: newsVector,
-    targetLoad: it.mlPredictedLoadProb,
-    targetSplit: it.mlPredictedSplitRatio,
-    targetRuleRisk: Math.min(1, (it.riskScore + (newsVector.hasCustomsNews ? 8 : 0)) / 100),
-  }));
+  const idealTargetDens = FORTY_FT_SPECS.recommendedMaxPayloadKg / FORTY_FT_SPECS.targetCbm;
+  const samples = candidates.slice(0, 350).map((it) => {
+    const densFit = Math.max(0, 1 - Math.abs(it.densityKgPerCbm - idealTargetDens) / 500);
+    return {
+      features: {
+        fifoAgeDays: it.fifoAgeDays,
+        availableQty: it.availableQty,
+        availableCbm: it.availableCbm,
+        availableWeightKg: it.availableWeightKg,
+        densityKgPerCbm: it.densityKgPerCbm,
+        isAlreadyPartial: it.isAlreadyPartial,
+        cargoType: it.cargoType,
+        customsRiskScore: it.riskScore,
+        nlpHighRiskProb: it.nlpPredictedRiskClass === 'HIGH_CUSTOMS_RISK' ? it.nlpRiskConfidence : 0.2,
+        isLabblerGoods: it.isLabblerGoods,
+        hasCustomsRuleFlag: it.riskScore >= 60 || it.cargoType !== 'normal',
+        anomalyScore: it.anomalyScore,
+        gnnFloorAffinity: it.stackingZone === 'FLOOR_HEAVY' || it.stackingZone === 'LOWER_DENSE' ? 1 : 0.4,
+      },
+      news: newsVector,
+      targetLoad: Math.min(0.99, it.mlPredictedLoadProb * 0.8 + densFit * 0.2),
+      targetSplit: it.mlPredictedSplitRatio,
+      targetRuleRisk: Math.min(1, (it.riskScore + (newsVector.hasCustomsNews ? 8 : 0)) / 100),
+    };
+  });
 
   const tfWeights = await trainTfLoadingPlanNetwork(samples);
   await LoadingPlanModelState.findOneAndUpdate(
@@ -1226,9 +1232,13 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
     FORTY_FT_SPECS.hardMaxPayloadKg,
     Number(options.hardMaxPayloadKg ?? FORTY_FT_SPECS.hardMaxPayloadKg)
   );
+  const learnedPayloadTarget = Math.max(
+    22000,
+    Math.min(hardMaxPayloadKg, FORTY_FT_SPECS.recommendedMaxPayloadKg + Number(cal.payloadTargetAdjustmentKg || 0))
+  );
   const targetMaxPayloadKg = Math.min(
     hardMaxPayloadKg,
-    Number(options.targetMaxPayloadKg ?? FORTY_FT_SPECS.recommendedMaxPayloadKg)
+    Number(options.targetMaxPayloadKg ?? learnedPayloadTarget)
   );
   const maxGrossWeightKg = Math.min(
     FORTY_FT_SPECS.maxGrossWeightKg,
@@ -1316,7 +1326,13 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
           const remPayloadSpace = effectivePayloadCeiling - curPayloadKg;
           if (remCbmSpace < 0.05 || remPayloadSpace < 10) break;
 
-          const curIdealDensity = remPayloadSpace / Math.max(0.5, targetCbm - curCbm);
+          // Joint Space (CBM) + Weight (KG) 2D utilization target for current fill state
+          const cbmRemainingRatio = Math.max(0.01, (targetCbm - curCbm) / Math.max(1, targetCbm));
+          const wtRemainingRatio = Math.max(0.01, (targetMaxPayloadKg - curPayloadKg) / Math.max(1, targetMaxPayloadKg));
+          const curIdealDensity = Math.max(
+            180,
+            Math.min(780, (targetMaxPayloadKg - curPayloadKg) / Math.max(0.5, targetCbm - curCbm))
+          );
 
           let bestItem: IEnrichedBalanceCandidate | null = null;
           let bestQty = 0;
@@ -1397,12 +1413,45 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
             const fitCbm = fitQty * cand.cbmPerCtn;
             const fitWt = fitQty * cand.wtPerCtn;
 
-            // Multi-Model Scoring:
-            // FIFO + Ensemble ML + TensorFlow Live-API Score + RL Q-Policy + GNN Spatial Affinity + Stacking Zone + Anomaly Guard
+            // Multi-Model Scoring + Dual Space & Weight 2D Knapsack Optimization:
+            // FIFO + Ensemble ML + TensorFlow Live-API Score + RL Q-Policy + GNN Spatial Affinity + Joint CBM & Weight Fit
             const fifoNorm = 1 - (cand.fifoRank - 1) / Math.max(1, remainingPool.length);
             const densityDiff = Math.abs(cand.densityKgPerCbm - curIdealDensity);
-            const densityScore = Math.max(0, 1 - densityDiff / 500);
-            const heavyPenalty = curPayloadKg + fitWt > targetMaxPayloadKg ? -0.35 : 0;
+            const densityScore = Math.max(0, 1 - densityDiff / 380);
+
+            const afterCbmUtil = Math.min(1.05, (curCbm + fitCbm) / Math.max(1, targetCbm));
+            const afterWtUtil = Math.min(1.05, (curPayloadKg + fitWt) / Math.max(1, targetMaxPayloadKg));
+            const utilBalanceGap = Math.abs(afterCbmUtil - afterWtUtil);
+            const swBal = Math.max(0, Math.min(1, Number(options.spaceWeightBalance ?? 0.5)));
+            const wSpace = 0.85 - swBal * 0.45; // 0 -> 0.85 space, 0.5 -> 0.625, 1 -> 0.40
+            const wWt = 0.40 + swBal * 0.45;    // 0 -> 0.40 wt,    0.5 -> 0.625, 1 -> 0.85
+            const jointUtilGain =
+              (fitCbm / Math.max(1, targetCbm - curCbm)) * wSpace +
+              (fitWt / Math.max(400, targetMaxPayloadKg - curPayloadKg)) * wWt;
+            // Reward items that advance whichever dimension (Space OR Weight) is currently lagging behind
+            const cbmUrgencyBonus =
+              cbmRemainingRatio > wtRemainingRatio + 0.08 && cand.densityKgPerCbm < curIdealDensity
+                ? 0.26 * (1.2 - swBal * 0.4)
+                : 0;
+            const wtUrgencyBonus =
+              wtRemainingRatio > cbmRemainingRatio + 0.08 && cand.densityKgPerCbm > curIdealDensity
+                ? 0.26 * (0.8 + swBal * 0.4)
+                : 0;
+            const dualSpaceWeightScore =
+              Math.min(0.55, jointUtilGain * 0.42) +
+              Math.max(-0.28, 0.22 - utilBalanceGap * 0.55) +
+              cbmUrgencyBonus +
+              wtUrgencyBonus;
+
+            // Guard against exhausting weight ceiling way too early when space is still mostly empty in Pass 1
+            const prematureWeightExhaustionPenalty =
+              pass === 1 && curPayloadKg + fitWt > targetMaxPayloadKg * 0.94 && curCbm + fitCbm < targetCbm * 0.72
+                ? -0.55
+                : 0;
+            const heavyPenalty =
+              curPayloadKg + fitWt > targetMaxPayloadKg
+                ? -0.45
+                : prematureWeightExhaustionPenalty;
             const recentRepeatPenalty = cand.inLastPlanRecently && cand.isRisky ? -0.22 : 0;
             const partialCarryBonus = cand.isAlreadyPartial ? 0.14 : 0;
             const riskPriorityBias = cand.isRisky ? (maxRiskyCbmRatio - 0.30) * 0.55 - 0.06 : (0.30 - maxRiskyCbmRatio) * 0.20 + 0.12;
@@ -1438,7 +1487,8 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
               cand.tfLoadScore * 0.25 +
               rlBonus * 0.35 +
               (gnnAff - 0.5) * 0.25 +
-              densityScore * 0.22 +
+              densityScore * 0.28 +
+              dualSpaceWeightScore +
               zonePhaseBonus +
               partialCarryBonus +
               safeFillerBonus +
@@ -2175,9 +2225,18 @@ export async function matchAndLearnFromActualPlans(options?: {
     const cbmDiff = Math.round((actualTotalCbm - predCbm) * 100) / 100;
     const weightDiffKg = Math.round((actualTotalWt - predWt) * 10) / 10;
 
-    // Update CBM target nudge if actual containers consistently pack slightly higher/lower
+    // Update CBM + Weight dual target calibration from real packed 40ft containers
     if (actualTotalCbm >= 52 && actualTotalCbm <= 72) {
       cal.cbmTargetAdjustment = Math.max(-1.5, Math.min(1.2, Math.round(((Number(cal.cbmTargetAdjustment || 0) * 0.7) + (actualTotalCbm - 67.7) * 0.3) * 100) / 100));
+    }
+    if (actualTotalWt >= 16000 && actualTotalWt <= FORTY_FT_SPECS.hardMaxPayloadKg) {
+      cal.payloadTargetAdjustmentKg = Math.max(
+        -3500,
+        Math.min(750, Math.round((Number(cal.payloadTargetAdjustmentKg || 0) * 0.7) + (actualTotalWt - FORTY_FT_SPECS.recommendedMaxPayloadKg) * 0.3))
+      );
+      learnedAdjustments.push(
+        `Calibrated Space+Weight targets (CBM ${cal.cbmTargetAdjustment >= 0 ? '+' : ''}${cal.cbmTargetAdjustment}, Payload ${(cal.payloadTargetAdjustmentKg || 0) >= 0 ? '+' : ''}${cal.payloadTargetAdjustmentKg || 0} kg)`
+      );
     }
 
     // Calibrate FIFO strictness and risky cargo appetite from real user selection patterns
@@ -2192,14 +2251,17 @@ export async function matchAndLearnFromActualPlans(options?: {
     cal.riskyShareAdjustment = Math.max(-0.08, Math.min(0.08, Math.round(((Number(cal.riskyShareAdjustment || 0) * 0.75) + (actRiskPct - predRiskPct) * 0.25) * 1000) / 1000));
 
     const cbmAcc = Math.max(0, 100 - Math.abs(cbmDiff) * 5);
-    const overallAccuracyPct = Math.round((f1 * 0.45 + quantityMatchPct * 0.35 + cbmAcc * 0.2) * 10) / 10;
+    const wtAcc = Math.max(0, 100 - (Math.abs(weightDiffKg) / 1000) * 8);
+    const overallAccuracyPct = Math.round((f1 * 0.40 + quantityMatchPct * 0.30 + cbmAcc * 0.15 + wtAcc * 0.15) * 10) / 10;
 
-    // Online Reinforcement Learning Bellman TD Q-table Update from BOTH predicted picks AND missed user picks!
+    // Online Reinforcement Learning Bellman TD Q-table Update rewarding BOTH high CBM & balanced Weight utilization!
     const rlPol = modelState.rlPolicy || { algorithm: 'Contextual_Q_Learning_UCB', alpha: 0.2, gamma: 0.85, epsilon: 0.08, episodesTrained: 0, avgReward: 1.5, qTable: {}, stateActionCounts: {} };
     rlPol.qTable = rlPol.qTable || {};
     rlPol.stateActionCounts = rlPol.stateActionCounts || {};
     const rlAlpha = Number(rlPol.alpha || 0.2);
-    const epReward = Math.round(((f1 / 50) + (quantityMatchPct / 50) - Math.min(1.5, Math.abs(cbmDiff) * 0.15)) * 100) / 100;
+    const cbmUtilReward = Math.max(0, Math.min(1, actualTotalCbm / 67.7)) * 0.4;
+    const wtUtilReward = Math.max(0, Math.min(1, actualTotalWt / 28000)) * 0.4;
+    const epReward = Math.round(((f1 / 55) + (quantityMatchPct / 55) + cbmUtilReward + wtUtilReward - Math.min(1.2, Math.abs(cbmDiff) * 0.12) - Math.min(0.8, Math.abs(weightDiffKg) / 5000)) * 100) / 100;
     for (const pItem of predItems) {
       const rKey = String(pItem.receipt || '').trim().toUpperCase();
       const act = actualReceiptMap.get(rKey);
@@ -2337,6 +2399,7 @@ export async function learnFromUploadedOrUpdatedPlans(options: {
       warehouseLoadBias: {},
       fifoWeightMultiplier: 1.0,
       cbmTargetAdjustment: 0.0,
+      payloadTargetAdjustmentKg: 0.0,
       riskyShareAdjustment: 0.0,
       recentMatchLogs: [],
       ...(modelState.feedbackCalibration || {}),
@@ -2388,7 +2451,15 @@ export async function learnFromUploadedOrUpdatedPlans(options: {
           Math.min(1.2, Math.round(((Number(cal.cbmTargetAdjustment || 0) * 0.85) + (cbmSum - 67.7) * 0.15) * 100) / 100)
         );
       }
-      reinforceActualContainerPatterns(modelState, cal, cGroup, cShips, actualReceiptMap, 1.0);
+      const wtSumCont = cShips.reduce((sum: number, s: any) => sum + parseMetricNumber(s.weight), 0);
+      if (wtSumCont >= 16000 && wtSumCont <= FORTY_FT_SPECS.hardMaxPayloadKg) {
+        cal.payloadTargetAdjustmentKg = Math.max(
+          -3500,
+          Math.min(750, Math.round((Number(cal.payloadTargetAdjustmentKg || 0) * 0.85) + (wtSumCont - FORTY_FT_SPECS.recommendedMaxPayloadKg) * 0.15))
+        );
+      }
+      const jointUtilBonus = (cbmSum >= 62 && wtSumCont >= 20000) ? 1.15 : 1.0;
+      reinforceActualContainerPatterns(modelState, cal, cGroup, cShips, actualReceiptMap, jointUtilBonus);
     }
 
     if (learnedContainersCount > 0) {

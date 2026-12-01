@@ -392,6 +392,9 @@ export async function GET(req: NextRequest) {
           availableCbm: c.availableCbm,
           mainMarka: c.mainMarka || '',
           subMarka: c.subMarka || '',
+          riskLevel: c.riskLevel || 'LOW',
+          riskScore: c.riskScore ?? 15,
+          cargoType: c.cargoType || 'normal',
         }));
 
       stockSummary = {
@@ -498,6 +501,7 @@ export async function POST(req: NextRequest) {
         hardMaxPayloadKg: body.hardMaxPayloadKg !== undefined ? Number(body.hardMaxPayloadKg) : undefined,
         maxGrossWeightKg: body.maxGrossWeightKg !== undefined ? Number(body.maxGrossWeightKg) : undefined,
         fifoWeight: body.fifoWeight !== undefined ? Number(body.fifoWeight) : undefined,
+        spaceWeightBalance: body.spaceWeightBalance !== undefined ? Number(body.spaceWeightBalance) : undefined,
         riskSplitEnabled: body.riskSplitEnabled !== undefined ? Boolean(body.riskSplitEnabled) : true,
         maxRiskyCbmRatio: body.maxRiskyCbmRatio !== undefined ? Number(body.maxRiskyCbmRatio) : undefined,
         containersPerGroup: body.containersPerGroup !== undefined ? Number(body.containersPerGroup) : 2,

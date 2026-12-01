@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import {
   Bot,
   Boxes,
@@ -70,6 +71,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
   const [hardMaxPayloadKg, setHardMaxPayloadKg] = useState<number>(28750);
   const [maxGrossWeightKg, setMaxGrossWeightKg] = useState<number>(32500);
   const [fifoWeight, setFifoWeight] = useState<number>(0.65);
+  const [spaceWeightBalance, setSpaceWeightBalance] = useState<number>(0.5);
   const [riskSplitEnabled, setRiskSplitEnabled] = useState<boolean>(true);
   const [containersPerGroup, setContainersPerGroup] = useState<number>(1);
   const [withAiReview, setWithAiReview] = useState<boolean>(true);
@@ -355,6 +357,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
           hardMaxPayloadKg,
           maxGrossWeightKg,
           fifoWeight,
+          spaceWeightBalance,
           maxRiskyCbmRatio,
           riskSplitEnabled,
           containersPerGroup,
@@ -565,10 +568,11 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
     return isNaN(parsed) ? Number.MAX_SAFE_INTEGER : parsed;
   };
 
-  const CONTAINER_LIST_13_HEADERS = [
+  const CONTAINER_LIST_HEADERS = [
     'Container Number',
     'Shipping Line',
     'Receipt / Bill No',
+    'Receipt Date',
     'Party / Client',
     'Chinese Commodity (中文品名)',
     'Item Description',
@@ -579,9 +583,141 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
     'Main Marka',
     'Sub Marka',
     'Warehouse Origin',
+    'Risk Level',
   ];
 
-  const handleDownloadCombinedBalancePlanExcel = () => {
+  const getRiskExcelStyle = (riskLevelRaw?: string, riskScoreRaw?: number, isAllocated?: boolean) => {
+    const level = String(riskLevelRaw || '').toUpperCase();
+    const score = Number(riskScoreRaw || 0);
+    if (level === 'CRITICAL' || score >= 80) {
+      return { fill: 'FFFFD6D9', font: 'FF8B0000', bold: true };
+    }
+    if (level === 'HIGH' || score >= 60) {
+      return { fill: 'FFFFE4C4', font: 'FF9A3412', bold: true };
+    }
+    if (level === 'MEDIUM' || score >= 35) {
+      return { fill: 'FFFFF4CC', font: 'FF854D0E', bold: false };
+    }
+    return isAllocated
+      ? { fill: 'FFE8F8EC', font: 'FF065F46', bold: false }
+      : { fill: 'FFF4FBF6', font: 'FF1E293B', bold: false };
+  };
+
+  const exportRiskColoredPlanExcel = async (
+    rowsData: Array<{
+      row: Record<string, any>;
+      riskLevel?: string;
+      riskScore?: number;
+    }>,
+    sheetName: string,
+    filename: string
+  ) => {
+    const wb = new ExcelJS.Workbook();
+    wb.creator = 'ML Loading Plan Predictor';
+    wb.created = new Date();
+
+    const ws = wb.addWorksheet(sheetName.slice(0, 31), {
+      views: [{ state: 'frozen', ySplit: 1 }],
+    });
+
+    const widths = [16, 14, 18, 14, 20, 26, 28, 13, 17, 13, 13, 15, 14, 16, 16];
+    ws.columns = CONTAINER_LIST_HEADERS.map((h, i) => ({
+      header: h,
+      key: h,
+      width: widths[i] || 15,
+    }));
+
+    const headerRow = ws.getRow(1);
+    headerRow.height = 26;
+    headerRow.eachCell((cell) => {
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+      cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FF334155' } },
+        bottom: { style: 'medium', color: { argb: 'FF0F172A' } },
+        left: { style: 'thin', color: { argb: 'FF334155' } },
+        right: { style: 'thin', color: { argb: 'FF334155' } },
+      };
+    });
+
+    for (const rec of rowsData) {
+      const vals = CONTAINER_LIST_HEADERS.map((h) => rec.row[h] ?? '');
+      const addedRow = ws.addRow(vals);
+      addedRow.height = 20;
+      const isAllocated = Boolean(String(rec.row['Container Number'] || '').trim());
+      const st = getRiskExcelStyle(rec.riskLevel, rec.riskScore, isAllocated);
+
+      addedRow.eachCell((cell, colNumber) => {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: st.fill } };
+        const isContainerCol = colNumber === 1 && isAllocated;
+        cell.font = {
+          bold: isContainerCol || st.bold,
+          color: { argb: isContainerCol ? 'FF312E81' : st.font },
+          size: 10,
+        };
+        cell.alignment = {
+          vertical: 'middle',
+          horizontal: colNumber === 9 || colNumber === 10 || colNumber === 11 ? 'right' : 'left',
+        };
+        cell.border = {
+          top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        };
+      });
+    }
+
+    if (rowsData.length > 0) {
+      ws.autoFilter = {
+        from: { row: 1, column: 1 },
+        to: { row: rowsData.length + 1, column: CONTAINER_LIST_HEADERS.length },
+      };
+    }
+
+    // Add color-coding legend sheet
+    const legendWs = wb.addWorksheet('Risk_Color_Legend');
+    legendWs.columns = [
+      { header: 'Risk Level', key: 'level', width: 18 },
+      { header: 'Color Code', key: 'color', width: 22 },
+      { header: 'Meaning / Cargo Rule', key: 'meaning', width: 52 },
+    ];
+    const legendHeader = legendWs.getRow(1);
+    legendHeader.eachCell((c) => {
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+      c.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    });
+    const legendEntries = [
+      { level: 'CRITICAL (80-100)', color: 'Red', meaning: 'Battery / IMDG / High Customs Sensitivity — Strict Limit & Partial Split', fill: 'FFFFD6D9', font: 'FF8B0000' },
+      { level: 'HIGH (60-79)', color: 'Orange / Amber', meaning: 'Copy / IPR / BIS RMS Trigger — Split Across Containers', fill: 'FFFFE4C4', font: 'FF9A3412' },
+      { level: 'MEDIUM (35-59)', color: 'Yellow', meaning: 'Custom / Mixed Hardware / Moderate Inspection Sensitivity', fill: 'FFFFF4CC', font: 'FF854D0E' },
+      { level: 'LOW (0-34) [P1/P2]', color: 'Green', meaning: 'Safe Normal Cargo Allocated to Predicted Container', fill: 'FFE8F8EC', font: 'FF065F46' },
+      { level: 'LOW (0-34) [Balance]', color: 'Light Mint', meaning: 'Safe Unallocated Warehouse Balance Stock', fill: 'FFF4FBF6', font: 'FF1E293B' },
+    ];
+    for (const lg of legendEntries) {
+      const r = legendWs.addRow([lg.level, lg.color, lg.meaning]);
+      r.eachCell((c) => {
+        c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: lg.fill } };
+        c.font = { bold: true, color: { argb: lg.font } };
+      });
+    }
+
+    const buffer = await wb.xlsx.writeBuffer();
+    const blob = new Blob([buffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadCombinedBalancePlanExcel = async () => {
     try {
       const plansToMark = activeBatchPlans.length > 0 ? activeBatchPlans : activePrediction ? [activePrediction] : [];
       if (plansToMark.length === 0) {
@@ -638,8 +774,22 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
           return String(a.receipt || '').localeCompare(String(b.receipt || ''));
         });
 
-      const rowRecords: Array<{ sortMs: number; tagOrder: number; receipt: string; row: Record<string, any> }> = [];
+      const rowRecords: Array<{
+        sortMs: number;
+        tagOrder: number;
+        receipt: string;
+        riskLevel?: string;
+        riskScore?: number;
+        row: Record<string, any>;
+      }> = [];
       const consumedAllocIds = new Set<any>();
+
+      const formatRiskCol = (lvl?: string, sc?: number, cType?: string) => {
+        const l = String(lvl || 'LOW').toUpperCase();
+        const s = Number(sc ?? 15);
+        const t = cType ? String(cType).toUpperCase() : 'NORMAL';
+        return `${l} (${s}) • ${t}`;
+      };
 
       for (const b of filteredBalance) {
         const idAllocs = allocByKey.get(`id:${String(b.receiptId)}`) || [];
@@ -649,16 +799,22 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
             : allocByKey.get(`rw:${String(b.receipt || '').trim().toUpperCase()}__${String(b.warehouse || '').trim().toUpperCase()}`) || [];
 
         const sortMs = b.effectiveSortDateMs || parseSortableDateMs(b.date);
+        const bRiskLevel = b.riskLevel || rwAllocs[0]?.item?.riskLevel || 'LOW';
+        const bRiskScore = b.riskScore ?? rwAllocs[0]?.item?.riskScore ?? 15;
+        const bCargoType = b.cargoType || rwAllocs[0]?.item?.cargoType || 'normal';
 
         if (rwAllocs.length === 0) {
           rowRecords.push({
             sortMs,
             tagOrder: 999,
             receipt: String(b.receipt || ''),
+            riskLevel: bRiskLevel,
+            riskScore: bRiskScore,
             row: {
               'Container Number': '',
               'Shipping Line': '',
               'Receipt / Bill No': b.receipt || '',
+              'Receipt Date': b.date || '',
               'Party / Client': b.party || '',
               'Chinese Commodity (中文品名)': b.chinese || '',
               'Item Description': b.english || '',
@@ -669,6 +825,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
               'Main Marka': b.mainMarka || '',
               'Sub Marka': b.subMarka || '',
               'Warehouse Origin': b.warehouse || '',
+              'Risk Level': formatRiskCol(bRiskLevel, bRiskScore, bCargoType),
             },
           });
         } else {
@@ -682,14 +839,20 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
             totalPackedWt += al.wt;
             totalPackedCbm += al.cbm;
             const pNum = parseInt(al.tag.replace(/\D/g, ''), 10) || 1;
+            const itRiskLvl = al.item.riskLevel || bRiskLevel;
+            const itRiskSc = al.item.riskScore ?? bRiskScore;
+            const itCargoType = al.item.cargoType || bCargoType;
             rowRecords.push({
               sortMs,
               tagOrder: pNum,
               receipt: String(b.receipt || ''),
+              riskLevel: itRiskLvl,
+              riskScore: itRiskSc,
               row: {
                 'Container Number': al.tag,
                 'Shipping Line': 'MSC',
                 'Receipt / Bill No': b.receipt || al.item.receipt || '',
+                'Receipt Date': b.date || al.item.date || '',
                 'Party / Client': b.party || al.item.party || '',
                 'Chinese Commodity (中文品名)': b.chinese || al.item.chinese || '',
                 'Item Description': b.english || al.item.english || al.item.commodity || '',
@@ -700,6 +863,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                 'Main Marka': b.mainMarka || al.item.mainMarka || '',
                 'Sub Marka': b.subMarka || al.item.subMarka || '',
                 'Warehouse Origin': b.warehouse || al.item.warehouse || '',
+                'Risk Level': formatRiskCol(itRiskLvl, itRiskSc, itCargoType),
               },
             });
           }
@@ -712,10 +876,13 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
               sortMs,
               tagOrder: 999,
               receipt: String(b.receipt || ''),
+              riskLevel: bRiskLevel,
+              riskScore: bRiskScore,
               row: {
                 'Container Number': '',
                 'Shipping Line': '',
                 'Receipt / Bill No': b.receipt || '',
+                'Receipt Date': b.date || '',
                 'Party / Client': b.party || '',
                 'Chinese Commodity (中文品名)': b.chinese || '',
                 'Item Description': b.english || '',
@@ -726,6 +893,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                 'Main Marka': b.mainMarka || '',
                 'Sub Marka': b.subMarka || '',
                 'Warehouse Origin': b.warehouse || '',
+                'Risk Level': formatRiskCol(bRiskLevel, bRiskScore, bCargoType),
               },
             });
           }
@@ -742,10 +910,13 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
             sortMs: al.sortMs,
             tagOrder: pNum,
             receipt: String(al.item.receipt || ''),
+            riskLevel: al.item.riskLevel || 'LOW',
+            riskScore: al.item.riskScore ?? 15,
             row: {
               'Container Number': al.tag,
               'Shipping Line': 'MSC',
               'Receipt / Bill No': al.item.receipt || '',
+              'Receipt Date': al.item.date || '',
               'Party / Client': al.item.party || '',
               'Chinese Commodity (中文品名)': al.item.chinese || '',
               'Item Description': al.item.english || al.item.commodity || '',
@@ -756,6 +927,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
               'Main Marka': al.item.mainMarka || '',
               'Sub Marka': al.item.subMarka || '',
               'Warehouse Origin': al.item.warehouse || '',
+              'Risk Level': formatRiskCol(al.item.riskLevel, al.item.riskScore, al.item.cargoType),
             },
           });
         }
@@ -768,19 +940,12 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
         return a.receipt.localeCompare(b.receipt);
       });
 
-      const exportRows = rowRecords.map((r) => r.row);
-      const ws = XLSX.utils.json_to_sheet(exportRows.length > 0 ? exportRows : [{}], {
-        header: CONTAINER_LIST_13_HEADERS,
-      });
-      ws['!cols'] = [
-        { wch: 16 }, { wch: 14 }, { wch: 18 }, { wch: 20 }, { wch: 26 },
-        { wch: 28 }, { wch: 13 }, { wch: 17 }, { wch: 13 }, { wch: 13 },
-        { wch: 15 }, { wch: 14 }, { wch: 16 },
-      ];
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, 'Predicted_Loading_Plan');
       const whTag = targetWarehousesSet.size > 0 ? Array.from(targetWarehousesSet).join('_') : 'ALL';
-      XLSX.writeFile(wb, `Predicted_Loading_Plan_${whTag}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      await exportRiskColoredPlanExcel(
+        rowRecords.map((r) => ({ row: r.row, riskLevel: r.riskLevel, riskScore: r.riskScore })),
+        'Predicted_Loading_Plan',
+        `Predicted_Loading_Plan_${whTag}_${new Date().toISOString().slice(0, 10)}.xlsx`
+      );
     } catch (err: any) {
       setBannerMsg({ type: 'error', text: err?.message || 'Failed to download combined balance & predicted Excel' });
     }
@@ -800,7 +965,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
     }
   };
 
-  const handleDownloadPredictionExcel = (pred: any, mode: 'container_list' | 'upload' | 'detailed' = 'container_list') => {
+  const handleDownloadPredictionExcel = async (pred: any, mode: 'container_list' | 'upload' | 'detailed' = 'container_list') => {
     try {
       const items = Array.isArray(pred?.items) ? pred.items : [];
       const planTag = planTagById.get(pred._id) || 'P1';
@@ -830,37 +995,39 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
             const scale = it.plannedQty > 0 ? curQty / it.plannedQty : 0;
             const curCbm = Math.round((it.plannedCbm || 0) * scale * 1000) / 1000;
             const curWt = Math.round((it.plannedWeightKg || 0) * scale * 100) / 100;
+            const rLvl = String(it.riskLevel || 'LOW').toUpperCase();
+            const rSc = Number(it.riskScore ?? 15);
+            const rType = String(it.cargoType || 'normal').toUpperCase();
             return {
-              'Container Number': planTag,
-              'Shipping Line': 'MSC',
-              'Receipt / Bill No': it.receipt || '',
-              'Party / Client': it.party || '',
-              'Chinese Commodity (中文品名)': it.chinese || '',
-              'Item Description': it.english || it.commodity || '',
-              'Packaging': it.packaging || 'Carton',
-              'Quantity (Cartons)': curQty,
-              'Weight (KG)': curWt,
-              'Volume (CBM)': curCbm,
-              'Main Marka': it.mainMarka || '',
-              'Sub Marka': it.subMarka || '',
-              'Warehouse Origin': it.warehouse || '',
+              riskLevel: rLvl,
+              riskScore: rSc,
+              row: {
+                'Container Number': planTag,
+                'Shipping Line': 'MSC',
+                'Receipt / Bill No': it.receipt || '',
+                'Receipt Date': it.date || '',
+                'Party / Client': it.party || '',
+                'Chinese Commodity (中文品名)': it.chinese || '',
+                'Item Description': it.english || it.commodity || '',
+                'Packaging': it.packaging || 'Carton',
+                'Quantity (Cartons)': curQty,
+                'Weight (KG)': curWt,
+                'Volume (CBM)': curCbm,
+                'Main Marka': it.mainMarka || '',
+                'Sub Marka': it.subMarka || '',
+                'Warehouse Origin': it.warehouse || '',
+                'Risk Level': `${rLvl} (${rSc}) • ${rType}`,
+              },
             };
           })
-          .filter(Boolean);
+          .filter(Boolean) as Array<{ row: Record<string, any>; riskLevel: string; riskScore: number }>;
 
-        const ws = XLSX.utils.json_to_sheet(
-          listRows.length > 0 ? listRows : [{}],
-          { header: CONTAINER_LIST_13_HEADERS }
-        );
-        ws['!cols'] = [
-          { wch: 16 }, { wch: 14 }, { wch: 18 }, { wch: 20 }, { wch: 26 },
-          { wch: 28 }, { wch: 13 }, { wch: 17 }, { wch: 13 }, { wch: 13 },
-          { wch: 15 }, { wch: 14 }, { wch: 16 },
-        ];
-        const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, `Plan_${planTag}`);
         const safeAlias = targetContainerAlias.replace(/[^a-zA-Z0-9_-]/g, '_');
-        XLSX.writeFile(wb, `Predicted_${planTag}_${safeAlias}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+        await exportRiskColoredPlanExcel(
+          listRows,
+          `Plan_${planTag}`,
+          `Predicted_${planTag}_${safeAlias}_${new Date().toISOString().slice(0, 10)}.xlsx`
+        );
         return;
       }
 
@@ -1336,7 +1503,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
               <span>Configure &amp; Generate Predicted Loading Plan</span>
             </h4>
             <p className="text-[11px] text-slate-500">
-              1. Pick Warehouse &amp; Container Count • 2. Set FIFO &amp; Risk Priority (0%–100%) • 3. Click One Button to Train, Learn &amp; Predict
+              1. Pick Warehouse &amp; Container Count • 2. Set FIFO, Risk &amp; Space/Weight Priority • 3. Click One Button to Train, Learn &amp; Predict
             </p>
           </div>
 
@@ -1360,10 +1527,10 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
           </button>
         </div>
 
-        {/* Warehouse Selector + Container Count + FIFO & Risk Priority Controls */}
+        {/* Warehouse Selector + Container Count */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 bg-slate-50 rounded-xl p-3.5 border border-slate-200">
-          {/* Warehouse Buttons (col-span-4) */}
-          <div className="lg:col-span-4 space-y-1.5">
+          {/* Warehouse Buttons (col-span-6) */}
+          <div className="lg:col-span-7 space-y-1.5">
             <div className="text-[10px] font-black uppercase tracking-wider text-slate-500">
               1. Select Warehouse Name(s)
             </div>
@@ -1394,11 +1561,11 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
             </div>
           </div>
 
-          {/* Number of Containers (col-span-3) */}
-          <div className="lg:col-span-3 grid grid-cols-2 gap-2">
+          {/* Number of Containers (col-span-5) */}
+          <div className="lg:col-span-5 grid grid-cols-2 gap-3">
             <div>
               <label className="block text-[10px] font-black uppercase text-amber-700 mb-1">
-                Yiwu Plans
+                Yiwu Containers
               </label>
               <input
                 type="number"
@@ -1412,7 +1579,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
             </div>
             <div>
               <label className="block text-[10px] font-black uppercase text-blue-700 mb-1">
-                GZ Plans
+                Guangzhou Containers
               </label>
               <input
                 type="number"
@@ -1425,48 +1592,81 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
               />
             </div>
           </div>
+        </div>
 
-          {/* FIFO Priority Slider (col-span-2) */}
-          <div className="lg:col-span-2 space-y-1">
-            <div className="flex items-center justify-between text-[10px] font-black uppercase text-slate-600">
+        {/* 2. Core ML Priority Tabs: FIFO Priority | Risk Priority | Space & Weight Optimization (Always Visible + Recommended Badges) */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {/* FIFO Priority */}
+          <div className="bg-indigo-50/60 rounded-xl p-3 border border-indigo-200 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] font-black text-indigo-900">
               <span>FIFO Priority</span>
-              <span className="font-mono text-indigo-700">{Math.round(fifoWeight * 100)}%</span>
+              <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[9px] font-mono">
+                Rec: 65%
+              </span>
             </div>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={fifoWeight}
-              onChange={(e) => setFifoWeight(parseFloat(e.target.value))}
-              className="w-full accent-indigo-600"
-            />
-            <div className="flex justify-between text-[9px] text-slate-400 font-bold">
-              <span>0%</span>
-              <span>Oldest First</span>
-              <span>100%</span>
+            <div className="flex items-center space-x-2">
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={fifoWeight}
+                onChange={(e) => setFifoWeight(parseFloat(e.target.value))}
+                className="w-full accent-indigo-600"
+              />
+              <span className="font-mono text-xs font-black text-indigo-800 w-10 text-right">
+                {Math.round(fifoWeight * 100)}%
+              </span>
+            </div>
+            <div className="flex items-center gap-1 flex-wrap">
+              {[
+                { label: '0%', val: 0 },
+                { label: '50%', val: 0.5 },
+                { label: '65% Rec', val: 0.65 },
+                { label: '100% Oldest', val: 1 },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => setFifoWeight(preset.val)}
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-black border transition ${
+                    Math.abs(fifoWeight - preset.val) < 0.03
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-indigo-50'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
             </div>
           </div>
 
-          {/* Risk Priority / Max Risk Tolerance 0% - 100% (col-span-3) */}
-          <div className="lg:col-span-3 space-y-1">
-            <div className="flex items-center justify-between text-[10px] font-black uppercase text-rose-700">
-              <span>Risk Priority / Score Cap</span>
-              <span className="font-mono font-black">{Math.round(maxRiskyCbmRatio * 100)}%</span>
+          {/* Risk Priority / Cap */}
+          <div className="bg-rose-50/60 rounded-xl p-3 border border-rose-200 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] font-black text-rose-900">
+              <span>Risk Priority / Cap</span>
+              <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[9px] font-mono">
+                Rec: 30%
+              </span>
             </div>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={maxRiskyCbmRatio}
-              onChange={(e) => setMaxRiskyCbmRatio(parseFloat(e.target.value))}
-              className="w-full accent-rose-600"
-            />
+            <div className="flex items-center space-x-2">
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={maxRiskyCbmRatio}
+                onChange={(e) => setMaxRiskyCbmRatio(parseFloat(e.target.value))}
+                className="w-full accent-rose-600"
+              />
+              <span className="font-mono text-xs font-black text-rose-800 w-10 text-right">
+                {Math.round(maxRiskyCbmRatio * 100)}%
+              </span>
+            </div>
             <div className="flex items-center gap-1 flex-wrap">
               {[
                 { label: '0% Safe', val: 0 },
-                { label: '25%', val: 0.25 },
+                { label: '30% Rec', val: 0.30 },
                 { label: '50%', val: 0.5 },
                 { label: '100% Max', val: 1 },
               ].map((preset) => (
@@ -1485,12 +1685,148 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
               ))}
             </div>
           </div>
+
+          {/* Space & Weight Optimization Tab */}
+          <div className="bg-emerald-50/60 rounded-xl p-3 border border-emerald-200 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] font-black text-emerald-900">
+              <span>Space &amp; Weight Opt.</span>
+              <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-mono">
+                Rec: 50/50 Both
+              </span>
+            </div>
+            <div className="flex items-center space-x-2">
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={spaceWeightBalance}
+                onChange={(e) => setSpaceWeightBalance(parseFloat(e.target.value))}
+                className="w-full accent-emerald-600"
+              />
+              <span className="font-mono text-[10px] font-black text-emerald-800 whitespace-nowrap">
+                {Math.round((1 - spaceWeightBalance) * 100)}C/{Math.round(spaceWeightBalance * 100)}W
+              </span>
+            </div>
+            <div className="flex items-center gap-1 flex-wrap">
+              {[
+                { label: 'Max Space', val: 0 },
+                { label: '50/50 Rec', val: 0.5 },
+                { label: 'Max Weight', val: 1 },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => setSpaceWeightBalance(preset.val)}
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-black border transition ${
+                    Math.abs(spaceWeightBalance - preset.val) < 0.05
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
-        {/* Fine-Grained 40ft Container Parameters (shown inside Advanced Toggle) */}
+        {/* Always-Visible Space & Weight Target Parameters Bar (Recommended vs Required) */}
+        <div className="bg-slate-50 rounded-xl p-3 border border-slate-200 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] font-black uppercase tracking-wider text-slate-600">
+              3. Space &amp; Weight Target Specs (Recommended vs Required)
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setTargetCbm(67.7);
+                setTargetMaxPayloadKg(28000);
+                setHardMaxPayloadKg(28750);
+                setTareWeightKg(3750);
+                setMaxGrossWeightKg(32500);
+                setFifoWeight(0.65);
+                setMaxRiskyCbmRatio(0.30);
+                setSpaceWeightBalance(0.5);
+              }}
+              className="text-[10px] font-bold text-indigo-700 hover:text-indigo-900 underline"
+            >
+              Reset All to ML Recommended
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+            <div>
+              <label className="flex items-center justify-between text-[10px] font-bold text-slate-600 mb-0.5">
+                <span>Target CBM</span>
+                <span className="text-[9px] font-mono text-emerald-700">Rec: 67.7</span>
+              </label>
+              <input
+                type="number"
+                step="0.1"
+                value={targetCbm}
+                onChange={(e) => setTargetCbm(parseFloat(e.target.value) || 67.7)}
+                className="w-full px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="flex items-center justify-between text-[10px] font-bold text-slate-600 mb-0.5">
+                <span>Target Weight (KG)</span>
+                <span className="text-[9px] font-mono text-emerald-700">Rec: 28,000</span>
+              </label>
+              <input
+                type="number"
+                step="250"
+                value={targetMaxPayloadKg}
+                onChange={(e) => setTargetMaxPayloadKg(parseInt(e.target.value, 10) || 28000)}
+                className="w-full px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="flex items-center justify-between text-[10px] font-bold text-slate-600 mb-0.5">
+                <span>Max Payload (KG)</span>
+                <span className="text-[9px] font-mono text-slate-500">Rec: 28,750</span>
+              </label>
+              <input
+                type="number"
+                step="50"
+                value={hardMaxPayloadKg}
+                onChange={(e) => setHardMaxPayloadKg(parseInt(e.target.value, 10) || 28750)}
+                className="w-full px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="flex items-center justify-between text-[10px] font-bold text-slate-600 mb-0.5">
+                <span>Tare Wt (KG)</span>
+                <span className="text-[9px] font-mono text-slate-500">Rec: 3,750</span>
+              </label>
+              <input
+                type="number"
+                step="50"
+                value={tareWeightKg}
+                onChange={(e) => setTareWeightKg(parseInt(e.target.value, 10) || 3750)}
+                className="w-full px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="flex items-center justify-between text-[10px] font-bold text-slate-600 mb-0.5">
+                <span>Max Gross (KG)</span>
+                <span className="text-[9px] font-mono text-slate-500">Rec: 32,500</span>
+              </label>
+              <input
+                type="number"
+                step="100"
+                value={maxGrossWeightKg}
+                onChange={(e) => setMaxGrossWeightKg(parseInt(e.target.value, 10) || 32500)}
+                className="w-full px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-slate-900"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Fine-Grained ML Toggles (shown inside Advanced Toggle) */}
         {showAdvancedControls && (
           <div className="space-y-3 pt-2 border-t border-slate-100">
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Group Filter</label>
                 <select
@@ -1508,56 +1844,6 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                   <option value="YIWU_GROUP">Yiwu (AS-14 + YW-55)</option>
                   <option value="GUANGZHOU_GROUP">Guangzhou (RS-21)</option>
                 </select>
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Target CBM</label>
-                <input
-                  type="number"
-                  step="0.1"
-                  value={targetCbm}
-                  onChange={(e) => setTargetCbm(parseFloat(e.target.value) || 67.7)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Tare Wt (kg)</label>
-                <input
-                  type="number"
-                  step="50"
-                  value={tareWeightKg}
-                  onChange={(e) => setTareWeightKg(parseInt(e.target.value, 10) || 3750)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Target Payload (kg)</label>
-                <input
-                  type="number"
-                  step="250"
-                  value={targetMaxPayloadKg}
-                  onChange={(e) => setTargetMaxPayloadKg(parseInt(e.target.value, 10) || 28000)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Max Payload (kg)</label>
-                <input
-                  type="number"
-                  step="50"
-                  value={hardMaxPayloadKg}
-                  onChange={(e) => setHardMaxPayloadKg(parseInt(e.target.value, 10) || 28750)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Max Gross (kg)</label>
-                <input
-                  type="number"
-                  step="100"
-                  value={maxGrossWeightKg}
-                  onChange={(e) => setMaxGrossWeightKg(parseInt(e.target.value, 10) || 32500)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-mono font-bold text-slate-800"
-                />
               </div>
             </div>
 
@@ -1616,8 +1902,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-600 mt-0.5">
-                  Downloads all balance warehouse stock sorted by Warehouse Entry Date in exact 13-column format with{' '}
-                  <strong>{activeBatchPlans.map((_, idx) => `P${idx + 1}`).join(', ')}</strong> marked against allocated lots.
+                  Downloads all balance stock sorted by Receipt Date with <strong>{activeBatchPlans.map((_, idx) => `P${idx + 1}`).join(', ')}</strong> marked &amp; full <strong>Risk Color Coding</strong> (Red/Orange/Yellow/Green).
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1741,10 +2026,10 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                       type="button"
                       onClick={() => handleDownloadPredictionExcel(activePrediction, 'container_list')}
                       className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition"
-                      title="Download this single container plan in exact 13-column date-sorted format"
+                      title="Download this single container plan with Receipt Date & Risk Color Coding"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      <span>Download {planTagById.get(activePrediction._id) || 'Plan'} (13-Col)</span>
+                      <span>Download {planTagById.get(activePrediction._id) || 'Plan'} (.xlsx)</span>
                     </button>
 
                     <button
