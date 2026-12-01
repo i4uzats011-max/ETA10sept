@@ -83,10 +83,15 @@ export default function LoadingAnalyticsDashboard({
   const [containerSearch, setContainerSearch] = useState<string>('');
   const [showContainerPicker, setShowContainerPicker] = useState<boolean>(false);
 
-  // Chart dimension selectors
+  // Chart dimension selectors & Granular Parameter Threshold Filters
   const [riskBasis, setRiskBasis] = useState<BasisFilter>('all');
   const [timeMetric, setTimeMetric] = useState<TimeMetricFilter>('all');
   const [scenarioMetric, setScenarioMetric] = useState<'cbm' | 'weightKg' | 'cartons' | 'entries'>('cbm');
+  const [minSpaceUtilFilter, setMinSpaceUtilFilter] = useState<number>(0);
+  const [minWeightUtilFilter, setMinWeightUtilFilter] = useState<number>(0);
+  const [maxRiskPctFilter, setMaxRiskPctFilter] = useState<number>(100);
+  const [maxAvgDaysFilter, setMaxAvgDaysFilter] = useState<number>(365);
+  const [showThresholdFilters, setShowThresholdFilters] = useState<boolean>(true);
 
   const sectionRefs = useRef<Record<AnalyticsSectionKey, HTMLDivElement | null>>({
     'risk-analysis': null,
@@ -176,7 +181,7 @@ export default function LoadingAnalyticsDashboard({
     return warehouseInventory.filter((w) => activeWhSet.has(String(w.warehouse || '').toUpperCase()));
   }, [warehouseInventory, activeWhSet]);
 
-  // Filter Containers by Status + Selected Warehouse(s)
+  // Filter Containers by Status + Selected Warehouse(s) + Granular Parameter Thresholds
   const containersByWhAndStatus = useMemo(() => {
     return allContainers.filter((c) => {
       if (statusFilter !== 'ALL' && c.statusBucket !== statusFilter) return false;
@@ -188,9 +193,14 @@ export default function LoadingAnalyticsDashboard({
         const matches = cWhs.some((w) => activeWhSet.has(w));
         if (!matches) return false;
       }
+      if (minSpaceUtilFilter > 0 && Number(c.spaceUtilPct || 0) < minSpaceUtilFilter) return false;
+      if (minWeightUtilFilter > 0 && Number(c.weightUtilPct || 0) < minWeightUtilFilter) return false;
+      const cRiskPct = Number(c.riskAnalysis?.cbm?.combinedRiskPct ?? 0);
+      if (maxRiskPctFilter < 100 && cRiskPct > maxRiskPctFilter) return false;
+      if (maxAvgDaysFilter < 365 && Number(c.avgDaysToLoad || 0) > maxAvgDaysFilter) return false;
       return true;
     });
-  }, [allContainers, statusFilter, activeWhSet]);
+  }, [allContainers, statusFilter, activeWhSet, minSpaceUtilFilter, minWeightUtilFilter, maxRiskPctFilter, maxAvgDaysFilter]);
 
   // Final Selected Containers (empty selectedContainerIds = ALL in containersByWhAndStatus)
   const selectedContainers = useMemo(() => {
@@ -198,6 +208,39 @@ export default function LoadingAnalyticsDashboard({
     const idSet = new Set(selectedContainerIds);
     return containersByWhAndStatus.filter((c) => idSet.has(c.id));
   }, [containersByWhAndStatus, selectedContainerIds]);
+
+  // Live Real-Time Historical Benchmark Delta Comparison for Filtered Containers
+  const liveFilterBenchmarkFeedback = useMemo(() => {
+    const n = selectedContainers.length;
+    const fAvgCbm = n ? Math.round((selectedContainers.reduce((s, c) => s + Number(c.totalCbm || 0), 0) / n) * 10) / 10 : 0;
+    const fAvgWt = n ? Math.round(selectedContainers.reduce((s, c) => s + Number(c.totalWeightKg || 0), 0) / n) : 0;
+    const fAvgRisk = n
+      ? Math.round((selectedContainers.reduce((s, c) => s + Number(c.riskAnalysis?.cbm?.combinedRiskPct || 0), 0) / n) * 10) / 10
+      : 0;
+    const fAvgDays = n ? Math.round((selectedContainers.reduce((s, c) => s + Number(c.avgDaysToLoad || 0), 0) / n) * 10) / 10 : 0;
+
+    const hCbm = Number(benchmarks?.spaceAndWeight?.cbm?.avg || 0);
+    const hWt = Number(benchmarks?.spaceAndWeight?.weightKg?.avg || 0);
+    const hRisk = Number(benchmarks?.riskCap?.avg || 0);
+    const hDays = Number(benchmarks?.fifo?.avg || 0);
+
+    return {
+      filteredCount: n,
+      totalCount: allContainers.length,
+      fAvgCbm,
+      deltaCbm: Math.round((fAvgCbm - hCbm) * 10) / 10,
+      fAvgWtKg: fAvgWt,
+      deltaWtKg: fAvgWt - hWt,
+      fAvgRisk,
+      deltaRisk: Math.round((fAvgRisk - hRisk) * 10) / 10,
+      fAvgDays,
+      deltaDays: Math.round((fAvgDays - hDays) * 10) / 10,
+      hCbm,
+      hWt,
+      hRisk,
+      hDays,
+    };
+  }, [selectedContainers, allContainers.length, benchmarks]);
 
   const searchablePickerContainers = useMemo(() => {
     const q = containerSearch.trim().toUpperCase();
@@ -757,6 +800,174 @@ export default function LoadingAnalyticsDashboard({
             )}
           </div>
         </div>
+
+        {/* Granular Threshold Controls & Real-Time Historical Benchmark Delta Strip */}
+        <div className="pt-2 border-t border-white/10 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setShowThresholdFilters((v) => !v)}
+              className="text-[11px] font-black text-indigo-200 flex items-center space-x-1.5 hover:text-white"
+            >
+              <Filter className="w-3.5 h-3.5" />
+              <span>Granular Threshold Filters ({showThresholdFilters ? 'Hide' : 'Show'})</span>
+            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMinSpaceUtilFilter(Math.round(benchmarks?.spaceAndWeight?.spaceUtilPct?.avg || 95));
+                  setMinWeightUtilFilter(0);
+                  setMaxRiskPctFilter(Math.round(benchmarks?.riskCap?.avg || 25));
+                  setMaxAvgDaysFilter(365);
+                }}
+                className="px-2 py-0.5 rounded bg-emerald-600/80 hover:bg-emerald-500 text-[10px] font-black text-white"
+              >
+                Snap to Historical Avg
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMinSpaceUtilFilter(0);
+                  setMinWeightUtilFilter(0);
+                  setMaxRiskPctFilter(100);
+                  setMaxAvgDaysFilter(365);
+                }}
+                className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold text-slate-200"
+              >
+                Reset Thresholds
+              </button>
+            </div>
+          </div>
+
+          {showThresholdFilters && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <div className="bg-black/40 rounded-xl p-2.5 border border-white/10 space-y-1">
+                <div className="flex justify-between text-[10px] font-bold">
+                  <span className="text-slate-300">Min Space Util %</span>
+                  <span className="font-mono text-indigo-300">&ge; {minSpaceUtilFilter}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={minSpaceUtilFilter}
+                  onChange={(e) => setMinSpaceUtilFilter(Number(e.target.value))}
+                  className="w-full accent-indigo-400"
+                />
+                <div className="text-[9px] font-mono text-slate-400">
+                  Hist Avg: {benchmarks?.spaceAndWeight?.spaceUtilPct?.avg ?? 0}% | Med: {benchmarks?.spaceAndWeight?.spaceUtilPct?.median ?? 0}%
+                </div>
+              </div>
+
+              <div className="bg-black/40 rounded-xl p-2.5 border border-white/10 space-y-1">
+                <div className="flex justify-between text-[10px] font-bold">
+                  <span className="text-slate-300">Min Weight Util %</span>
+                  <span className="font-mono text-emerald-300">&ge; {minWeightUtilFilter}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={minWeightUtilFilter}
+                  onChange={(e) => setMinWeightUtilFilter(Number(e.target.value))}
+                  className="w-full accent-emerald-400"
+                />
+                <div className="text-[9px] font-mono text-slate-400">
+                  Hist Avg: {benchmarks?.spaceAndWeight?.weightUtilPct?.avg ?? 0}% | Mode: {benchmarks?.spaceAndWeight?.weightUtilPct?.mostFrequent ?? 0}%
+                </div>
+              </div>
+
+              <div className="bg-black/40 rounded-xl p-2.5 border border-white/10 space-y-1">
+                <div className="flex justify-between text-[10px] font-bold">
+                  <span className="text-slate-300">Max Risk Cap %</span>
+                  <span
+                    className={`font-mono font-black ${
+                      maxRiskPctFilter <= (benchmarks?.riskCap?.avg || 25) ? 'text-emerald-300' : 'text-rose-300'
+                    }`}
+                  >
+                    &le; {maxRiskPctFilter}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={maxRiskPctFilter}
+                  onChange={(e) => setMaxRiskPctFilter(Number(e.target.value))}
+                  className="w-full accent-rose-400"
+                />
+                <div className="text-[9px] font-mono text-slate-400">
+                  Hist Avg Risk: {benchmarks?.riskCap?.avg ?? 0}% | Med: {benchmarks?.riskCap?.median ?? 0}%
+                </div>
+              </div>
+
+              <div className="bg-black/40 rounded-xl p-2.5 border border-white/10 space-y-1">
+                <div className="flex justify-between text-[10px] font-bold">
+                  <span className="text-slate-300">Max Avg Load Days</span>
+                  <span className="font-mono text-amber-300">{maxAvgDaysFilter >= 365 ? 'ALL' : `≤ ${maxAvgDaysFilter}d`}</span>
+                </div>
+                <input
+                  type="range"
+                  min={3}
+                  max={365}
+                  step={1}
+                  value={maxAvgDaysFilter}
+                  onChange={(e) => setMaxAvgDaysFilter(Number(e.target.value))}
+                  className="w-full accent-amber-400"
+                />
+                <div className="text-[9px] font-mono text-slate-400">
+                  Hist FIFO Mean: {benchmarks?.fifo?.avg ?? 0}d | Med: {benchmarks?.fifo?.median ?? 0}d
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Real-Time Filtered Metrics vs Historical Benchmark Delta Feedback */}
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[10px] font-mono bg-black/50 rounded-xl p-2.5 border border-white/10">
+            <div>
+              <span className="text-slate-400">Matched Containers: </span>
+              <strong className="text-white">
+                {liveFilterBenchmarkFeedback.filteredCount} / {liveFilterBenchmarkFeedback.totalCount}
+              </strong>
+            </div>
+            <div>
+              <span className="text-slate-400">Avg CBM: </span>
+              <strong className={Math.abs(liveFilterBenchmarkFeedback.deltaCbm) <= 5 ? 'text-emerald-300' : 'text-amber-300'}>
+                {liveFilterBenchmarkFeedback.fAvgCbm}m³ ({liveFilterBenchmarkFeedback.deltaCbm >= 0 ? '+' : ''}
+                {liveFilterBenchmarkFeedback.deltaCbm} vs {liveFilterBenchmarkFeedback.hCbm})
+              </strong>
+            </div>
+            <div>
+              <span className="text-slate-400">Avg Weight: </span>
+              <strong className="text-cyan-300">
+                {(liveFilterBenchmarkFeedback.fAvgWtKg / 1000).toFixed(1)}t ({liveFilterBenchmarkFeedback.deltaWtKg >= 0 ? '+' : ''}
+                {(liveFilterBenchmarkFeedback.deltaWtKg / 1000).toFixed(1)}t)
+              </strong>
+            </div>
+            <div>
+              <span className="text-slate-400">Filtered Risk %: </span>
+              <strong
+                className={
+                  liveFilterBenchmarkFeedback.fAvgRisk <= liveFilterBenchmarkFeedback.hRisk ? 'text-emerald-300' : 'text-rose-400'
+                }
+              >
+                {liveFilterBenchmarkFeedback.fAvgRisk}% ({liveFilterBenchmarkFeedback.deltaRisk >= 0 ? '+' : ''}
+                {liveFilterBenchmarkFeedback.deltaRisk}% vs Avg {liveFilterBenchmarkFeedback.hRisk}%)
+              </strong>
+            </div>
+            <div>
+              <span className="text-slate-400">Avg Load Days: </span>
+              <strong className={liveFilterBenchmarkFeedback.fAvgDays <= liveFilterBenchmarkFeedback.hDays ? 'text-emerald-300' : 'text-amber-300'}>
+                {liveFilterBenchmarkFeedback.fAvgDays}d ({liveFilterBenchmarkFeedback.deltaDays >= 0 ? '+' : ''}
+                {liveFilterBenchmarkFeedback.deltaDays}d vs {liveFilterBenchmarkFeedback.hDays}d)
+              </strong>
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* SECTION 1: RISK OF GOODS PIE CHARTS (Weight Wise, CBM Wise, CTN Wise, Mix + Warehouse & Container Pickers) */}
@@ -1182,6 +1393,7 @@ export default function LoadingAnalyticsDashboard({
             )}
           </div>
         </div>
+
       </div>
 
       {/* SECTION 4: RECEIPT DATE -> LOADING DATE TIME ANALYSIS (MIN, AVG, MAX FOR ENTRIES, CBM, WEIGHT, CTN) */}

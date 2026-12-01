@@ -14,6 +14,7 @@ import {
 } from '@/lib/tfLoadingPlanOptimizer';
 import { parseMetricNumber, calculateReceiptBalance } from '@/lib/metricUtils';
 import {
+  canonicalizeMlWarehouseName,
   CargoTypeNormalized,
   evaluateItemCustomsRisk,
   FORTY_FT_SPECS,
@@ -39,6 +40,7 @@ export interface IPredictLoadingPlanOptions {
   riskSplitEnabled?: boolean;
   maxRiskyCbmRatio?: number;
   mandatoryParties?: string[]; // Customer/Party names locked to be loaded first compulsorily
+  mandatoryReceiptIds?: string[]; // Exact WarehouseReceipt IDs or receipt numbers locked to load first
   containersPerGroup?: number; // exact number of containers user wants (1..10)
   createdBy?: string;
 }
@@ -575,7 +577,7 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
 
       bump(typeStats, evalRes.cargoType, frac, age);
       bump(catStats, evalRes.itemCategory, frac, age);
-      bump(whStats, String(s.warehouse || c.warehouse || 'UNKNOWN').toUpperCase(), frac, age);
+      bump(whStats, canonicalizeMlWarehouseName(s.warehouse || c.warehouse || 'UNKNOWN') || 'UNKNOWN', frac, age);
       const mk = String(s.mainMarka || 'GENERIC').toUpperCase().trim().slice(0, 24);
       bump(markaStats, mk, frac, age);
       const pKey = String(s.party || 'GENERAL PARTY').toUpperCase().trim().slice(0, 32);
@@ -645,7 +647,7 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
     if (remQ <= 0) continue;
     bump(typeStats, evalRes.cargoType, 0, null, false);
     bump(catStats, evalRes.itemCategory, 0, null, false);
-    bump(whStats, String(r.warehouse || 'UNKNOWN').toUpperCase(), 0, null, false);
+    bump(whStats, canonicalizeMlWarehouseName(r.warehouse || 'UNKNOWN') || 'UNKNOWN', 0, null, false);
     const mk = String(r.mainMarka || 'GENERIC').toUpperCase().trim().slice(0, 24);
     bump(markaStats, mk, 0, null, false);
     const pKey = String(r.party || 'GENERAL PARTY').toUpperCase().trim().slice(0, 32);
@@ -996,7 +998,7 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
     }
 
     const idStr = String(r._id);
-    const rWh = String(r.warehouse || '').trim();
+    const rWh = canonicalizeMlWarehouseName(r.warehouse || '');
     const cityHint = whCityMap.get(rWh.toUpperCase()) || '';
     const whGroup = resolveWarehouseGroup(rWh, cityHint);
     const gk = `${whGroup.groupKey}___${String(r.receipt || '').trim().toUpperCase()}`;
@@ -1385,10 +1387,13 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
   // Filter by exact selected warehouses if user picked specific warehouse names
   const selectedWhSet =
     Array.isArray(options.selectedWarehouses) && options.selectedWarehouses.length > 0
-      ? new Set(options.selectedWarehouses.map((w) => w.trim().toUpperCase()).filter(Boolean))
+      ? new Set(options.selectedWarehouses.map((w) => canonicalizeMlWarehouseName(w)).filter(Boolean))
       : null;
   const mandatoryPartySet = new Set(
     (options.mandatoryParties || []).map((p) => String(p || '').toUpperCase().trim()).filter(Boolean)
+  );
+  const mandatoryReceiptSet = new Set(
+    (options.mandatoryReceiptIds || []).map((r) => String(r || '').toUpperCase().trim()).filter(Boolean)
   );
 
   const filteredCandidates = selectedWhSet
@@ -1469,7 +1474,11 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
 
           for (const cand of remainingPool) {
             if (cand.availableQty <= 0 || chosenReceiptSet.has(cand.receiptId)) continue;
-            const isMandatoryCustomer = mandatoryPartySet.has(String(cand.party || '').toUpperCase().trim());
+            const isMandatoryReceipt =
+              mandatoryReceiptSet.has(String(cand.receiptId || '').toUpperCase().trim()) ||
+              mandatoryReceiptSet.has(String(cand.receipt || '').toUpperCase().trim());
+            const isMandatoryCustomer =
+              isMandatoryReceipt || mandatoryPartySet.has(String(cand.party || '').toUpperCase().trim());
 
             // Check customs container concentration limits (bypassed only if user explicitly marked customer compulsory)
             if (!isMandatoryCustomer) {
@@ -1613,7 +1622,7 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
             const customerVelocityBonus = cand.customerVelocityScore * customerVelocityWeight * 0.45;
             const anomalyPenalty = cand.anomalyScore >= 50 ? -0.22 : cand.anomalyDetected ? -0.06 : 0;
 
-            const mandatoryCustomerBonus = isMandatoryCustomer ? 50.0 : 0;
+            const mandatoryCustomerBonus = isMandatoryReceipt ? 60.0 : isMandatoryCustomer ? 50.0 : 0;
 
             const score =
               mandatoryCustomerBonus +
@@ -1644,7 +1653,8 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
               bestGnnAff = gnnAff;
 
               const reasons: string[] = [];
-              if (isMandatoryCustomer) reasons.push(`★ COMPULSORY CUSTOMER (${cand.party})`);
+              if (isMandatoryReceipt) reasons.push(`★ COMPULSORY RECEIPT #${cand.receipt}`);
+              else if (isMandatoryCustomer) reasons.push(`★ COMPULSORY CUSTOMER (${cand.party})`);
               if (cand.fifoRank <= 15) reasons.push(`FIFO #${cand.fifoRank} (${cand.fifoAgeDays}d in WH)`);
               if (cand.isAlreadyPartial) reasons.push('Carry-forward partial balance');
               if (cand.customerVelocityScore >= 0.62) reasons.push('Fast-moving customer');

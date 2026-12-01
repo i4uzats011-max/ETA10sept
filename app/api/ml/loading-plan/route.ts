@@ -26,7 +26,7 @@ import {
   buildFullLoadingAnalytics,
   computeHistoricalParamBenchmarks,
 } from '@/lib/loadingAnalyticsService';
-import { evaluateItemCustomsRisk, resolveWarehouseGroup } from '@/lib/customsRulesEngine';
+import { canonicalizeMlWarehouseName, evaluateItemCustomsRisk, resolveWarehouseGroup } from '@/lib/customsRulesEngine';
 
 const execFileAsync = promisify(execFile);
 
@@ -211,7 +211,7 @@ export async function GET(req: NextRequest) {
           container: containerDoc?.container || trainedContainer,
           containerNumber: containerDoc?.containerNumber || '',
           shippingLine: containerDoc?.shippingLine || '',
-          warehouse: containerDoc?.warehouse || items[0]?.warehouse || '',
+          warehouse: canonicalizeMlWarehouseName(containerDoc?.warehouse || items[0]?.warehouse || ''),
           warehouseGroup: whGroup.groupKey,
           groupLabel: whGroup.label,
           loadingDate: containerDoc?.loadingDate || containerDoc?.startDate || '',
@@ -257,7 +257,7 @@ export async function GET(req: NextRequest) {
           container: c.container,
           containerNumber: c.containerNumber || '',
           shippingLine: c.shippingLine || '',
-          warehouse: c.warehouse || '',
+          warehouse: canonicalizeMlWarehouseName(c.warehouse || ''),
           warehouseGroup: resolveWarehouseGroup(c.warehouse || '').groupKey,
           loadingDate: c.loadingDate || c.startDate || '',
           planStatus: c.planStatus || (c.isDelivered ? 'Delivered' : 'Planning'),
@@ -431,7 +431,7 @@ export async function GET(req: NextRequest) {
         container: c.container,
         containerNumber: c.containerNumber || '',
         shippingLine: c.shippingLine || '',
-        warehouse: c.warehouse,
+        warehouse: canonicalizeMlWarehouseName(c.warehouse || ''),
         warehouseGroup: resolveWarehouseGroup(c.warehouse || '').groupKey,
         loadingDate: c.loadingDate || '',
         planStatus: c.planStatus || 'Planning',
@@ -523,6 +523,7 @@ export async function POST(req: NextRequest) {
         riskSplitEnabled: body.riskSplitEnabled !== undefined ? Boolean(body.riskSplitEnabled) : true,
         maxRiskyCbmRatio: body.maxRiskyCbmRatio !== undefined ? Number(body.maxRiskyCbmRatio) : undefined,
         mandatoryParties: Array.isArray(body.mandatoryParties) ? body.mandatoryParties : undefined,
+        mandatoryReceiptIds: Array.isArray(body.mandatoryReceiptIds) ? body.mandatoryReceiptIds : undefined,
         containersPerGroup: body.containersPerGroup !== undefined ? Number(body.containersPerGroup) : 2,
         createdBy: user?.username || 'admin',
       });
@@ -626,7 +627,10 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'No cargo items to load in this plan.' }, { status: 400 });
       }
 
-      const primaryWh = pred.warehouseGroup === 'YIWU_GROUP' ? 'Yiwu' : pred.warehouses?.[0] || 'RS-21';
+      const primaryWh =
+        pred.warehouseGroup === 'YIWU_GROUP'
+          ? 'Yiwu'
+          : canonicalizeMlWarehouseName(pred.warehouses?.[0] || 'RS-21') || 'RS-21';
       const newContainer = await Container.create({
         container: cleanAlias,
         planNumber: cleanAlias,

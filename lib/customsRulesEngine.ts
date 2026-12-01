@@ -36,10 +36,30 @@ export interface IWarehouseGroupInfo {
   portOfLoading: string;
 }
 
+export function canonicalizeMlWarehouseName(warehouseName?: string): string {
+  const raw = String(warehouseName || '').trim();
+  if (!raw) return '';
+  const upper = raw.toUpperCase();
+  if (
+    upper.includes('RS-21') ||
+    upper.includes('RS21') ||
+    upper.includes('GUANGZHOU') ||
+    upper.includes('NANSHA') ||
+    upper === 'GZ' ||
+    raw.includes('广州') ||
+    raw.includes('九边')
+  ) {
+    return 'RS-21';
+  }
+  if (upper.includes('AS-14') || upper.includes('AS14')) return 'AS-14';
+  if (upper.includes('YW-55') || upper.includes('YW55')) return 'YW-55';
+  return upper;
+}
+
 /**
  * Warehouse Group Resolver:
  * - YIWU_GROUP: AS-14 & YW-55 (and Yiwu) are both in Yiwu, so their cargo CAN share one container plan.
- * - GUANGZHOU_GROUP: RS-21 (and Guangzhou/GZ) is far from Yiwu in Guangzhou, so RS-21 gets its own separate container plan(s).
+ * - GUANGZHOU_GROUP: RS-21 (and Guangzhou/GZ) is one unified warehouse in Guangzhou, getting its own separate container plan(s).
  */
 export function resolveWarehouseGroup(warehouseName: string, cityHint?: string): IWarehouseGroupInfo {
   const upper = String(warehouseName || '').toUpperCase().trim();

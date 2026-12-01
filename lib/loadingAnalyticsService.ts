@@ -4,7 +4,7 @@ import EtaTrainingSnapshot from '@/models/EtaTrainingSnapshot';
 import LoadingPlanPrediction from '@/models/LoadingPlanPrediction';
 import { parseMetricNumber } from '@/lib/metricUtils';
 import { computeContainerStatus } from '@/lib/containerStatus';
-import { evaluateItemCustomsRisk, resolveWarehouseGroup } from '@/lib/customsRulesEngine';
+import { canonicalizeMlWarehouseName, evaluateItemCustomsRisk, resolveWarehouseGroup } from '@/lib/customsRulesEngine';
 import { buildEnrichedUnloadedStock } from '@/lib/loadingPlanMlEngine';
 
 export type RiskTierKey = 'veryRisky' | 'risky' | 'normal' | 'safe';
@@ -139,21 +139,44 @@ export function formatTierPercentages(bucket: TierBucket) {
   };
 }
 
-function calcSummaryStats(values: number[], decimals = 1) {
+function calcSummaryStats(values: number[], decimals = 1, binStep = 1) {
   if (!values.length) {
-    return { count: 0, avg: 0, stdDev: 0, min: 0, minCount: 0, max: 0, maxCount: 0 };
+    return {
+      count: 0,
+      avg: 0,
+      median: 0,
+      stdDev: 0,
+      min: 0,
+      minCount: 0,
+      mostFrequent: 0,
+      mostFrequentCount: 0,
+      max: 0,
+      maxCount: 0,
+    };
   }
   const factor = Math.pow(10, decimals);
   const round = (n: number) => Math.round(n * factor) / factor;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const median = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
   const mean = values.reduce((a, b) => a + b, 0) / values.length;
   const variance =
     values.length > 1 ? values.reduce((a, b) => a + (b - mean) ** 2, 0) / values.length : 0;
   const stdDev = Math.sqrt(variance);
-  let min = values[0];
-  let max = values[0];
+  const min = sorted[0];
+  const max = sorted[sorted.length - 1];
+  const binCounts = new Map<number, number>();
   for (const v of values) {
-    if (v < min) min = v;
-    if (v > max) max = v;
+    const binned = binStep > 0 ? Math.round(v / binStep) * binStep : round(v);
+    binCounts.set(binned, (binCounts.get(binned) || 0) + 1);
+  }
+  let mostFrequent = values[0];
+  let mostFrequentCount = 0;
+  for (const [val, cnt] of binCounts.entries()) {
+    if (cnt > mostFrequentCount) {
+      mostFrequentCount = cnt;
+      mostFrequent = val;
+    }
   }
   // Tolerance for float min/max matching (e.g. 0.5 for CBM / integers)
   const tol = decimals === 0 ? 0 : 1 / factor;
@@ -162,9 +185,12 @@ function calcSummaryStats(values: number[], decimals = 1) {
   return {
     count: values.length,
     avg: round(mean),
+    median: round(median),
     stdDev: round(stdDev),
     min: round(min),
     minCount,
+    mostFrequent: round(mostFrequent),
+    mostFrequentCount,
     max: round(max),
     maxCount,
   };
@@ -224,7 +250,7 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
 
     const ldStr = String(c.loadingDate || c.startDate || '').slice(0, 10);
     const ldMs = /^\d{4}-\d{2}-\d{2}$/.test(ldStr) ? new Date(ldStr + 'T00:00:00Z').getTime() : NaN;
-    const whKey = String(c.warehouse || 'UNKNOWN').toUpperCase().trim() || 'UNKNOWN';
+    const whKey = canonicalizeMlWarehouseName(c.warehouse || 'UNKNOWN') || 'UNKNOWN';
     if (!perWh[whKey]) {
       perWh[whKey] = { cbm: [], weightKg: [], spacePct: [], weightPct: [], riskPct: [], fifoDays: [] };
     }
@@ -261,7 +287,7 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
         const diff = Math.round((sLdMs - recMs) / 86400000);
         if (diff >= 0 && diff <= 365) {
           allFifoDays.push(diff);
-          const sWh = String(s.warehouse || whKey).toUpperCase().trim() || whKey;
+          const sWh = canonicalizeMlWarehouseName(s.warehouse || whKey) || whKey;
           if (!perWh[sWh]) {
             perWh[sWh] = { cbm: [], weightKg: [], spacePct: [], weightPct: [], riskPct: [], fifoDays: [] };
           }
@@ -292,12 +318,12 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
     }
   }
 
-  const cbmStats = calcSummaryStats(allCbm, 1);
-  const wtStats = calcSummaryStats(allWeightKg, 0);
-  const spacePctStats = calcSummaryStats(allSpacePct, 1);
-  const weightPctStats = calcSummaryStats(allWeightPct, 1);
-  const riskPctStats = calcSummaryStats(allRiskPct, 1);
-  const fifoStats = calcSummaryStats(allFifoDays, 1);
+  const cbmStats = calcSummaryStats(allCbm, 1, 1);
+  const wtStats = calcSummaryStats(allWeightKg, 0, 500);
+  const spacePctStats = calcSummaryStats(allSpacePct, 1, 2);
+  const weightPctStats = calcSummaryStats(allWeightPct, 1, 2);
+  const riskPctStats = calcSummaryStats(allRiskPct, 1, 5);
+  const fifoStats = calcSummaryStats(allFifoDays, 1, 1);
 
   // Fast-moving customers from modelState.featureWeights.partyLoadRates
   const partyRatesRaw: Record<string, any> = modelState?.featureWeights?.partyLoadRates || {};
@@ -311,7 +337,7 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
     .filter((p) => p.sampleCount >= 2);
 
   const loadRateVals = partyEntries.map((p) => p.loadRatePct);
-  const partyRateStats = calcSummaryStats(loadRateVals, 1);
+  const partyRateStats = calcSummaryStats(loadRateVals, 1, 5);
   const topFastParties = [...partyEntries]
     .sort((a, b) => b.loadRatePct - a.loadRatePct || b.sampleCount - a.sampleCount)
     .slice(0, 6);
@@ -321,16 +347,16 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
     .map(([wh, d]) => ({
       warehouse: wh,
       containersCount: d.cbm.length,
-      cbm: calcSummaryStats(d.cbm, 1),
-      weightKg: calcSummaryStats(d.weightKg, 0),
-      spaceUtilPct: calcSummaryStats(d.spacePct, 1),
-      weightUtilPct: calcSummaryStats(d.weightPct, 1),
-      riskPct: calcSummaryStats(d.riskPct, 1),
-      fifoDays: calcSummaryStats(d.fifoDays, 1),
+      cbm: calcSummaryStats(d.cbm, 1, 1),
+      weightKg: calcSummaryStats(d.weightKg, 0, 500),
+      spaceUtilPct: calcSummaryStats(d.spacePct, 1, 2),
+      weightUtilPct: calcSummaryStats(d.weightPct, 1, 2),
+      riskPct: calcSummaryStats(d.riskPct, 1, 5),
+      fifoDays: calcSummaryStats(d.fifoDays, 1, 1),
     }))
     .sort((a, b) => b.containersCount - a.containersCount);
 
-  // Historical recommended defaults derived from real operational averages
+  // Historical recommended defaults derived from real operational averages, minimums, and most-frequent (mode) values
   const defaultSpaceUtilPct = spacePctStats.avg > 30 ? Math.max(60, Math.min(101, Math.round(spacePctStats.avg))) : 100;
   const defaultWeightUtilPct = weightPctStats.avg > 25 ? Math.max(50, Math.min(103, Math.round(weightPctStats.avg))) : 100;
   const defaultTargetCbm = Math.round(68.0 * (defaultSpaceUtilPct / 100) * 10) / 10;
@@ -346,6 +372,66 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
   const defaultFifoWeight = fifoStats.stdDev >= 5 ? 0.7 : 0.65;
   const defaultCustomerVelocityWeight =
     partyRateStats.avg > 0 ? Math.max(0.2, Math.min(0.6, Math.round((partyRateStats.avg / 200) * 20) / 20)) : 0.35;
+
+  const minSpacePct = spacePctStats.min > 10 ? Math.max(40, Math.min(100, Math.round(spacePctStats.min))) : 60;
+  const minWeightPct = weightPctStats.min > 10 ? Math.max(30, Math.min(100, Math.round(weightPctStats.min))) : 50;
+  const modeSpacePct = spacePctStats.mostFrequent > 30 ? Math.max(60, Math.min(101, Math.round(spacePctStats.mostFrequent))) : defaultSpaceUtilPct;
+  const modeWeightPct = weightPctStats.mostFrequent > 20 ? Math.max(50, Math.min(103, Math.round(weightPctStats.mostFrequent))) : defaultWeightUtilPct;
+
+  const minimumDefaults = {
+    spaceUtilizationPct: minSpacePct,
+    weightUtilizationPct: minWeightPct,
+    targetCbm: Math.round(68.0 * (minSpacePct / 100) * 10) / 10,
+    targetMaxPayloadKg: Math.round(28000 * (minWeightPct / 100)),
+    fifoWeight: 0.35,
+    maxRiskyCbmRatio: Math.max(0, Math.min(0.5, Math.round((riskPctStats.min / 100) * 20) / 20)),
+    customerVelocityWeight: Math.max(0, Math.min(0.5, Math.round((partyRateStats.min / 200) * 20) / 20)),
+    spaceWeightBalance: 0.25,
+  };
+
+  const mostFrequentDefaults = {
+    spaceUtilizationPct: modeSpacePct,
+    weightUtilizationPct: modeWeightPct,
+    targetCbm: Math.round(68.0 * (modeSpacePct / 100) * 10) / 10,
+    targetMaxPayloadKg: Math.round(28000 * (modeWeightPct / 100)),
+    fifoWeight: fifoStats.mostFrequent <= 5 ? 0.8 : 0.65,
+    maxRiskyCbmRatio: Math.max(0.05, Math.min(0.7, Math.round((riskPctStats.mostFrequent / 100) * 20) / 20)),
+    customerVelocityWeight: Math.max(0.15, Math.min(0.85, Math.round((partyRateStats.mostFrequent / 120) * 20) / 20)),
+    spaceWeightBalance:
+      modeSpacePct + modeWeightPct > 0
+        ? Math.max(0.2, Math.min(0.8, Math.round((modeWeightPct / (modeSpacePct + modeWeightPct)) * 20) / 20))
+        : 0.5,
+  };
+
+  const medianSpacePct = spacePctStats.median > 30 ? Math.max(60, Math.min(101, Math.round(spacePctStats.median))) : defaultSpaceUtilPct;
+  const medianWeightPct = weightPctStats.median > 20 ? Math.max(50, Math.min(103, Math.round(weightPctStats.median))) : defaultWeightUtilPct;
+  const maxSpacePct = spacePctStats.max > 30 ? Math.max(60, Math.min(101, Math.round(spacePctStats.max))) : 100;
+  const maxWeightPct = weightPctStats.max > 20 ? Math.max(50, Math.min(103, Math.round(weightPctStats.max))) : 100;
+
+  const medianDefaults = {
+    spaceUtilizationPct: medianSpacePct,
+    weightUtilizationPct: medianWeightPct,
+    targetCbm: Math.round(68.0 * (medianSpacePct / 100) * 10) / 10,
+    targetMaxPayloadKg: Math.round(28000 * (medianWeightPct / 100)),
+    fifoWeight: 0.65,
+    maxRiskyCbmRatio: Math.max(0.05, Math.min(0.65, Math.round((riskPctStats.median / 100) * 20) / 20)),
+    customerVelocityWeight: partyRateStats.median > 0 ? Math.max(0.15, Math.min(0.75, Math.round((partyRateStats.median / 150) * 20) / 20)) : 0.35,
+    spaceWeightBalance:
+      medianSpacePct + medianWeightPct > 0
+        ? Math.max(0.25, Math.min(0.75, Math.round((medianWeightPct / (medianSpacePct + medianWeightPct)) * 20) / 20))
+        : 0.5,
+  };
+
+  const maxDefaults = {
+    spaceUtilizationPct: maxSpacePct,
+    weightUtilizationPct: maxWeightPct,
+    targetCbm: Math.round(68.0 * (maxSpacePct / 100) * 10) / 10,
+    targetMaxPayloadKg: Math.round(28000 * (maxWeightPct / 100)),
+    fifoWeight: 0.95,
+    maxRiskyCbmRatio: Math.max(0.25, Math.min(1.0, Math.round((riskPctStats.max / 100) * 20) / 20)),
+    customerVelocityWeight: partyRateStats.max > 0 ? Math.max(0.5, Math.min(1.0, Math.round((partyRateStats.max / 100) * 20) / 20)) : 0.85,
+    spaceWeightBalance: 0.75,
+  };
 
   const alerts: string[] = [];
   if (cbmStats.count > 0) {
@@ -400,6 +486,10 @@ export async function computeHistoricalParamBenchmarks(modelState: any) {
       customerVelocityWeight: defaultCustomerVelocityWeight,
       spaceWeightBalance: defaultSpaceWeightBalance,
     },
+    medianDefaults,
+    minimumDefaults,
+    mostFrequentDefaults,
+    maxDefaults,
     alerts,
   };
 }
@@ -485,7 +575,7 @@ export async function buildFullLoadingAnalytics(modelState: any) {
   };
 
   for (const c of candidates) {
-    const whName = String(c.warehouse || 'UNKNOWN').toUpperCase().trim() || 'UNKNOWN';
+    const whName = canonicalizeMlWarehouseName(c.warehouse || 'UNKNOWN') || 'UNKNOWN';
     if (whName === 'UNKNOWN') continue;
     const wObj = ensureWh(whName, c.warehouseGroup);
     const tier = classifyFourRiskTier(c.riskScore, c.cargoType, c.riskLevel);
@@ -750,7 +840,7 @@ export async function buildFullLoadingAnalytics(modelState: any) {
       id: `DB:${c.container}`,
       container: c.container,
       containerNumber: c.containerNumber || '',
-      warehouse: String(c.warehouse || '').toUpperCase().trim() || 'UNKNOWN',
+      warehouse: canonicalizeMlWarehouseName(c.warehouse || '') || 'UNKNOWN',
       warehouseGroup: resolveWarehouseGroup(c.warehouse || '').groupKey,
       statusBucket,
       rawStatus: liveStatus || c.planStatus || c.status || statusBucket,
@@ -844,7 +934,12 @@ export async function buildFullLoadingAnalytics(modelState: any) {
       id: `PRED:${p._id}`,
       container: `${p.suggestedPlanAlias} (P${idx + 1})`,
       containerNumber: '',
-      warehouse: (p.warehouses || []).join(', ') || p.warehouseGroup,
+      warehouse:
+        Array.isArray(p.warehouses) && p.warehouses.length > 0
+          ? Array.from(new Set(p.warehouses.map((w: string) => canonicalizeMlWarehouseName(w)).filter(Boolean))).join(', ')
+          : p.warehouseGroup === 'GUANGZHOU_GROUP'
+          ? 'RS-21'
+          : 'AS-14, YW-55',
       warehouseGroup: p.warehouseGroup,
       statusBucket: 'Predicted',
       rawStatus: 'Predicted Plan',

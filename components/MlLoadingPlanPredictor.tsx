@@ -56,6 +56,281 @@ async function safeParseJson(res: Response): Promise<any> {
   }
 }
 
+interface HistoricalParameterScaleCardProps {
+  title: string;
+  value: number;
+  scaleMin: number;
+  scaleMax: number;
+  step: number;
+  unit: string;
+  histMin: number;
+  histMinCount?: number;
+  histAvg: number;
+  histMedian: number;
+  histMode: number;
+  histModeCount?: number;
+  histMax: number;
+  histStdDev: number;
+  isRiskReverse?: boolean;
+  displayValue?: string;
+  onChange: (val: number) => void;
+  onPresetClick: (mode: 'min' | 'histAvg' | 'median' | 'mode' | 'max', val: number) => void;
+  onOpenHelp: () => void;
+  onOpenChart?: () => void;
+}
+
+function HistoricalParameterScaleCard({
+  title,
+  value,
+  scaleMin,
+  scaleMax,
+  step,
+  unit,
+  histMin,
+  histMinCount,
+  histAvg,
+  histMedian,
+  histMode,
+  histModeCount,
+  histMax,
+  histStdDev,
+  isRiskReverse = false,
+  displayValue,
+  onChange,
+  onPresetClick,
+  onOpenHelp,
+  onOpenChart,
+}: HistoricalParameterScaleCardProps) {
+  const span = Math.max(0.0001, scaleMax - scaleMin);
+  const toPct = (v: number) => Math.max(0, Math.min(100, ((v - scaleMin) / span) * 100));
+
+  const curPos = toPct(value);
+  const avgPos = toPct(histAvg);
+  const medPos = toPct(histMedian);
+  const modePos = toPct(histMode);
+  const minPos = toPct(histMin);
+  const maxPos = toPct(histMax);
+  const bandLeft = toPct(histAvg - Math.max(0.1, histStdDev));
+  const bandRight = toPct(histAvg + Math.max(0.1, histStdDev));
+
+  const deltaAvg = Math.round((value - histAvg) * 10) / 10;
+  const effStd = Math.max(unit === '%' ? 5 : 1, histStdDev);
+  const zScore = Math.round((Math.abs(value - histAvg) / effStd) * 100) / 100;
+  const errMarginReductionPct = Math.max(0, Math.min(100, Math.round((1 - Math.min(2, zScore) / 2) * 100)));
+  const distToMin = Math.round((value - histMin) * 10) / 10;
+  const distToMax = Math.round((histMax - value) * 10) / 10;
+
+  // Dynamic visual color coding: neutral black base by default, turns green/cyan/amber/red dynamically!
+  let cardTone = 'bg-slate-950 border-slate-800 text-white';
+  let statusBadgeTone = 'bg-slate-800 text-slate-200 border-slate-700';
+  let pointerTone = 'bg-white border-slate-950';
+  let statusText = 'Custom Setting';
+
+  if (isRiskReverse) {
+    if (value <= histAvg + 0.5) {
+      cardTone = 'bg-slate-950 border-emerald-500 ring-1 ring-emerald-500/40 text-white';
+      statusBadgeTone = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
+      pointerTone = 'bg-emerald-400 border-slate-950';
+      statusText = value <= histMin + 1 ? '✓ Lowest Risk Safe' : '✓ Safe ≤ Hist Avg';
+    } else if (value <= histAvg + effStd) {
+      cardTone = 'bg-slate-950 border-amber-500 ring-1 ring-amber-500/40 text-white';
+      statusBadgeTone = 'bg-amber-500/20 text-amber-300 border-amber-500/40';
+      pointerTone = 'bg-amber-400 border-slate-950';
+      statusText = `⚠ +${deltaAvg}${unit} Above Avg Risk`;
+    } else {
+      cardTone = 'bg-slate-950 border-rose-500 ring-2 ring-rose-500/50 text-white';
+      statusBadgeTone = 'bg-rose-500/25 text-rose-300 border-rose-500/50';
+      pointerTone = 'bg-rose-500 border-slate-950';
+      statusText = `🚨 Exceeds Avg + σ Risk (+${deltaAvg}${unit})`;
+    }
+  } else if (Math.abs(value - histAvg) <= Math.max(2, effStd * 0.25)) {
+    cardTone = 'bg-slate-950 border-emerald-500 ring-1 ring-emerald-500/40 text-white';
+    statusBadgeTone = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
+    pointerTone = 'bg-emerald-400 border-slate-950';
+    statusText = `✓ Near Mean (${errMarginReductionPct}% σ Fit)`;
+  } else if (Math.abs(value - histMode) <= Math.max(2, effStd * 0.2)) {
+    cardTone = 'bg-slate-950 border-cyan-400 ring-1 ring-cyan-400/40 text-white';
+    statusBadgeTone = 'bg-cyan-500/20 text-cyan-300 border-cyan-400/40';
+    pointerTone = 'bg-cyan-400 border-slate-950';
+    statusText = `★ Mode Peak (${histModeCount || 1}× Occurred)`;
+  } else if (Math.abs(value - histMin) <= Math.max(2, step * 1.5)) {
+    cardTone = 'bg-slate-950 border-amber-500 ring-1 ring-amber-500/35 text-white';
+    statusBadgeTone = 'bg-amber-500/20 text-amber-300 border-amber-500/40';
+    pointerTone = 'bg-amber-400 border-slate-950';
+    statusText = `▼ Near Historical Min (${histMinCount || 1}×)`;
+  } else if (zScore <= 1) {
+    cardTone = 'bg-slate-950 border-sky-500/80 ring-1 ring-sky-500/30 text-white';
+    statusBadgeTone = 'bg-sky-500/20 text-sky-300 border-sky-500/40';
+    pointerTone = 'bg-sky-400 border-slate-950';
+    statusText = `● Within ±1σ (${deltaAvg >= 0 ? '+' : ''}${deltaAvg}${unit})`;
+  } else {
+    cardTone = 'bg-slate-950 border-violet-500 ring-1 ring-violet-500/40 text-white';
+    statusBadgeTone = 'bg-violet-500/20 text-violet-300 border-violet-500/40';
+    pointerTone = 'bg-violet-400 border-slate-950';
+    statusText = `▲ High Divergence (${zScore}σ vs Avg)`;
+  }
+
+  const presetItems: Array<{ mode: 'min' | 'histAvg' | 'median' | 'mode' | 'max'; label: string; target: number }> = [
+    { mode: 'min', label: `Min ${histMin}${unit}`, target: histMin },
+    { mode: 'histAvg', label: `Mean ${histAvg}${unit}`, target: histAvg },
+    { mode: 'median', label: `Med ${histMedian}${unit}`, target: histMedian },
+    { mode: 'mode', label: `Mode ${histMode}${unit}`, target: histMode },
+    { mode: 'max', label: `Max ${histMax}${unit}`, target: histMax },
+  ];
+
+  return (
+    <div className={`rounded-xl p-3 border transition-all duration-200 space-y-2 flex flex-col justify-between ${cardTone}`}>
+      <div className="space-y-2">
+        {/* Card Header + Help + Chart Jump */}
+        <div className="flex items-center justify-between gap-1">
+          <span className="text-[11px] font-black text-white truncate">{title}</span>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenHelp}
+              className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-200 text-[9px] font-black flex items-center space-x-0.5 hover:bg-slate-800"
+            >
+              <HelpCircle className="w-2.5 h-2.5" />
+              <span>Help</span>
+            </button>
+            {onOpenChart && (
+              <button
+                type="button"
+                onClick={onOpenChart}
+                className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-indigo-300 text-[9px] font-black hover:bg-indigo-600 hover:text-white"
+              >
+                Chart→
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Dynamic Proximity Status Badge + Granular Numeric Stepper */}
+        <div className="flex items-center justify-between gap-2">
+          <span className={`px-2 py-0.5 rounded-md border text-[9px] font-mono font-black truncate ${statusBadgeTone}`}>
+            {statusText}
+          </span>
+          <div className="flex items-center space-x-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => onChange(Math.max(scaleMin, Math.round((value - step) * 100) / 100))}
+              className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-white text-xs font-black flex items-center justify-center border border-slate-700"
+            >
+              -
+            </button>
+            <span className="font-mono text-[11px] font-black text-white px-1 min-w-[3.2rem] text-center">
+              {displayValue || `${value}${unit}`}
+            </span>
+            <button
+              type="button"
+              onClick={() => onChange(Math.min(scaleMax, Math.round((value + step) * 100) / 100))}
+              className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-white text-xs font-black flex items-center justify-center border border-slate-700"
+            >
+              +
+            </button>
+          </div>
+        </div>
+
+        {/* Interactive Slider */}
+        <input
+          type="range"
+          min={scaleMin}
+          max={scaleMax}
+          step={step}
+          value={value}
+          onChange={(e) => onChange(parseFloat(e.target.value))}
+          className="w-full accent-white cursor-pointer"
+        />
+
+        {/* Visual Calibrated Ruler ("फुट्टे पे मार्क" with Min / Mean / Median / Mode / Max Pointers & ±1σ Band) */}
+        <div className="space-y-0.5">
+          <div className="relative h-6 bg-slate-900 rounded-md border border-slate-800 overflow-hidden px-1">
+            {/* Ruler Tick Notches */}
+            <div className="absolute inset-x-0 bottom-0 h-2 flex justify-between px-1 pointer-events-none opacity-45">
+              {Array.from({ length: 11 }).map((_, idx) => (
+                <span key={idx} className={`w-px ${idx % 5 === 0 ? 'h-2 bg-slate-300' : 'h-1 bg-slate-500'}`} />
+              ))}
+            </div>
+            {/* ±1σ Comfort Band */}
+            <div
+              className="absolute top-0 bottom-0 bg-emerald-500/15 border-x border-emerald-500/30"
+              style={{ left: `${bandLeft}%`, width: `${Math.max(2, bandRight - bandLeft)}%` }}
+              title={`±1σ StdDev Band (${Math.round((histAvg - histStdDev) * 10) / 10}..${Math.round((histAvg + histStdDev) * 10) / 10}${unit})`}
+            />
+            {/* Historical Pins */}
+            <span
+              className="absolute top-0 text-[8px] font-mono font-black text-amber-400 -translate-x-1/2"
+              style={{ left: `${minPos}%` }}
+              title={`Min: ${histMin}${unit}`}
+            >
+              m
+            </span>
+            <span
+              className="absolute top-0 text-[8px] font-mono font-black text-emerald-400 -translate-x-1/2"
+              style={{ left: `${avgPos}%` }}
+              title={`Mean Avg: ${histAvg}${unit}`}
+            >
+              A
+            </span>
+            <span
+              className="absolute bottom-0.5 text-[8px] font-mono font-bold text-indigo-300 -translate-x-1/2"
+              style={{ left: `${medPos}%` }}
+              title={`Median: ${histMedian}${unit}`}
+            >
+              D
+            </span>
+            <span
+              className="absolute top-0 text-[8px] font-mono font-black text-cyan-300 -translate-x-1/2"
+              style={{ left: `${modePos}%` }}
+              title={`Mode (Most Freq ×${histModeCount || 1}): ${histMode}${unit}`}
+            >
+              ★
+            </span>
+            <span
+              className="absolute top-0 text-[8px] font-mono font-black text-rose-400 -translate-x-1/2"
+              style={{ left: `${maxPos}%` }}
+              title={`Max: ${histMax}${unit}`}
+            >
+              M
+            </span>
+            {/* Live Sliding Pointer */}
+            <div
+              className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-4 rounded-sm border shadow ${pointerTone}`}
+              style={{ left: `${curPos}%` }}
+            />
+          </div>
+          <div className="flex justify-between text-[8px] font-mono text-slate-400 px-0.5">
+            <span>Avg Δ: {deltaAvg >= 0 ? '+' : ''}{deltaAvg}{unit}</span>
+            <span>σ Err Fit: {errMarginReductionPct}% ({zScore}σ)</span>
+            <span>Min+{distToMin} / Max-{distToMax}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Real Statistical Preset Buttons: Min | Mean | Median | Mode | Max */}
+      <div className="flex items-center gap-1 flex-wrap pt-1 border-t border-slate-800/80">
+        {presetItems.map((pr) => {
+          const isMatch = Math.abs(value - pr.target) <= Math.max(0.5, step * 0.6);
+          return (
+            <button
+              key={pr.mode}
+              type="button"
+              onClick={() => onPresetClick(pr.mode, Math.max(scaleMin, Math.min(scaleMax, pr.target)))}
+              className={`px-1.5 py-0.5 rounded text-[8px] font-mono font-black border transition ${
+                isMatch
+                  ? 'bg-white text-slate-950 border-white'
+                  : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800'
+              }`}
+            >
+              {pr.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied, onOpenPlansTab, onOpenAnalyticsTab }: MlLoadingPlanPredictorProps) {
   const [loading, setLoading] = useState(true);
   const [training, setTraining] = useState(false);
@@ -97,9 +372,12 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
   const [activeHelpParam, setActiveHelpParam] = useState<
     'spaceWeight' | 'fifo' | 'riskCap' | 'fastCustomer' | 'spaceUtil' | 'weightUtil' | null
   >(null);
-  const [paramPresetMode, setParamPresetMode] = useState<'histAvg' | 'fullMax' | 'custom'>('histAvg');
+  const [paramPresetMode, setParamPresetMode] = useState<'histAvg' | 'median' | 'mode' | 'min' | 'max' | 'custom'>('histAvg');
   const [mandatoryParties, setMandatoryParties] = useState<string[]>([]);
+  const [mandatoryReceiptIds, setMandatoryReceiptIds] = useState<string[]>([]);
   const [partySearch, setPartySearch] = useState<string>('');
+  const [receiptSearch, setReceiptSearch] = useState<string>('');
+  const [compulsoryTab, setCompulsoryTab] = useState<'receipts' | 'customers'>('receipts');
   const hasAppliedHistDefaultsRef = useRef<boolean>(false);
 
   // Inline editable planned quantities & apply alias
@@ -253,8 +531,17 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
     }
   };
 
-  const applyHistoricalAverages = (hb: any) => {
-    const rec = hb?.recommendedDefaults;
+  const applyHistoricalAverages = (hb: any, mode: 'histAvg' | 'median' | 'mode' | 'min' | 'max' = 'histAvg') => {
+    const rec =
+      mode === 'median'
+        ? hb?.medianDefaults
+        : mode === 'mode'
+        ? hb?.mostFrequentDefaults
+        : mode === 'min'
+        ? hb?.minimumDefaults
+        : mode === 'max'
+        ? hb?.maxDefaults
+        : hb?.recommendedDefaults;
     if (!rec) return;
     setSpaceUtilizationPct(rec.spaceUtilizationPct ?? 100);
     setWeightUtilizationPct(rec.weightUtilizationPct ?? 100);
@@ -264,7 +551,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
     setMaxRiskyCbmRatio(rec.maxRiskyCbmRatio ?? 0.30);
     setCustomerVelocityWeight(rec.customerVelocityWeight ?? 0.35);
     setSpaceWeightBalance(rec.spaceWeightBalance ?? 0.5);
-    setParamPresetMode('histAvg');
+    setParamPresetMode(mode);
   };
 
   const fetchStatus = async (includeStock = true) => {
@@ -415,6 +702,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
           spaceWeightBalance,
           maxRiskyCbmRatio,
           mandatoryParties,
+          mandatoryReceiptIds,
           riskSplitEnabled,
           containersPerGroup,
           withAiReview,
@@ -1290,6 +1578,26 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
       .sort((a, b) => b.totalCbm - a.totalCbm);
   }, [stockSummary, selectedWarehouses, partySearch]);
 
+  // Searchable Individual Warehouse Receipts (for Compulsory Receipt Lock BEFORE parameters & prediction)
+  const availableReceiptsForSelection = useMemo(() => {
+    const rows: any[] = stockSummary?.balanceStockRows || [];
+    const selWhSet = new Set(selectedWarehouses.map((w) => w.toUpperCase()));
+    const q = receiptSearch.trim().toUpperCase();
+    return rows
+      .filter((r) => {
+        const whUpper = String(r.warehouse || '').toUpperCase().trim();
+        if (selWhSet.size > 0 && whUpper && !selWhSet.has(whUpper)) return false;
+        if (!q) return true;
+        return (
+          String(r.receipt || '').toUpperCase().includes(q) ||
+          String(r.party || '').toUpperCase().includes(q) ||
+          String(r.english || '').toUpperCase().includes(q) ||
+          String(r.mainMarka || '').toUpperCase().includes(q)
+        );
+      })
+      .slice(0, 60);
+  }, [stockSummary, selectedWarehouses, receiptSearch]);
+
   if (loading && !modelState) {
     return (
       <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center">
@@ -1709,48 +2017,78 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
           </div>
         </div>
 
-        {/* 1B. Compulsory Customer Selection (Must-Load Priority Lock) */}
-        <div className="bg-amber-50/70 rounded-xl p-3.5 border border-amber-200 space-y-2">
+        {/* 1B. Compulsory Receipt(s) & Customer(s) Lock — Step 1 Before Setting Scale Parameters & Predicting */}
+        <div className="bg-slate-950 text-white rounded-xl p-3.5 border border-slate-800 space-y-2.5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div className="flex items-center space-x-2">
-              <Lock className="w-4 h-4 text-amber-700" />
-              <span className="text-[11px] font-black uppercase tracking-wider text-amber-900">
-                1B. Compulsory Customer Lock (Must-Load First Before Remaining ML Calculation)
+            <div className="flex items-center space-x-2 flex-wrap">
+              <Lock className="w-4 h-4 text-amber-400" />
+              <span className="text-[11px] font-black uppercase tracking-wider text-white">
+                1B. Compulsory Loading Lock (Select Receipts OR Customers to Load First)
+              </span>
+              <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[9px] font-mono font-black">
+                {mandatoryReceiptIds.length} Receipts &bull; {mandatoryParties.length} Customers Locked
               </span>
             </div>
-            <div className="flex items-center gap-2">
-              {mandatoryParties.length > 0 && (
+            <div className="flex items-center gap-1.5">
+              {(['receipts', 'customers'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setCompulsoryTab(tab)}
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-black border transition ${
+                    compulsoryTab === tab
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
+                      : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800'
+                  }`}
+                >
+                  {tab === 'receipts' ? 'By Receipt #' : 'By Customer / Party'}
+                </button>
+              ))}
+              {(mandatoryReceiptIds.length > 0 || mandatoryParties.length > 0) && (
                 <button
                   type="button"
-                  onClick={() => setMandatoryParties([])}
-                  className="text-[10px] font-bold text-rose-700 underline"
+                  onClick={() => {
+                    setMandatoryReceiptIds([]);
+                    setMandatoryParties([]);
+                  }}
+                  className="text-[10px] font-bold text-rose-400 underline ml-1"
                 >
-                  Clear ({mandatoryParties.length})
+                  Clear All
                 </button>
               )}
-              <input
-                type="text"
-                value={partySearch}
-                onChange={(e) => setPartySearch(e.target.value)}
-                placeholder="Search customer / party name..."
-                className="px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-xs text-slate-900 w-52"
-              />
             </div>
           </div>
 
-          {mandatoryParties.length > 0 && (
+          {/* Locked Badges */}
+          {(mandatoryReceiptIds.length > 0 || mandatoryParties.length > 0) && (
             <div className="flex flex-wrap gap-1.5">
+              {mandatoryReceiptIds.map((rid) => (
+                <span
+                  key={rid}
+                  className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-mono font-black"
+                >
+                  <Lock className="w-3 h-3" />
+                  <span>RECEIPT #{rid}</span>
+                  <button
+                    type="button"
+                    onClick={() => setMandatoryReceiptIds((prev) => prev.filter((x) => x !== rid))}
+                    className="ml-1 hover:text-emerald-200 font-bold"
+                  >
+                    ✕
+                  </button>
+                </span>
+              ))}
               {mandatoryParties.map((mp) => (
                 <span
                   key={mp}
-                  className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-amber-600 text-white text-[10px] font-black shadow-sm"
+                  className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 text-[10px] font-black"
                 >
                   <Lock className="w-3 h-3" />
-                  <span>{mp} (MUST LOAD)</span>
+                  <span>CUSTOMER: {mp}</span>
                   <button
                     type="button"
                     onClick={() => setMandatoryParties((prev) => prev.filter((x) => x !== mp))}
-                    className="ml-1 hover:text-amber-200 font-bold"
+                    className="ml-1 hover:text-slate-700 font-bold"
                   >
                     ✕
                   </button>
@@ -1759,560 +2097,304 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
             </div>
           )}
 
-          <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pt-1">
-            {availablePartiesForSelection.slice(0, 24).map((p) => {
-              const locked = mandatoryParties.includes(p.party);
-              return (
-                <button
-                  key={p.party}
-                  type="button"
-                  onClick={() =>
-                    setMandatoryParties((prev) =>
-                      prev.includes(p.party) ? prev.filter((x) => x !== p.party) : [...prev, p.party]
-                    )
-                  }
-                  className={`px-2 py-1 rounded-lg border text-[10px] font-mono transition flex items-center space-x-1 ${
-                    locked
-                      ? 'bg-amber-600 text-white border-amber-700 font-black'
-                      : 'bg-white text-slate-700 border-amber-200 hover:bg-amber-100'
-                  }`}
-                >
-                  <span>{locked ? '✓ ' : '+ '}{p.party}</span>
-                  <span className="opacity-75">({p.totalCbm}m³ / {Math.round(p.totalWeightKg)}kg)</span>
-                </button>
-              );
-            })}
-            {availablePartiesForSelection.length === 0 && (
-              <span className="text-[10px] text-amber-800/80">
-                Loading unloaded warehouse customer list...
-              </span>
-            )}
+          {compulsoryTab === 'receipts' ? (
+            <div className="space-y-2">
+              <input
+                type="text"
+                value={receiptSearch}
+                onChange={(e) => setReceiptSearch(e.target.value)}
+                placeholder="Search Receipt #, commodity, marka, or party to lock compulsorily..."
+                className="w-full sm:w-96 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-xs text-white placeholder:text-slate-400"
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-36 overflow-y-auto pt-1">
+                {availableReceiptsForSelection.map((r: any) => {
+                  const rCode = String(r.receipt || r.receiptId || '').trim();
+                  const checked = mandatoryReceiptIds.includes(rCode) || mandatoryReceiptIds.includes(r.receiptId);
+                  return (
+                    <button
+                      key={r.receiptId}
+                      type="button"
+                      onClick={() =>
+                        setMandatoryReceiptIds((prev) =>
+                          prev.includes(rCode) ? prev.filter((x) => x !== rCode) : [...prev, rCode]
+                        )
+                      }
+                      className={`text-left px-2.5 py-1.5 rounded-lg border text-[10px] font-mono transition ${
+                        checked
+                          ? 'bg-emerald-600 border-emerald-400 text-white font-black'
+                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="truncate font-black">{checked ? '✓ ' : '+ '}#{r.receipt} ({r.warehouse})</span>
+                        <span className="shrink-0 opacity-85">{r.availableCbm}m³ / {Math.round(r.availableWeightKg)}kg</span>
+                      </div>
+                      <div className="truncate text-[9px] text-slate-400 font-sans">
+                        {r.party || 'General'} &bull; {r.english || r.chinese || 'Cargo'} ({r.availableQty} CTN)
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <input
+                type="text"
+                value={partySearch}
+                onChange={(e) => setPartySearch(e.target.value)}
+                placeholder="Search customer / party name to lock compulsorily..."
+                className="w-full sm:w-80 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-xs text-white placeholder:text-slate-400"
+              />
+              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pt-1">
+                {availablePartiesForSelection.slice(0, 28).map((p) => {
+                  const locked = mandatoryParties.includes(p.party);
+                  return (
+                    <button
+                      key={p.party}
+                      type="button"
+                      onClick={() =>
+                        setMandatoryParties((prev) =>
+                          prev.includes(p.party) ? prev.filter((x) => x !== p.party) : [...prev, p.party]
+                        )
+                      }
+                      className={`px-2 py-1 rounded-lg border text-[10px] font-mono transition flex items-center space-x-1 ${
+                        locked
+                          ? 'bg-amber-500 text-slate-950 border-amber-400 font-black'
+                          : 'bg-slate-900 text-slate-300 border-slate-800 hover:bg-slate-800'
+                      }`}
+                    >
+                      <span>{locked ? '✓ ' : '+ '}{p.party}</span>
+                      <span className="opacity-75">({p.totalCbm}m³ / {Math.round(p.totalWeightKg)}kg)</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Global Statistical Preset Strip (Neutral Dark UI: Min | Mean Avg | Median | Mode Most-Freq | Max) */}
+        <div className="bg-slate-950 text-white rounded-xl p-3 border border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div className="text-[10px] font-black uppercase tracking-wider text-slate-200">
+            2. ML Parameter Ruler Scales (Default Black • Dynamic Green/Cyan/Amber/Red by Historical Proximity &amp; σ)
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                ['min', 'Historical Min'],
+                ['histAvg', 'Mean (Avg)'],
+                ['median', 'Median (50%)'],
+                ['mode', 'Mode (Max-Freq ★)'],
+                ['max', 'Historical Max'],
+              ] as const
+            ).map(([mKey, mLbl]) => (
+              <button
+                key={mKey}
+                type="button"
+                onClick={() => applyHistoricalAverages(historicalBenchmarks, mKey)}
+                className={`px-2.5 py-1 rounded-lg text-[10px] font-mono font-black border transition ${
+                  paramPresetMode === mKey
+                    ? 'bg-white text-slate-950 border-white shadow'
+                    : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800'
+                }`}
+              >
+                {mLbl}
+              </button>
+            ))}
           </div>
         </div>
 
-        {/* 2. Explicit 4 ML Target Priorities (Auto-Synced to Historical Avg + Per-Param Help & Chart Links) */}
+        {/* 4 Unified Black Parameter Scale Cards (Turn Green / Cyan / Amber / Red Dynamically) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-          {/* Priority 1: Space & Weight Opt (68 CBM / 28 Ton) */}
-          <div className="bg-emerald-50/70 rounded-xl p-3 border border-emerald-200 space-y-1.5 flex flex-col justify-between">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-1 text-[11px] font-black text-emerald-900">
-                <span>#1 Space &amp; Weight</span>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setActiveHelpParam('spaceWeight')}
-                    title="View Historical Warehouse Avg, StdDev, Min & Alerts"
-                    className="px-1.5 py-0.5 rounded bg-white border border-emerald-300 text-emerald-800 text-[9px] font-black flex items-center space-x-0.5 hover:bg-emerald-100"
-                  >
-                    <HelpCircle className="w-2.5 h-2.5" />
-                    <span>Help</span>
-                  </button>
-                  {onOpenAnalyticsTab && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenAnalyticsTab('if-loaded')}
-                      title="Jump to Container CBM vs Weight Chart"
-                      className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-black hover:bg-emerald-700"
-                    >
-                      Chart→
-                    </button>
-                  )}
-                </div>
-              </div>
-              <div className="flex items-center space-x-2">
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={spaceWeightBalance}
-                  onChange={(e) => {
-                    setParamPresetMode('custom');
-                    setSpaceWeightBalance(parseFloat(e.target.value));
-                  }}
-                  className="w-full accent-emerald-600"
-                />
-                <span className="font-mono text-[10px] font-black text-emerald-800 whitespace-nowrap">
-                  {Math.round((1 - spaceWeightBalance) * 100)}C/{Math.round(spaceWeightBalance * 100)}W
-                </span>
-              </div>
-              <div className="flex items-center gap-1 flex-wrap">
-                {[
-                  { label: 'Max Space', val: 0 },
-                  { label: 'Hist Bal', val: historicalBenchmarks?.recommendedDefaults?.spaceWeightBalance ?? 0.5 },
-                  { label: 'Max Weight', val: 1 },
-                ].map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => setSpaceWeightBalance(preset.val)}
-                    className={`px-1.5 py-0.5 rounded text-[9px] font-black border transition ${
-                      Math.abs(spaceWeightBalance - preset.val) < 0.04
-                        ? 'bg-emerald-600 text-white border-emerald-600'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="text-[9px] font-mono text-emerald-900 bg-white/80 rounded-lg px-2 py-1 border border-emerald-200/80">
-              {historicalBenchmarks?.spaceAndWeight?.cbm?.count > 0 ? (
-                <>
-                  <strong>Avg:</strong> {historicalBenchmarks.spaceAndWeight.cbm.avg}m³ (±{historicalBenchmarks.spaceAndWeight.cbm.stdDev}) |{' '}
-                  {(historicalBenchmarks.spaceAndWeight.weightKg.avg / 1000).toFixed(1)}t &bull; <strong>Min:</strong>{' '}
-                  {historicalBenchmarks.spaceAndWeight.cbm.min}m³ ({historicalBenchmarks.spaceAndWeight.cbm.minCount}×)
-                </>
-              ) : (
-                'Historical Space/Weight stats syncing...'
-              )}
-            </div>
-          </div>
+          <HistoricalParameterScaleCard
+            title="#1 Space / Weight Ratio"
+            value={Math.round(spaceWeightBalance * 100)}
+            scaleMin={0}
+            scaleMax={100}
+            step={5}
+            unit="%"
+            displayValue={`${Math.round((1 - spaceWeightBalance) * 100)}C/${Math.round(spaceWeightBalance * 100)}W`}
+            histMin={25}
+            histAvg={Math.round((historicalBenchmarks?.recommendedDefaults?.spaceWeightBalance ?? 0.5) * 100)}
+            histMedian={Math.round((historicalBenchmarks?.medianDefaults?.spaceWeightBalance ?? 0.5) * 100)}
+            histMode={Math.round((historicalBenchmarks?.mostFrequentDefaults?.spaceWeightBalance ?? 0.5) * 100)}
+            histModeCount={historicalBenchmarks?.spaceAndWeight?.cbm?.mostFrequentCount || 1}
+            histMax={80}
+            histStdDev={15}
+            onChange={(val) => {
+              setParamPresetMode('custom');
+              setSpaceWeightBalance(Math.max(0, Math.min(1, val / 100)));
+            }}
+            onPresetClick={(_, val) => {
+              setParamPresetMode('custom');
+              setSpaceWeightBalance(Math.max(0, Math.min(1, val / 100)));
+            }}
+            onOpenHelp={() => setActiveHelpParam('spaceWeight')}
+            onOpenChart={onOpenAnalyticsTab ? () => onOpenAnalyticsTab('if-loaded') : undefined}
+          />
 
-          {/* Priority 2: FIFO Priority */}
-          <div className="bg-indigo-50/70 rounded-xl p-3 border border-indigo-200 space-y-1.5 flex flex-col justify-between">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-1 text-[11px] font-black text-indigo-900">
-                <span>#2 FIFO Load Speed</span>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setActiveHelpParam('fifo')}
-                    title="View Historical Receipt->Load Avg, StdDev, Min & Alerts"
-                    className="px-1.5 py-0.5 rounded bg-white border border-indigo-300 text-indigo-800 text-[9px] font-black flex items-center space-x-0.5 hover:bg-indigo-100"
-                  >
-                    <HelpCircle className="w-2.5 h-2.5" />
-                    <span>Help</span>
-                  </button>
-                  {onOpenAnalyticsTab && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenAnalyticsTab('fifo-time')}
-                      title="Jump to Receipt-to-Loading Time Chart"
-                      className="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[9px] font-black hover:bg-indigo-700"
-                    >
-                      Chart→
-                    </button>
-                  )}
-                </div>
-              </div>
-              <div className="flex items-center space-x-2">
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={fifoWeight}
-                  onChange={(e) => {
-                    setParamPresetMode('custom');
-                    setFifoWeight(parseFloat(e.target.value));
-                  }}
-                  className="w-full accent-indigo-600"
-                />
-                <span className="font-mono text-xs font-black text-indigo-800 w-10 text-right">
-                  {Math.round(fifoWeight * 100)}%
-                </span>
-              </div>
-              <div className="flex items-center gap-1 flex-wrap">
-                {[
-                  { label: '0%', val: 0 },
-                  { label: '50%', val: 0.5 },
-                  { label: 'Hist Rec', val: historicalBenchmarks?.recommendedDefaults?.fifoWeight ?? 0.65 },
-                  { label: '100% Oldest', val: 1 },
-                ].map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => setFifoWeight(preset.val)}
-                    className={`px-1.5 py-0.5 rounded text-[9px] font-black border transition ${
-                      Math.abs(fifoWeight - preset.val) < 0.03
-                        ? 'bg-indigo-600 text-white border-indigo-600'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-indigo-50'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="text-[9px] font-mono text-indigo-900 bg-white/80 rounded-lg px-2 py-1 border border-indigo-200/80">
-              {historicalBenchmarks?.fifo?.count > 0 ? (
-                <>
-                  <strong>Avg:</strong> {historicalBenchmarks.fifo.avg}d (σ ±{historicalBenchmarks.fifo.stdDev}d) &bull;{' '}
-                  <strong>Min:</strong> {historicalBenchmarks.fifo.min}d ({historicalBenchmarks.fifo.minCount}×) &bull;{' '}
-                  <strong>Max:</strong> {historicalBenchmarks.fifo.max}d
-                </>
-              ) : (
-                'Historical FIFO wait stats syncing...'
-              )}
-            </div>
-          </div>
+          <HistoricalParameterScaleCard
+            title="#2 FIFO Speed Priority"
+            value={Math.round(fifoWeight * 100)}
+            scaleMin={0}
+            scaleMax={100}
+            step={5}
+            unit="%"
+            histMin={35}
+            histMinCount={historicalBenchmarks?.fifo?.minCount || 0}
+            histAvg={Math.round((historicalBenchmarks?.recommendedDefaults?.fifoWeight ?? 0.65) * 100)}
+            histMedian={Math.round((historicalBenchmarks?.medianDefaults?.fifoWeight ?? 0.65) * 100)}
+            histMode={Math.round((historicalBenchmarks?.mostFrequentDefaults?.fifoWeight ?? 0.7) * 100)}
+            histModeCount={historicalBenchmarks?.fifo?.mostFrequentCount || 0}
+            histMax={95}
+            histStdDev={Math.max(10, Math.round(historicalBenchmarks?.fifo?.stdDev || 15))}
+            onChange={(val) => {
+              setParamPresetMode('custom');
+              setFifoWeight(Math.max(0, Math.min(1, val / 100)));
+            }}
+            onPresetClick={(_, val) => {
+              setParamPresetMode('custom');
+              setFifoWeight(Math.max(0, Math.min(1, val / 100)));
+            }}
+            onOpenHelp={() => setActiveHelpParam('fifo')}
+            onOpenChart={onOpenAnalyticsTab ? () => onOpenAnalyticsTab('fifo-time') : undefined}
+          />
 
-          {/* Priority 3: Minimized Customs Clearance Risk */}
-          <div className="bg-rose-50/70 rounded-xl p-3 border border-rose-200 space-y-1.5 flex flex-col justify-between">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-1 text-[11px] font-black text-rose-900">
-                <span>#3 Min Clearance Risk</span>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setActiveHelpParam('riskCap')}
-                    title="View Historical Container Risk Avg, StdDev, Min & Alerts"
-                    className="px-1.5 py-0.5 rounded bg-white border border-rose-300 text-rose-800 text-[9px] font-black flex items-center space-x-0.5 hover:bg-rose-100"
-                  >
-                    <HelpCircle className="w-2.5 h-2.5" />
-                    <span>Help</span>
-                  </button>
-                  {onOpenAnalyticsTab && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenAnalyticsTab('risk-analysis')}
-                      title="Jump to Goods Risk Pie Charts"
-                      className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-black hover:bg-rose-700"
-                    >
-                      Chart→
-                    </button>
-                  )}
-                </div>
-              </div>
-              <div className="flex items-center space-x-2">
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={maxRiskyCbmRatio}
-                  onChange={(e) => {
-                    setParamPresetMode('custom');
-                    setMaxRiskyCbmRatio(parseFloat(e.target.value));
-                  }}
-                  className="w-full accent-rose-600"
-                />
-                <span className="font-mono text-xs font-black text-rose-800 w-10 text-right">
-                  {Math.round(maxRiskyCbmRatio * 100)}%
-                </span>
-              </div>
-              <div className="flex items-center gap-1 flex-wrap">
-                {[
-                  { label: '0% Safe', val: 0 },
-                  { label: 'Hist Avg', val: historicalBenchmarks?.recommendedDefaults?.maxRiskyCbmRatio ?? 0.3 },
-                  { label: '50%', val: 0.5 },
-                  { label: '100% Max', val: 1 },
-                ].map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => setMaxRiskyCbmRatio(preset.val)}
-                    className={`px-1.5 py-0.5 rounded text-[9px] font-black border transition ${
-                      Math.abs(maxRiskyCbmRatio - preset.val) < 0.03
-                        ? 'bg-rose-600 text-white border-rose-600'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-rose-50'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="text-[9px] font-mono text-rose-900 bg-white/80 rounded-lg px-2 py-1 border border-rose-200/80">
-              {historicalBenchmarks?.riskCap?.count > 0 ? (
-                <>
-                  <strong>Avg Risk:</strong> {historicalBenchmarks.riskCap.avg}% (σ ±{historicalBenchmarks.riskCap.stdDev}%) &bull;{' '}
-                  <strong>Min:</strong> {historicalBenchmarks.riskCap.min}% ({historicalBenchmarks.riskCap.minCount}×)
-                </>
-              ) : (
-                'Historical risk cap stats syncing...'
-              )}
-            </div>
-          </div>
+          <HistoricalParameterScaleCard
+            title="#3 Min Clearance Risk Cap"
+            value={Math.round(maxRiskyCbmRatio * 100)}
+            scaleMin={0}
+            scaleMax={100}
+            step={5}
+            unit="%"
+            isRiskReverse={true}
+            histMin={Math.round(historicalBenchmarks?.riskCap?.min || 0)}
+            histMinCount={historicalBenchmarks?.riskCap?.minCount || 0}
+            histAvg={Math.round(historicalBenchmarks?.riskCap?.avg || 25)}
+            histMedian={Math.round(historicalBenchmarks?.riskCap?.median || 20)}
+            histMode={Math.round(historicalBenchmarks?.riskCap?.mostFrequent || 15)}
+            histModeCount={historicalBenchmarks?.riskCap?.mostFrequentCount || 0}
+            histMax={Math.round(historicalBenchmarks?.riskCap?.max || 100)}
+            histStdDev={Math.round(historicalBenchmarks?.riskCap?.stdDev || 20)}
+            onChange={(val) => {
+              setParamPresetMode('custom');
+              setMaxRiskyCbmRatio(Math.max(0, Math.min(1, val / 100)));
+            }}
+            onPresetClick={(_, val) => {
+              setParamPresetMode('custom');
+              setMaxRiskyCbmRatio(Math.max(0, Math.min(1, val / 100)));
+            }}
+            onOpenHelp={() => setActiveHelpParam('riskCap')}
+            onOpenChart={onOpenAnalyticsTab ? () => onOpenAnalyticsTab('risk-analysis') : undefined}
+          />
 
-          {/* Priority 4: Fast-Moving Customer Experience */}
-          <div className="bg-amber-50/70 rounded-xl p-3 border border-amber-200 space-y-1.5 flex flex-col justify-between">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-1 text-[11px] font-black text-amber-900">
-                <span>#4 Fast-Moving Customer</span>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setActiveHelpParam('fastCustomer')}
-                    title="View Top Fast-Moving Customers, Load Rate Avg, StdDev & Min"
-                    className="px-1.5 py-0.5 rounded bg-white border border-amber-300 text-amber-900 text-[9px] font-black flex items-center space-x-0.5 hover:bg-amber-100"
-                  >
-                    <HelpCircle className="w-2.5 h-2.5" />
-                    <span>Help</span>
-                  </button>
-                  {onOpenAnalyticsTab && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenAnalyticsTab('scenarios')}
-                      title="Jump to Scenarios & Velocity Charts"
-                      className="px-1.5 py-0.5 rounded bg-amber-600 text-white text-[9px] font-black hover:bg-amber-700"
-                    >
-                      Chart→
-                    </button>
-                  )}
-                </div>
-              </div>
-              <div className="flex items-center space-x-2">
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={customerVelocityWeight}
-                  onChange={(e) => {
-                    setParamPresetMode('custom');
-                    setCustomerVelocityWeight(parseFloat(e.target.value));
-                  }}
-                  className="w-full accent-amber-600"
-                />
-                <span className="font-mono text-xs font-black text-amber-900 w-10 text-right">
-                  {Math.round(customerVelocityWeight * 100)}%
-                </span>
-              </div>
-              <div className="flex items-center gap-1 flex-wrap">
-                {[
-                  { label: '0%', val: 0 },
-                  { label: 'Hist Avg', val: historicalBenchmarks?.recommendedDefaults?.customerVelocityWeight ?? 0.35 },
-                  { label: '70% Fast', val: 0.7 },
-                  { label: '100% VIP', val: 1 },
-                ].map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => setCustomerVelocityWeight(preset.val)}
-                    className={`px-1.5 py-0.5 rounded text-[9px] font-black border transition ${
-                      Math.abs(customerVelocityWeight - preset.val) < 0.03
-                        ? 'bg-amber-600 text-white border-amber-600'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-amber-50'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="text-[9px] font-mono text-amber-900 bg-white/80 rounded-lg px-2 py-1 border border-amber-200/80 truncate">
-              {historicalBenchmarks?.fastMovingCustomer?.count > 0 ? (
-                <>
-                  <strong>Avg Rate:</strong> {historicalBenchmarks.fastMovingCustomer.avg}% (σ ±{historicalBenchmarks.fastMovingCustomer.stdDev}%) &bull;{' '}
-                  <strong>Min:</strong> {historicalBenchmarks.fastMovingCustomer.min}% ({historicalBenchmarks.fastMovingCustomer.minCount}×)
-                </>
-              ) : (
-                'Customer velocity stats syncing...'
-              )}
-            </div>
-          </div>
+          <HistoricalParameterScaleCard
+            title="#4 Fast-Moving Customer"
+            value={Math.round(customerVelocityWeight * 100)}
+            scaleMin={0}
+            scaleMax={100}
+            step={5}
+            unit="%"
+            histMin={Math.round((historicalBenchmarks?.minimumDefaults?.customerVelocityWeight ?? 0) * 100)}
+            histMinCount={historicalBenchmarks?.fastMovingCustomer?.minCount || 0}
+            histAvg={Math.round((historicalBenchmarks?.recommendedDefaults?.customerVelocityWeight ?? 0.35) * 100)}
+            histMedian={Math.round((historicalBenchmarks?.medianDefaults?.customerVelocityWeight ?? 0.35) * 100)}
+            histMode={Math.round((historicalBenchmarks?.mostFrequentDefaults?.customerVelocityWeight ?? 0.5) * 100)}
+            histModeCount={historicalBenchmarks?.fastMovingCustomer?.mostFrequentCount || 0}
+            histMax={Math.round((historicalBenchmarks?.maxDefaults?.customerVelocityWeight ?? 0.9) * 100)}
+            histStdDev={Math.max(10, Math.round((historicalBenchmarks?.fastMovingCustomer?.stdDev || 25) * 0.6))}
+            onChange={(val) => {
+              setParamPresetMode('custom');
+              setCustomerVelocityWeight(Math.max(0, Math.min(1, val / 100)));
+            }}
+            onPresetClick={(_, val) => {
+              setParamPresetMode('custom');
+              setCustomerVelocityWeight(Math.max(0, Math.min(1, val / 100)));
+            }}
+            onOpenHelp={() => setActiveHelpParam('fastCustomer')}
+            onOpenChart={onOpenAnalyticsTab ? () => onOpenAnalyticsTab('scenarios') : undefined}
+          />
         </div>
 
-        {/* User Container Utilization % Selector + Historical Avg / Full Capacity Toggle + Alerts */}
+        {/* 3. Space Utilization % & Weight Utilization % Calibrated Scale Cards + Live Alerts + Static Stat Help Modal */}
         <div className="bg-slate-50 rounded-xl p-3.5 border border-slate-200 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[10px] font-black uppercase tracking-wider text-slate-600">
-              3. Desired Space (68 CBM) &amp; Weight (28 Ton) Utilization — Set as Per Historical Avg or Target
-            </span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => applyHistoricalAverages(historicalBenchmarks)}
-                className={`px-2.5 py-1 rounded-lg text-[10px] font-black border transition ${
-                  paramPresetMode === 'histAvg'
-                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                    : 'bg-white text-emerald-700 border-emerald-300 hover:bg-emerald-50'
-                }`}
-              >
-                Use Historical Avg (Recommended)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setParamPresetMode('fullMax');
-                  setSpaceUtilizationPct(100);
-                  setWeightUtilizationPct(100);
-                  setTargetCbm(68.0);
-                  setTargetMaxPayloadKg(28000);
-                  setHardMaxPayloadKg(28750);
-                  setTareWeightKg(3750);
-                  setMaxGrossWeightKg(32500);
-                  setFifoWeight(0.65);
-                  setMaxRiskyCbmRatio(0.30);
-                  setCustomerVelocityWeight(0.35);
-                  setSpaceWeightBalance(0.5);
-                }}
-                className={`px-2.5 py-1 rounded-lg text-[10px] font-black border transition ${
-                  paramPresetMode === 'fullMax'
-                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
-                    : 'bg-white text-indigo-700 border-indigo-300 hover:bg-indigo-50'
-                }`}
-              >
-                Full 68m³ / 28t Max
-              </button>
-            </div>
-          </div>
-
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {/* Desired Space Utilization % */}
-            <div className="bg-white rounded-xl p-2.5 border border-slate-200 space-y-1.5">
-              <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-800">
-                <span className="flex items-center space-x-1.5">
-                  <span>Desired Space Utilization (% of 68 CBM)</span>
-                  <button
-                    type="button"
-                    onClick={() => setActiveHelpParam('spaceUtil')}
-                    className="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 text-[9px] font-black"
-                  >
-                    ? Help
-                  </button>
-                  {onOpenAnalyticsTab && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenAnalyticsTab('warehouse-stock')}
-                      className="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[9px] font-black"
-                    >
-                      Chart→
-                    </button>
-                  )}
-                </span>
-                <span className="font-mono text-indigo-700 font-black">
-                  {spaceUtilizationPct}% = {targetCbm} m³
-                </span>
-              </div>
-              <div className="flex items-center space-x-2">
-                <input
-                  type="range"
-                  min={60}
-                  max={101}
-                  step={1}
-                  value={spaceUtilizationPct}
-                  onChange={(e) => {
-                    const pct = parseInt(e.target.value, 10) || 100;
-                    setParamPresetMode('custom');
-                    setSpaceUtilizationPct(pct);
-                    setTargetCbm(Math.round(68.0 * (pct / 100) * 10) / 10);
-                  }}
-                  className="w-full accent-indigo-600"
-                />
-                <div className="flex items-center gap-1 shrink-0">
-                  {[
-                    historicalBenchmarks?.recommendedDefaults?.spaceUtilizationPct || 95,
-                    100,
-                  ]
-                    .filter((v, i, a) => a.indexOf(v) === i)
-                    .map((pct) => (
-                      <button
-                        key={pct}
-                        type="button"
-                        onClick={() => {
-                          setSpaceUtilizationPct(pct);
-                          setTargetCbm(Math.round(68.0 * (pct / 100) * 10) / 10);
-                        }}
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-black border ${
-                          spaceUtilizationPct === pct
-                            ? 'bg-indigo-600 text-white border-indigo-600'
-                            : 'bg-slate-50 text-slate-600 border-slate-200'
-                        }`}
-                      >
-                        {pct}%{pct !== 100 ? ' Avg' : ''}
-                      </button>
-                    ))}
-                </div>
-              </div>
-              {historicalBenchmarks?.spaceAndWeight?.spaceUtilPct?.count > 0 && (
-                <div className="text-[9px] font-mono text-slate-600">
-                  Hist Space Util <strong>Avg:</strong> {historicalBenchmarks.spaceAndWeight.spaceUtilPct.avg}% &bull;{' '}
-                  <strong>σ:</strong> ±{historicalBenchmarks.spaceAndWeight.spaceUtilPct.stdDev}% &bull;{' '}
-                  <strong>Min:</strong> {historicalBenchmarks.spaceAndWeight.spaceUtilPct.min}% ({historicalBenchmarks.spaceAndWeight.spaceUtilPct.minCount}× cont)
-                </div>
-              )}
-            </div>
+            <HistoricalParameterScaleCard
+              title="Desired Space Utilization (% of 68 CBM)"
+              value={spaceUtilizationPct}
+              scaleMin={30}
+              scaleMax={105}
+              step={1}
+              unit="%"
+              displayValue={`${spaceUtilizationPct}% (${targetCbm}m³)`}
+              histMin={Math.round(historicalBenchmarks?.spaceAndWeight?.spaceUtilPct?.min || 32)}
+              histMinCount={historicalBenchmarks?.spaceAndWeight?.spaceUtilPct?.minCount || 0}
+              histAvg={Math.round(historicalBenchmarks?.spaceAndWeight?.spaceUtilPct?.avg || 97)}
+              histMedian={Math.round(historicalBenchmarks?.spaceAndWeight?.spaceUtilPct?.median || 98)}
+              histMode={Math.round(historicalBenchmarks?.spaceAndWeight?.spaceUtilPct?.mostFrequent || 98)}
+              histModeCount={historicalBenchmarks?.spaceAndWeight?.spaceUtilPct?.mostFrequentCount || 0}
+              histMax={Math.round(historicalBenchmarks?.spaceAndWeight?.spaceUtilPct?.max || 105)}
+              histStdDev={Math.round(historicalBenchmarks?.spaceAndWeight?.spaceUtilPct?.stdDev || 10)}
+              onChange={(pct) => {
+                setParamPresetMode('custom');
+                const safePct = Math.max(30, Math.min(105, Math.round(pct)));
+                setSpaceUtilizationPct(safePct);
+                setTargetCbm(Math.round(68.0 * (safePct / 100) * 10) / 10);
+              }}
+              onPresetClick={(_, pct) => {
+                setParamPresetMode('custom');
+                const safePct = Math.max(30, Math.min(105, Math.round(pct)));
+                setSpaceUtilizationPct(safePct);
+                setTargetCbm(Math.round(68.0 * (safePct / 100) * 10) / 10);
+              }}
+              onOpenHelp={() => setActiveHelpParam('spaceUtil')}
+              onOpenChart={onOpenAnalyticsTab ? () => onOpenAnalyticsTab('warehouse-stock') : undefined}
+            />
 
-            {/* Desired Weight Utilization % */}
-            <div className="bg-white rounded-xl p-2.5 border border-slate-200 space-y-1.5">
-              <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-800">
-                <span className="flex items-center space-x-1.5">
-                  <span>Desired Weight Utilization (% of 28 Ton)</span>
-                  <button
-                    type="button"
-                    onClick={() => setActiveHelpParam('weightUtil')}
-                    className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[9px] font-black"
-                  >
-                    ? Help
-                  </button>
-                  {onOpenAnalyticsTab && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenAnalyticsTab('warehouse-stock')}
-                      className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-black"
-                    >
-                      Chart→
-                    </button>
-                  )}
-                </span>
-                <span className="font-mono text-emerald-700 font-black">
-                  {weightUtilizationPct}% = {(targetMaxPayloadKg / 1000).toFixed(1)}t ({targetMaxPayloadKg.toLocaleString()} kg)
-                </span>
-              </div>
-              <div className="flex items-center space-x-2">
-                <input
-                  type="range"
-                  min={50}
-                  max={102}
-                  step={1}
-                  value={weightUtilizationPct}
-                  onChange={(e) => {
-                    const pct = parseInt(e.target.value, 10) || 100;
-                    setParamPresetMode('custom');
-                    setWeightUtilizationPct(pct);
-                    setTargetMaxPayloadKg(Math.round(28000 * (pct / 100)));
-                  }}
-                  className="w-full accent-emerald-600"
-                />
-                <div className="flex items-center gap-1 shrink-0">
-                  {[
-                    historicalBenchmarks?.recommendedDefaults?.weightUtilizationPct || 80,
-                    100,
-                  ]
-                    .filter((v, i, a) => a.indexOf(v) === i)
-                    .map((pct) => (
-                      <button
-                        key={pct}
-                        type="button"
-                        onClick={() => {
-                          setWeightUtilizationPct(pct);
-                          setTargetMaxPayloadKg(Math.round(28000 * (pct / 100)));
-                        }}
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-black border ${
-                          weightUtilizationPct === pct
-                            ? 'bg-emerald-600 text-white border-emerald-600'
-                            : 'bg-slate-50 text-slate-600 border-slate-200'
-                        }`}
-                      >
-                        {pct}%{pct !== 100 ? ' Avg' : ''}
-                      </button>
-                    ))}
-                </div>
-              </div>
-              {historicalBenchmarks?.spaceAndWeight?.weightUtilPct?.count > 0 && (
-                <div className="text-[9px] font-mono text-slate-600">
-                  Hist Weight Util <strong>Avg:</strong> {historicalBenchmarks.spaceAndWeight.weightUtilPct.avg}% &bull;{' '}
-                  <strong>σ:</strong> ±{historicalBenchmarks.spaceAndWeight.weightUtilPct.stdDev}% &bull;{' '}
-                  <strong>Min:</strong> {historicalBenchmarks.spaceAndWeight.weightUtilPct.min}% ({historicalBenchmarks.spaceAndWeight.weightUtilPct.minCount}× cont)
-                </div>
-              )}
-            </div>
+            <HistoricalParameterScaleCard
+              title="Desired Weight Utilization (% of 28 Ton)"
+              value={weightUtilizationPct}
+              scaleMin={10}
+              scaleMax={105}
+              step={1}
+              unit="%"
+              displayValue={`${weightUtilizationPct}% (${(targetMaxPayloadKg / 1000).toFixed(1)}t)`}
+              histMin={Math.round(historicalBenchmarks?.spaceAndWeight?.weightUtilPct?.min || 12)}
+              histMinCount={historicalBenchmarks?.spaceAndWeight?.weightUtilPct?.minCount || 0}
+              histAvg={Math.round(historicalBenchmarks?.spaceAndWeight?.weightUtilPct?.avg || 59)}
+              histMedian={Math.round(historicalBenchmarks?.spaceAndWeight?.weightUtilPct?.median || 58)}
+              histMode={Math.round(historicalBenchmarks?.spaceAndWeight?.weightUtilPct?.mostFrequent || 56)}
+              histModeCount={historicalBenchmarks?.spaceAndWeight?.weightUtilPct?.mostFrequentCount || 0}
+              histMax={Math.round(historicalBenchmarks?.spaceAndWeight?.weightUtilPct?.max || 98)}
+              histStdDev={Math.round(historicalBenchmarks?.spaceAndWeight?.weightUtilPct?.stdDev || 20)}
+              onChange={(pct) => {
+                setParamPresetMode('custom');
+                const safePct = Math.max(10, Math.min(105, Math.round(pct)));
+                setWeightUtilizationPct(safePct);
+                setTargetMaxPayloadKg(Math.round(28000 * (safePct / 100)));
+              }}
+              onPresetClick={(_, pct) => {
+                setParamPresetMode('custom');
+                const safePct = Math.max(10, Math.min(105, Math.round(pct)));
+                setWeightUtilizationPct(safePct);
+                setTargetMaxPayloadKg(Math.round(28000 * (safePct / 100)));
+              }}
+              onOpenHelp={() => setActiveHelpParam('weightUtil')}
+              onOpenChart={onOpenAnalyticsTab ? () => onOpenAnalyticsTab('warehouse-stock') : undefined}
+            />
           </div>
 
-          {/* Live Operational Alerts Strip below parameters so user reads alerts directly while tuning */}
+          {/* Live Operational Alerts Strip */}
           {historicalBenchmarks?.alerts?.length > 0 && (
-            <div className="bg-amber-50/90 border border-amber-200 rounded-xl p-2.5 space-y-1">
-              <div className="text-[10px] font-black uppercase text-amber-900 flex items-center space-x-1.5">
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+            <div className="bg-slate-950 text-slate-200 border border-slate-800 rounded-xl p-2.5 space-y-1">
+              <div className="text-[10px] font-black uppercase text-amber-400 flex items-center space-x-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
                 <span>Historical Benchmarks &amp; Live Adjustment Alerts ({historicalBenchmarks.containerSampleCount || 0} Containers / {historicalBenchmarks.receiptSampleCount || 0} Receipts)</span>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-1 text-[10px] text-amber-950 font-mono">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-1 text-[10px] font-mono">
                 {historicalBenchmarks.alerts.map((al: string, idx: number) => (
-                  <div key={idx} className="bg-white/70 rounded px-2 py-1 border border-amber-200/70">
+                  <div key={idx} className="bg-slate-900 rounded px-2 py-1 border border-slate-800">
                     • {al}
                   </div>
                 ))}
@@ -2320,16 +2402,16 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
             </div>
           )}
 
-          {/* Static Statistical Parameter Help Modal (Shows Exact Stats & Warehouse-Wise Data First + Optional "View Live Chart" Jump) */}
+          {/* Static Statistical Parameter Help Modal (Mean, Median, Mode, Min, Max, StdDev & Warehouse-Wise Stats) */}
           {activeHelpParam && (
-            <div className="bg-slate-900 text-white rounded-2xl border border-indigo-400/50 p-4 shadow-xl space-y-3">
-              <div className="flex items-center justify-between border-b border-white/15 pb-2">
+            <div className="bg-slate-950 text-white rounded-2xl border border-slate-700 p-4 shadow-xl space-y-3">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                 <div className="flex items-center space-x-2">
-                  <HelpCircle className="w-4 h-4 text-indigo-300" />
+                  <HelpCircle className="w-4 h-4 text-emerald-400" />
                   <h5 className="text-xs font-black uppercase tracking-wider">
-                    Historical Parameter Help &amp; Warehouse Statistics —{' '}
+                    Parameter Historical Statistics —{' '}
                     {activeHelpParam === 'spaceWeight'
-                      ? '#1 Space & Weight Balance'
+                      ? '#1 Space & Weight Ratio'
                       : activeHelpParam === 'fifo'
                       ? '#2 FIFO Load Speed'
                       : activeHelpParam === 'riskCap'
@@ -2344,13 +2426,12 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                 <button
                   type="button"
                   onClick={() => setActiveHelpParam(null)}
-                  className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-xs font-bold"
+                  className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-xs font-bold"
                 >
                   ✕ Close
                 </button>
               </div>
 
-              {/* Overall Stat Cards */}
               {(() => {
                 const st =
                   activeHelpParam === 'spaceUtil'
@@ -2371,48 +2452,51 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                     ? ' days'
                     : '%';
                 return (
-                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center font-mono">
-                    <div className="bg-white/10 rounded-lg p-2">
-                      <div className="text-[9px] text-slate-300 uppercase">Historical Avg</div>
-                      <div className="text-sm font-black text-emerald-300">{st?.avg ?? 0}{unit}</div>
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-center font-mono">
+                    <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
+                      <div className="text-[9px] text-slate-400 uppercase">Mean (Avg)</div>
+                      <div className="text-sm font-black text-emerald-400">{st?.avg ?? 0}{unit}</div>
                     </div>
-                    <div className="bg-white/10 rounded-lg p-2">
-                      <div className="text-[9px] text-slate-300 uppercase">StdDev (±σ)</div>
-                      <div className="text-sm font-black text-indigo-300">±{st?.stdDev ?? 0}{unit}</div>
+                    <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
+                      <div className="text-[9px] text-slate-400 uppercase">Median (50%)</div>
+                      <div className="text-sm font-black text-indigo-300">{st?.median ?? 0}{unit}</div>
                     </div>
-                    <div className="bg-white/10 rounded-lg p-2">
-                      <div className="text-[9px] text-slate-300 uppercase">Minimum (Min)</div>
-                      <div className="text-sm font-black text-cyan-300">{st?.min ?? 0}{unit}</div>
+                    <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
+                      <div className="text-[9px] text-slate-400 uppercase">Mode (Max-Freq)</div>
+                      <div className="text-sm font-black text-cyan-300">{st?.mostFrequent ?? 0}{unit} ({st?.mostFrequentCount ?? 0}×)</div>
                     </div>
-                    <div className="bg-white/10 rounded-lg p-2">
-                      <div className="text-[9px] text-slate-300 uppercase">No. of Min</div>
-                      <div className="text-sm font-black text-amber-300">{st?.minCount ?? 0} samples</div>
+                    <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
+                      <div className="text-[9px] text-slate-400 uppercase">StdDev (±σ)</div>
+                      <div className="text-sm font-black text-white">±{st?.stdDev ?? 0}{unit}</div>
                     </div>
-                    <div className="bg-white/10 rounded-lg p-2">
-                      <div className="text-[9px] text-slate-300 uppercase">Maximum (Max)</div>
-                      <div className="text-sm font-black text-rose-300">{st?.max ?? 0}{unit}</div>
+                    <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
+                      <div className="text-[9px] text-slate-400 uppercase">Minimum</div>
+                      <div className="text-sm font-black text-amber-300">{st?.min ?? 0}{unit} ({st?.minCount ?? 0}×)</div>
+                    </div>
+                    <div className="bg-slate-900 rounded-lg p-2 border border-slate-800">
+                      <div className="text-[9px] text-slate-400 uppercase">Maximum</div>
+                      <div className="text-sm font-black text-rose-400">{st?.max ?? 0}{unit} ({st?.maxCount ?? 0}×)</div>
                     </div>
                   </div>
                 );
               })()}
 
-              {/* Warehouse-Wise Table (or Top Fast Parties for #4) */}
               {activeHelpParam === 'fastCustomer' ? (
-                <div className="overflow-x-auto rounded-xl border border-white/15">
+                <div className="overflow-x-auto rounded-xl border border-slate-800">
                   <table className="w-full text-[11px] text-left">
-                    <thead className="bg-white/10 text-[10px] uppercase text-indigo-200">
+                    <thead className="bg-slate-900 text-[10px] uppercase text-slate-300">
                       <tr>
-                        <th className="p-2">Top Fast-Moving Customer</th>
+                        <th className="p-2">Top Customer</th>
                         <th className="p-2 text-right">Load Rate %</th>
                         <th className="p-2 text-right">Avg Load Days</th>
-                        <th className="p-2 text-right">Historical Lots</th>
+                        <th className="p-2 text-right">Samples</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-white/10 font-mono">
+                    <tbody className="divide-y divide-slate-800 font-mono">
                       {(historicalBenchmarks?.fastMovingCustomer?.topFastParties || []).map((fp: any) => (
                         <tr key={fp.party}>
                           <td className="p-2 font-sans font-bold text-white">{fp.party}</td>
-                          <td className="p-2 text-right text-emerald-300">{fp.loadRatePct}%</td>
+                          <td className="p-2 text-right text-emerald-400">{fp.loadRatePct}%</td>
                           <td className="p-2 text-right text-amber-300">{fp.avgAgeDays}d</td>
                           <td className="p-2 text-right text-slate-300">{fp.sampleCount}</td>
                         </tr>
@@ -2421,34 +2505,34 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                   </table>
                 </div>
               ) : (
-                <div className="overflow-x-auto rounded-xl border border-white/15">
+                <div className="overflow-x-auto rounded-xl border border-slate-800">
                   <table className="w-full text-[11px] text-left">
-                    <thead className="bg-white/10 text-[10px] uppercase text-indigo-200">
+                    <thead className="bg-slate-900 text-[10px] uppercase text-slate-300">
                       <tr>
                         <th className="p-2">Warehouse</th>
                         <th className="p-2 text-right">Containers</th>
-                        <th className="p-2 text-right">Space Avg (m³)</th>
-                        <th className="p-2 text-right">Weight Avg (Ton)</th>
-                        <th className="p-2 text-right">FIFO Wait Avg</th>
-                        <th className="p-2 text-right">Risk % Avg (Min ×N)</th>
+                        <th className="p-2 text-right">Space Mean / Med (m³)</th>
+                        <th className="p-2 text-right">Weight Mean / Med (t)</th>
+                        <th className="p-2 text-right">FIFO Mean (Min ×N)</th>
+                        <th className="p-2 text-right">Risk Mean / Mode</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-white/10 font-mono">
+                    <tbody className="divide-y divide-slate-800 font-mono">
                       {(historicalBenchmarks?.byWarehouse || []).map((bw: any) => (
                         <tr key={bw.warehouse}>
                           <td className="p-2 font-sans font-black text-amber-300">{bw.warehouse}</td>
                           <td className="p-2 text-right">{bw.containersCount}</td>
                           <td className="p-2 text-right text-indigo-200">
-                            {bw.cbm?.avg ?? 0} (±{bw.cbm?.stdDev ?? 0})
+                            {bw.cbm?.avg ?? 0} / {bw.cbm?.median ?? 0} (±{bw.cbm?.stdDev ?? 0})
                           </td>
                           <td className="p-2 text-right text-emerald-300">
-                            {((bw.weightKg?.avg || 0) / 1000).toFixed(1)}t (±{((bw.weightKg?.stdDev || 0) / 1000).toFixed(1)}t)
+                            {((bw.weightKg?.avg || 0) / 1000).toFixed(1)}t / {((bw.weightKg?.median || 0) / 1000).toFixed(1)}t
                           </td>
                           <td className="p-2 text-right text-cyan-200">
                             {bw.fifoDays?.avg ?? 0}d (Min {bw.fifoDays?.min ?? 0}d ×{bw.fifoDays?.minCount ?? 0})
                           </td>
                           <td className="p-2 text-right text-rose-300">
-                            {bw.riskPct?.avg ?? 0}% (Min {bw.riskPct?.min ?? 0}% ×{bw.riskPct?.minCount ?? 0})
+                            {bw.riskPct?.avg ?? 0}% / Mode {bw.riskPct?.mostFrequent ?? 0}%
                           </td>
                         </tr>
                       ))}
@@ -2461,12 +2545,12 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                 <button
                   type="button"
                   onClick={() => {
-                    applyHistoricalAverages(historicalBenchmarks);
+                    applyHistoricalAverages(historicalBenchmarks, 'histAvg');
                     setActiveHelpParam(null);
                   }}
                   className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black"
                 >
-                  Apply Historical Avg to Controls
+                  Apply Historical Mean (Avg)
                 </button>
                 {onOpenAnalyticsTab && (
                   <button
