@@ -38,6 +38,7 @@ export interface IPredictLoadingPlanOptions {
   spaceWeightBalance?: number; // 0 = Max Space/CBM, 0.5 = Balanced Both (Recommended), 1 = Max Weight/KG
   riskSplitEnabled?: boolean;
   maxRiskyCbmRatio?: number;
+  mandatoryParties?: string[]; // Customer/Party names locked to be loaded first compulsorily
   containersPerGroup?: number; // exact number of containers user wants (1..10)
   createdBy?: string;
 }
@@ -602,6 +603,12 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
 
   // Incorporate ALL WarehouseReceipt goods details saved in warehouse so risk model & party velocity learn from full inventory
   for (const r of receipts as any[]) {
+    const rOrigQ = Number(r.quantity || 0);
+    const rOrigVol = parseMetricNumber(r.volume);
+    const rOrigWt = parseMetricNumber(r.weight);
+    // Exclude inward entry errors where CTN, CBM, and Weight are ALL zero at receipt entry time
+    if (rOrigQ <= 0 && rOrigVol <= 0 && rOrigWt <= 0) continue;
+
     const remQ = r.remainingQuantity !== undefined && r.remainingQuantity !== null
       ? Number(r.remainingQuantity)
       : Math.max(0, Number(r.quantity || 0) - Number(r.loadedQuantity || 0));
@@ -970,6 +977,14 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
   const enriched: IEnrichedBalanceCandidate[] = [];
 
   for (const r of rawReceipts as any[]) {
+    // Exclude inward receipt entry errors where Carton, CBM, and Weight are all zero at entry
+    const origEntryQ = Number(r.quantity || 0);
+    const origEntryVol = parseMetricNumber(r.volume);
+    const origEntryWt = parseMetricNumber(r.weight);
+    if (origEntryQ <= 0 && origEntryVol <= 0 && origEntryWt <= 0) {
+      continue;
+    }
+
     const rawStatus = String(r.status || '').trim();
     const rawStockStatus = String(r.stockstatus || '').trim();
     if (
@@ -1372,6 +1387,9 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
     Array.isArray(options.selectedWarehouses) && options.selectedWarehouses.length > 0
       ? new Set(options.selectedWarehouses.map((w) => w.trim().toUpperCase()).filter(Boolean))
       : null;
+  const mandatoryPartySet = new Set(
+    (options.mandatoryParties || []).map((p) => String(p || '').toUpperCase().trim()).filter(Boolean)
+  );
 
   const filteredCandidates = selectedWhSet
     ? candidates.filter((c) => selectedWhSet.has(c.warehouse.trim().toUpperCase()))
@@ -1451,48 +1469,54 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
 
           for (const cand of remainingPool) {
             if (cand.availableQty <= 0 || chosenReceiptSet.has(cand.receiptId)) continue;
+            const isMandatoryCustomer = mandatoryPartySet.has(String(cand.party || '').toUpperCase().trim());
 
-            // Check customs container concentration limits
-            if (cand.cargoType === 'custom' && curCustomCount >= maxCustomPerCont) {
-              skipReasons.set(cand.receiptId, `Deferred: Container already has ${curCustomCount} CUSTOM items (India/China RMS limit)`);
-              continue;
-            }
-            if (cand.cargoType === 'copy' && curCopyCount >= maxCopyPerCont) {
-              skipReasons.set(cand.receiptId, `Deferred: Container already has ${curCopyCount} COPY items (IPR customs limit)`);
-              continue;
-            }
-            if (cand.cargoType === 'battery' && curBatteryCount >= maxBatteryPerCont) {
-              skipReasons.set(cand.receiptId, `Deferred: Container already has ${curBatteryCount} BATTERY item (IMDG/DG limit)`);
-              continue;
-            }
+            // Check customs container concentration limits (bypassed only if user explicitly marked customer compulsory)
+            if (!isMandatoryCustomer) {
+              if (cand.cargoType === 'custom' && curCustomCount >= maxCustomPerCont) {
+                skipReasons.set(cand.receiptId, `Deferred: Container already has ${curCustomCount} CUSTOM items (India/China RMS limit)`);
+                continue;
+              }
+              if (cand.cargoType === 'copy' && curCopyCount >= maxCopyPerCont) {
+                skipReasons.set(cand.receiptId, `Deferred: Container already has ${curCopyCount} COPY items (IPR customs limit)`);
+                continue;
+              }
+              if (cand.cargoType === 'battery' && curBatteryCount >= maxBatteryPerCont) {
+                skipReasons.set(cand.receiptId, `Deferred: Container already has ${curBatteryCount} BATTERY item (IMDG/DG limit)`);
+                continue;
+              }
 
-            const maxRiskyCbmLeft = targetCbm * maxRiskyCbmRatio - curRiskyCbm;
-            if (cand.isRisky && (maxRiskyCbmRatio <= 0.01 || (riskSplitEnabled && maxRiskyCbmLeft < 0.25))) {
-              skipReasons.set(cand.receiptId, `Deferred: Risky cargo share reached ${Math.round(maxRiskyCbmRatio * 100)}% container cap`);
-              continue;
+              const maxRiskyCbmLeft = targetCbm * maxRiskyCbmRatio - curRiskyCbm;
+              if (cand.isRisky && (maxRiskyCbmRatio <= 0.01 || (riskSplitEnabled && maxRiskyCbmLeft < 0.25))) {
+                skipReasons.set(cand.receiptId, `Deferred: Risky cargo share reached ${Math.round(maxRiskyCbmRatio * 100)}% container cap`);
+                continue;
+              }
             }
 
             // Compute maximum cartons allowed for this item in THIS container
             let allowedQty = cand.availableQty;
 
-            // Rule A: Risky item partial loading rule ("jis time risk hai usko ek sath load nahi kar")
-            if (riskSplitEnabled && cand.requiresPartialLoad && maxRiskyCbmRatio < 0.9) {
-              const fracCap = Math.min(1, Math.max(cand.recommendedMaxFractionPerContainer, cand.mlPredictedSplitRatio || 0.5) + Math.max(0, maxRiskyCbmRatio - 0.35) * 0.6);
-              const qtyByFrac = Math.max(1, Math.floor(cand.availableQty * fracCap));
-              const singleCbmCap = maxRiskyCbmRatio >= 0.5 ? Math.max(cand.maxSingleItemCbmInContainer, targetCbm * maxRiskyCbmRatio * 0.5) : cand.maxSingleItemCbmInContainer;
-              const qtyBySingleCbm = Math.max(1, Math.floor(singleCbmCap / Math.max(0.001, cand.cbmPerCtn)));
-              const qtyByRiskBudget = Math.max(0, Math.floor(maxRiskyCbmLeft / Math.max(0.001, cand.cbmPerCtn)));
-              allowedQty = Math.min(allowedQty, qtyByFrac, qtyBySingleCbm, qtyByRiskBudget);
-              if (allowedQty <= 0) {
-                skipReasons.set(cand.receiptId, 'Deferred: Risky CBM budget full in this container');
-                continue;
-              }
-            } else if (cand.isRisky && maxRiskyCbmRatio < 1.0) {
-              const qtyByRiskBudget = Math.max(0, Math.floor(maxRiskyCbmLeft / Math.max(0.001, cand.cbmPerCtn)));
-              allowedQty = Math.min(allowedQty, qtyByRiskBudget);
-              if (allowedQty <= 0) {
-                skipReasons.set(cand.receiptId, 'Deferred: Risky CBM budget full in this container');
-                continue;
+            if (!isMandatoryCustomer) {
+              const maxRiskyCbmLeft = targetCbm * maxRiskyCbmRatio - curRiskyCbm;
+              // Rule A: Risky item partial loading rule ("jis time risk hai usko ek sath load nahi kar")
+              if (riskSplitEnabled && cand.requiresPartialLoad && maxRiskyCbmRatio < 0.9) {
+                const fracCap = Math.min(1, Math.max(cand.recommendedMaxFractionPerContainer, cand.mlPredictedSplitRatio || 0.5) + Math.max(0, maxRiskyCbmRatio - 0.35) * 0.6);
+                const qtyByFrac = Math.max(1, Math.floor(cand.availableQty * fracCap));
+                const singleCbmCap = maxRiskyCbmRatio >= 0.5 ? Math.max(cand.maxSingleItemCbmInContainer, targetCbm * maxRiskyCbmRatio * 0.5) : cand.maxSingleItemCbmInContainer;
+                const qtyBySingleCbm = Math.max(1, Math.floor(singleCbmCap / Math.max(0.001, cand.cbmPerCtn)));
+                const qtyByRiskBudget = Math.max(0, Math.floor(maxRiskyCbmLeft / Math.max(0.001, cand.cbmPerCtn)));
+                allowedQty = Math.min(allowedQty, qtyByFrac, qtyBySingleCbm, qtyByRiskBudget);
+                if (allowedQty <= 0) {
+                  skipReasons.set(cand.receiptId, 'Deferred: Risky CBM budget full in this container');
+                  continue;
+                }
+              } else if (cand.isRisky && maxRiskyCbmRatio < 1.0) {
+                const qtyByRiskBudget = Math.max(0, Math.floor(maxRiskyCbmLeft / Math.max(0.001, cand.cbmPerCtn)));
+                allowedQty = Math.min(allowedQty, qtyByRiskBudget);
+                if (allowedQty <= 0) {
+                  skipReasons.set(cand.receiptId, 'Deferred: Risky CBM budget full in this container');
+                  continue;
+                }
               }
             }
 
@@ -1512,7 +1536,7 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
 
             // On Pass 1, prefer not splitting small normal items awkwardly (< 25% of lot) unless needed on Pass 2
             const fitFraction = fitQty / cand.availableQty;
-            if (pass === 1 && !cand.isRisky && fitFraction < 0.35 && cand.availableQty > 5 && curCbm < targetCbm - 6) {
+            if (!isMandatoryCustomer && pass === 1 && !cand.isRisky && fitFraction < 0.35 && cand.availableQty > 5 && curCbm < targetCbm - 6) {
               continue;
             }
 
@@ -1589,7 +1613,10 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
             const customerVelocityBonus = cand.customerVelocityScore * customerVelocityWeight * 0.45;
             const anomalyPenalty = cand.anomalyScore >= 50 ? -0.22 : cand.anomalyDetected ? -0.06 : 0;
 
+            const mandatoryCustomerBonus = isMandatoryCustomer ? 50.0 : 0;
+
             const score =
+              mandatoryCustomerBonus +
               fifoNorm * fifoWeight +
               cand.mlPredictedLoadProb * (1 - fifoWeight * 0.5) * 0.65 +
               cand.tfLoadScore * 0.25 +
@@ -1617,6 +1644,7 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
               bestGnnAff = gnnAff;
 
               const reasons: string[] = [];
+              if (isMandatoryCustomer) reasons.push(`★ COMPULSORY CUSTOMER (${cand.party})`);
               if (cand.fifoRank <= 15) reasons.push(`FIFO #${cand.fifoRank} (${cand.fifoAgeDays}d in WH)`);
               if (cand.isAlreadyPartial) reasons.push('Carry-forward partial balance');
               if (cand.customerVelocityScore >= 0.62) reasons.push('Fast-moving customer');

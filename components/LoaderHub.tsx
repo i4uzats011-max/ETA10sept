@@ -140,6 +140,9 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
   } = useAppSelector((state) => state.loadingPlan);
 
   const [activeSubTab, setActiveSubTab] = useState<'stock' | 'plans' | 'uploads' | 'notifications' | 'ml-predictor' | 'analytics-charts'>('stock');
+  const [analyticsFocusSection, setAnalyticsFocusSection] = useState<
+    'risk-analysis' | 'warehouse-stock' | 'if-loaded' | 'fifo-time' | 'model-learning' | 'scenarios' | null
+  >(null);
   const [notificationReceiptDate, setNotificationReceiptDate] = useState<string>('');
 
   // Dynamic Shipping Carriers state
@@ -5454,15 +5457,24 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
           onPlanApplied={() => {
             dispatch(fetchWarehouseReceipts());
             dispatch(fetchLoadingPlans());
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new Event('loading-analytics-updated'));
+            }
           }}
           onOpenPlansTab={() => setActiveSubTab('plans')}
-          onOpenAnalyticsTab={() => setActiveSubTab('analytics-charts')}
+          onOpenAnalyticsTab={(section) => {
+            setAnalyticsFocusSection(section || null);
+            setActiveSubTab('analytics-charts');
+          }}
         />
       )}
 
       {/* SUBTAB 6: DEDICATED CHARTS-ONLY ANALYTICS & RISK DASHBOARD */}
       {activeSubTab === 'analytics-charts' && (
         <LoadingAnalyticsDashboard
+          focusSection={analyticsFocusSection}
+          refreshSignal={`${warehouseReceipts.length}-${loadingPlans.length}`}
+          onClearFocus={() => setAnalyticsFocusSection(null)}
           onOpenPredictorTab={() => setActiveSubTab('ml-predictor')}
         />
       )}
