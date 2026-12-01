@@ -51,6 +51,7 @@ interface IComparisonRow {
   ldbMessage?: string;
   dbEta: string;
   suggestedEta: string;
+  suggestedDestinationDate?: string;
   varianceDays: number;
   remarksTimeline: IRemarkItem[];
   status: 'SUCCESS' | 'FAILED' | 'PENDING';
@@ -88,12 +89,45 @@ interface IComparisonRow {
   }>;
   mlPredictedPortDate?: string;
   mlPredictedEta?: string;
+  myEta?: string;
+  mlEta?: string;
+  mlEstimatedBufferDays?: number;
+  myClearanceBufferDays?: number;
+  etaComparisonDiffDays?: number;
+  selectedEtaSource?: 'MY_ETA' | 'ML_ETA';
+  timestampStates?: {
+    loading: 'actual' | 'estimate' | 'changed';
+    port: 'actual' | 'estimate' | 'changed';
+    dryPort: 'actual' | 'estimate' | 'changed';
+    eta: 'actual' | 'estimate' | 'changed';
+  };
   mlConfidence?: number;
   mlNewsRiskScore?: number;
   mlMethod?: string;
   mlErrorDetected?: boolean;
   mlErrors?: string[];
   etaMethodUsed?: string;
+}
+
+type TimestampState = 'actual' | 'estimate' | 'changed';
+
+function getTimestampBadgeStyle(state?: TimestampState) {
+  if (state === 'changed') {
+    return {
+      cls: 'bg-red-100 text-red-800 border-red-300',
+      label: 'Changed',
+    };
+  }
+  if (state === 'actual') {
+    return {
+      cls: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+      label: 'Actual',
+    };
+  }
+  return {
+    cls: 'bg-amber-100 text-amber-900 border-amber-300',
+    label: 'Estimate',
+  };
 }
 
 interface IFailureItem {
@@ -302,11 +336,14 @@ export default function ContainerTrackingAgentComparison() {
               <h3 className="font-bold text-base sm:text-lg tracking-wide flex items-center gap-2">
                 <span>Container Tracking Agent &amp; Comparison Hub</span>
                 <span className="text-[10px] font-mono px-2 py-0.5 bg-emerald-500/20 text-emerald-300 rounded-full border border-emerald-400/30">
-                  ETA = Port Date + 10 Days
+                  |ML − MY| &gt; 5d ➔ MY ETA | ≤ 5d ➔ ML ETA
                 </span>
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                4-Point Comparison: Loading Date • Shipping Line • Destination Port Date • Dry Port Clearance. All milestones auto-synced to remarks.
+                Sea Port Final: MY +15d vs ML Buffer • Dry Port Final: MY +10d vs ML Buffer •{' '}
+                <span className="text-emerald-400 font-semibold">Green = Actual</span> •{' '}
+                <span className="text-amber-300 font-semibold">Yellow = Estimate</span> •{' '}
+                <span className="text-red-400 font-semibold">Red = Changed</span>
               </p>
             </div>
           </div>
@@ -521,10 +558,16 @@ export default function ContainerTrackingAgentComparison() {
                         {/* 1. Loading Date */}
                         <td className="py-3 px-3 bg-slate-50/50">
                           <div className="text-[11px] text-slate-500 font-mono">DB: {row.dbLoadingDate || '—'}</div>
-                          <div className="text-xs font-bold text-slate-800 font-mono flex items-center gap-1">
-                            <Clock className="w-3 h-3 text-indigo-500" />
-                            <span>{row.agentLoadingDate || '—'}</span>
-                          </div>
+                          {(() => {
+                            const badge = getTimestampBadgeStyle(row.timestampStates?.loading);
+                            return (
+                              <div className={`mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-xs font-bold font-mono ${badge.cls}`}>
+                                <Clock className="w-3 h-3 shrink-0" />
+                                <span>{row.agentLoadingDate || '—'}</span>
+                                <span className="text-[9px] uppercase opacity-80">({badge.label})</span>
+                              </div>
+                            );
+                          })()}
                         </td>
 
                         {/* 2. Shipping Line */}
@@ -584,23 +627,29 @@ export default function ContainerTrackingAgentComparison() {
                               )}
                             </div>
                           ) : (
-                            <div className="text-xs font-bold font-mono flex items-center gap-1 text-emerald-800 mt-0.5">
-                              <Calendar className="w-3 h-3 text-emerald-600 shrink-0" />
-                              <span>Agent: {row.agentPortDate}</span>
-                              {row.status !== 'FAILED' && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingPortRowId(row.containerId);
-                                    setEditedPortInput(/^\d{4}-\d{2}-\d{2}/.test(row.agentPortDate || '') ? row.agentPortDate.slice(0, 10) : '');
-                                  }}
-                                  className="p-0.5 text-slate-400 hover:text-blue-600 cursor-pointer"
-                                  title="Edit Port Date (immediately recalculates ETA & saves to DB)"
-                                >
-                                  <Edit3 className="w-3 h-3" />
-                                </button>
-                              )}
-                            </div>
+                            (() => {
+                              const badge = getTimestampBadgeStyle(row.timestampStates?.port);
+                              return (
+                                <div className={`text-xs font-bold font-mono inline-flex items-center gap-1 px-1.5 py-0.5 rounded border mt-0.5 ${badge.cls}`}>
+                                  <Calendar className="w-3 h-3 shrink-0" />
+                                  <span>{row.agentPortDate}</span>
+                                  <span className="text-[9px] uppercase opacity-80">({badge.label})</span>
+                                  {row.status !== 'FAILED' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingPortRowId(row.containerId);
+                                        setEditedPortInput(/^\d{4}-\d{2}-\d{2}/.test(row.agentPortDate || '') ? row.agentPortDate.slice(0, 10) : '');
+                                      }}
+                                      className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+                                      title="Edit Port Date (immediately recalculates ETA & saves to DB)"
+                                    >
+                                      <Edit3 className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })()
                           )}
                           <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-50 border border-red-300 text-[10px] font-black font-mono text-red-600">
                             <span>🤖 ML Port:</span>
@@ -624,8 +673,18 @@ export default function ContainerTrackingAgentComparison() {
                           </div>
                           <div className="text-xs font-bold text-teal-800 flex items-center gap-1 mt-0.5">
                             <Truck className="w-3.5 h-3.5 text-teal-600 shrink-0" />
-                            <span>{row.dryPortName} (Clearance)</span>
+                            <span>{row.dryPortName}</span>
                           </div>
+                          {row.suggestedDestinationDate && row.suggestedDestinationDate !== 'Pending' && (() => {
+                            const dryBadge = getTimestampBadgeStyle(row.timestampStates?.dryPort);
+                            return (
+                              <div className={`mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold font-mono ${dryBadge.cls}`}>
+                                <span>{row.dryPortName === 'SEA_PORT_FINAL' || String(row.dryPortName || '').includes('Sea Port Direct') ? 'Port:' : 'ICD:'}</span>
+                                <span>{row.suggestedDestinationDate}</span>
+                                <span className="text-[9px] uppercase opacity-80">({dryBadge.label})</span>
+                              </div>
+                            );
+                          })()}
                           {row.ldbLocation && (
                             <div className="mt-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-200 inline-flex items-center gap-1 max-w-full">
                               <span className="shrink-0">{row.ldbStatus === 'RAIL_OUT' ? '🚆 Rail:' : '⚓ Port:'}</span>
@@ -634,20 +693,34 @@ export default function ContainerTrackingAgentComparison() {
                           )}
                         </td>
 
-                        {/* 5. ETA: 3-Way Comparison (DB vs Agent vs ML in Red) */}
+                        {/* 5. ETA: Agent Selection via MY ETA vs ML ETA (>5d Rule) */}
                         <td className="py-3 px-3 bg-blue-50/30">
                           <div className="text-[11px] text-slate-600 font-mono">
                             DB: {row.dbEta || 'Pending'}
                           </div>
-                          <div className="text-xs font-bold text-blue-700 font-mono flex items-center gap-1 mt-0.5">
-                            <span>Agent:</span>
-                            <span className="bg-blue-100 px-1.5 py-0.5 rounded text-blue-900 border border-blue-200">
-                              {row.suggestedEta}
-                            </span>
-                          </div>
-                          <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-50 border border-red-300 text-[10px] font-black font-mono text-red-600">
-                            <span>🤖 ML ETA:</span>
-                            <span>{row.mlPredictedEta || 'Pending'}</span>
+                          {(() => {
+                            const etaBadge = getTimestampBadgeStyle(row.timestampStates?.eta);
+                            return (
+                              <div className={`mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-xs font-bold font-mono ${etaBadge.cls}`}>
+                                <span>{row.suggestedEta}</span>
+                                <span className="text-[9px] uppercase opacity-85">
+                                  ({etaBadge.label} • {row.selectedEtaSource === 'MY_ETA' ? 'MY' : 'ML'})
+                                </span>
+                              </div>
+                            );
+                          })()}
+                          <div className="mt-1 space-y-0.5 text-[10px] font-mono">
+                            <div className="text-slate-700">
+                              MY ETA (+{row.myClearanceBufferDays ?? 10}d): <span className="font-bold">{row.myEta || 'Pending'}</span>
+                            </div>
+                            <div className="text-indigo-700">
+                              ML ETA (+{row.mlEstimatedBufferDays ?? 10}d): <span className="font-bold">{row.mlEta || row.mlPredictedEta || 'Pending'}</span>
+                            </div>
+                            {row.etaComparisonDiffDays !== undefined && (
+                              <div className="inline-block px-1.5 py-0.5 rounded bg-slate-100 border border-slate-300 text-[9px] font-bold text-slate-700">
+                                |ML − MY| = {row.etaComparisonDiffDays}d ➔ {row.selectedEtaSource === 'MY_ETA' ? 'Took MY ETA (>5d)' : 'Took ML ETA (≤5d)'}
+                              </div>
+                            )}
                           </div>
                         </td>
 

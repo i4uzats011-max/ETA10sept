@@ -154,10 +154,15 @@ def main():
                     "to_delivery": (del_dt - r_dt).days if del_dt else None,
                 })
 
+        shipped_to_str = str(doc.get("shippedTo") or "MUNDRA").upper().strip()
+        is_rail = any(k in shipped_to_str for k in ["ICD", "DRY PORT", "DELHI", "NCR", "KATHUWAS", "DADRI", "TUGHLAKABAD", "LUDHIANA", "SONIPAT", "GARHI", "RAIL", "PATLI", "REWARI"])
+        sea_clearance_buf = (del_dt - pd_dt).days if (not is_rail and pd_dt and del_dt and 0 <= (del_dt - pd_dt).days <= 45) else None
+        dry_clearance_buf = (del_dt - (dd_dt or pd_dt)).days if (is_rail and (dd_dt or pd_dt) and del_dt and 0 <= (del_dt - (dd_dt or pd_dt)).days <= 45) else None
+
         rows.append({
             "shipping_line": str(doc.get("shippingLine") or "UNKNOWN").upper().strip(),
             "warehouse": str(doc.get("warehouse") or "UNKNOWN").upper().strip(),
-            "shipped_to": str(doc.get("shippedTo") or "MUNDRA").upper().strip(),
+            "shipped_to": shipped_to_str,
             "loading_month": ld.month,
             "loading_dow": ld.weekday(),
             "news_risk_score": news_risk,
@@ -169,6 +174,8 @@ def main():
             "load_to_deliv": load_to_deliv,
             "port_to_dry": port_to_dry,
             "port_to_deliv": port_to_deliv,
+            "sea_clearance_buffer": sea_clearance_buf,
+            "dry_clearance_buffer": dry_clearance_buf,
         })
 
     df = pd.DataFrame(rows)
@@ -188,6 +195,8 @@ def main():
         "load_to_deliv",
         "port_to_dry",
         "port_to_deliv",
+        "sea_clearance_buffer",
+        "dry_clearance_buffer",
     ]
     stage_results = {}
     for target in stage_targets:
@@ -210,6 +219,7 @@ def main():
                 }
 
     # Dynamic all-pairs permutation/combination matrix across every timestamp on each container
+    # (warehouse receipt vs all dates, each date vs all dates, and all dates vs each date)
     pair_buckets = {}
     for doc in delivered:
         c_alias = str(doc.get("container") or "").strip().upper()
@@ -225,11 +235,13 @@ def main():
             if v:
                 ms.append((k, v))
         for i in range(len(ms)):
-            for j in range(i + 1, len(ms)):
+            for j in range(len(ms)):
+                if i == j:
+                    continue
                 k1, d1 = ms[i]
                 k2, d2 = ms[j]
                 diff = (d2 - d1).days
-                if -10 <= diff <= 180:
+                if -180 <= diff <= 180:
                     pair_buckets.setdefault(f"{k1}->{k2}", []).append(diff)
 
     pairwise_summary = {}

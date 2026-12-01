@@ -119,6 +119,18 @@ export interface IAgentTrackResult {
   }>;
   mlPredictedPortDate?: string;
   mlPredictedEta?: string;
+  myEta?: string;
+  mlEta?: string;
+  mlEstimatedBufferDays?: number;
+  myClearanceBufferDays?: number;
+  etaComparisonDiffDays?: number;
+  selectedEtaSource?: 'MY_ETA' | 'ML_ETA';
+  timestampStates?: {
+    loading: 'actual' | 'estimate' | 'changed';
+    port: 'actual' | 'estimate' | 'changed';
+    dryPort: 'actual' | 'estimate' | 'changed';
+    eta: 'actual' | 'estimate' | 'changed';
+  };
   mlConfidence?: number;
   mlNewsRiskScore?: number;
   mlMethod?: string;
@@ -126,6 +138,54 @@ export interface IAgentTrackResult {
   mlErrors?: string[];
   etaMethodUsed?: string;
   stageBreakdown?: any[];
+}
+
+function addDaysYmd(ymd: string, days: number): string {
+  if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return ymd;
+  const d = new Date(`${ymd}T00:00:00Z`);
+  if (isNaN(d.getTime())) return ymd;
+  return new Date(d.getTime() + days * 86400000).toISOString().slice(0, 10);
+}
+
+/**
+ * Compares ML ETA vs MY ETA (+15d Sea Port / +10d Dry Port):
+ * If |ML ETA - MY ETA| > 5 days -> select MY ETA; otherwise (<= 5 days) -> select ML ETA.
+ */
+function selectEtaByFiveDayRule(params: {
+  isRail: boolean;
+  seaPortDate: string;
+  dryPortDate: string;
+  mlEstimatedBufferDays: number;
+}) {
+  const { isRail, seaPortDate, dryPortDate, mlEstimatedBufferDays } = params;
+  const myClearanceBufferDays = isRail ? 10 : 15;
+  const anchor = isRail ? dryPortDate : seaPortDate;
+  if (!anchor || !/^\d{4}-\d{2}-\d{2}$/.test(anchor)) {
+    return {
+      myEta: 'Pending',
+      mlEta: 'Pending',
+      selectedEta: 'Pending',
+      selectedEtaSource: 'MY_ETA' as const,
+      etaComparisonDiffDays: 0,
+      myClearanceBufferDays,
+      mlEstimatedBufferDays,
+      chosenClearanceDays: myClearanceBufferDays,
+    };
+  }
+  const myEta = addDaysYmd(anchor, myClearanceBufferDays);
+  const mlEta = addDaysYmd(anchor, mlEstimatedBufferDays);
+  const etaComparisonDiffDays = Math.abs(diffCalendarDays(mlEta, myEta));
+  const useMyEta = etaComparisonDiffDays > 5;
+  return {
+    myEta,
+    mlEta,
+    selectedEta: useMyEta ? myEta : mlEta,
+    selectedEtaSource: (useMyEta ? 'MY_ETA' : 'ML_ETA') as 'MY_ETA' | 'ML_ETA',
+    etaComparisonDiffDays,
+    myClearanceBufferDays,
+    mlEstimatedBufferDays,
+    chosenClearanceDays: useMyEta ? myClearanceBufferDays : mlEstimatedBufferDays,
+  };
 }
 
 export interface ITrackingAgentRunSummary {
@@ -967,42 +1027,63 @@ async function processSingleContainerTracking(params: {
       reconciliationNote,
     } = milestoneCalc;
 
-    // ML analyzes only:
-    // 1) If ML detects an error, Agent updates its search/resolution method while preserving the strict +15d / +10d formula.
-    // 2) If ML's predicted ETA is within +1 to +2 days above the strict formula ETA, Agent adopts that +1..+2d ML buffer.
-    if (
-      suggestedEta &&
-      suggestedEta !== 'Pending' &&
-      preMlPred.modelPredictedEta &&
-      preMlPred.modelPredictedEta !== 'Pending' &&
-      !actualDryPortDate
-    ) {
-      const mlDelta = diffCalendarDays(preMlPred.modelPredictedEta, suggestedEta);
-      if (mlDelta >= 1 && mlDelta <= 2) {
-        suggestedEta = preMlPred.modelPredictedEta;
-        totalBufferDays += mlDelta;
-        reconciliationNote = `${reconciliationNote} + ML Buffer (+${mlDelta}d within 1-2d tolerance)`.trim();
-      }
-    }
+    const isRailRoute = isRailOutDestinationUtil(c.shippedTo || fullRoute, c.remarks, ldbData);
 
+    // Handle ML Error Alerts (e.g., actual LDB ICD arrival / drift recalibration) on the anchor dates first
     if (preMlPred.mlErrorDetected && preMlPred.mlRecommendedMethod !== 'STANDARD_RULE_MATCHED') {
-      etaMethodUsed = preMlPred.mlRecommendedMethod;
       if (
         preMlPred.mlRecommendedMethod === 'ANCHOR_ACTUAL_LDB_ICD' &&
-        preMlPred.mlCorrectedDestDate &&
-        preMlPred.mlCorrectedEta
+        preMlPred.mlCorrectedDestDate
       ) {
         suggestedDestDate = preMlPred.mlCorrectedDestDate;
-        suggestedEta = preMlPred.mlCorrectedEta;
       } else if (
         preMlPred.mlRecommendedMethod === 'DRIFT_RECALIBRATION' &&
-        preMlPred.mlCorrectedEta &&
+        preMlPred.mlCorrectedDestDate &&
         suggestedEta < getTodayIstYmd()
       ) {
-        suggestedDestDate = preMlPred.mlCorrectedDestDate || suggestedDestDate;
-        suggestedEta = preMlPred.mlCorrectedEta;
+        suggestedDestDate = preMlPred.mlCorrectedDestDate;
       }
-      reconciliationNote = `[ML Audit -> Agent Search Method: ${etaMethodUsed}] ${preMlPred.mlErrors[0] || ''} | ${reconciliationNote}`.trim();
+      reconciliationNote = `[ML Audit: ${preMlPred.mlErrors[0] || preMlPred.mlRecommendedMethod}] ${reconciliationNote}`.trim();
+    }
+
+    // Recompute ML buffer prediction using the resolved anchor dates (Sea Port / Dry Port)
+    const anchoredMlPred = predictProperEta(
+      {
+        ...c,
+        loadingDate: agentLoadDate || dbLoadDate,
+        shippingLine: agentCarrier,
+        portDate: resolvedPortDate,
+        rawEta: resolvedPortDate,
+        destinationDate: suggestedDestDate,
+        eta: suggestedEta,
+      },
+      histStats,
+      newsCtx,
+      {
+        ldbStatusType: ldbData?.statusType,
+        ldbOrgName: ldbData?.orgName,
+      }
+    );
+
+    // Core rule: Compare ML ETA vs MY ETA (Sea Port + 15d / Dry Port + 10d).
+    // If |ML ETA - MY ETA| > 5 days -> choose MY ETA; else -> choose ML ETA.
+    const etaDecision = selectEtaByFiveDayRule({
+      isRail: isRailRoute,
+      seaPortDate: resolvedPortDate,
+      dryPortDate: suggestedDestDate,
+      mlEstimatedBufferDays: anchoredMlPred.mlEstimatedBufferDays,
+    });
+    if (etaDecision.selectedEta !== 'Pending') {
+      suggestedEta = etaDecision.selectedEta;
+      clearanceBufferDays = etaDecision.chosenClearanceDays;
+      totalBufferDays = (isRailRoute ? railTransitBufferDays : 0) + clearanceBufferDays;
+      etaMethodUsed =
+        etaDecision.selectedEtaSource === 'MY_ETA'
+          ? `MY_ETA_GT_5D_DIFF (|ML-MY|=${etaDecision.etaComparisonDiffDays}d > 5d)`
+          : `ML_ETA_WITHIN_5D (+${etaDecision.mlEstimatedBufferDays}d ML buffer vs +${etaDecision.myClearanceBufferDays}d MY)`;
+      reconciliationNote = `${reconciliationNote} | Selected ${etaDecision.selectedEtaSource} (${etaDecision.selectedEta}) vs ${
+        etaDecision.selectedEtaSource === 'MY_ETA' ? `ML=${etaDecision.mlEta}` : `MY=${etaDecision.myEta}`
+      } [diff ${etaDecision.etaComparisonDiffDays}d]`.trim();
     }
 
     // Date-wise Milestone Remarks
@@ -1064,23 +1145,34 @@ async function processSingleContainerTracking(params: {
       if (!isNaN(diffMs)) varianceDays = Math.round(diffMs / 86400000);
     }
 
-    const mlPred = predictProperEta(
-      {
-        ...c,
-        loadingDate: agentLoadDate || dbLoadDate,
-        shippingLine: agentCarrier,
-        portDate: resolvedPortDate,
-        rawEta: resolvedPortDate,
-        destinationDate: suggestedDestDate,
-        eta: suggestedEta,
-      },
-      histStats,
-      newsCtx,
-      {
-        ldbStatusType: ldbData?.statusType,
-        ldbOrgName: ldbData?.orgName,
-      }
+    const mlPred = anchoredMlPred;
+    const todayIst = getTodayIstYmd();
+    const isLoadChanged = Boolean(
+      dbLoadDate && dbLoadDate !== '—' && agentLoadDate && agentLoadDate !== '—' && agentLoadDate !== dbLoadDate
     );
+    const isPortChanged = Boolean(persisted.dailyChange?.portDateChanged);
+    const isDryChanged = Boolean(
+      persisted.recentDailyChanges?.some(
+        (d: any) => d.date === todayIst && d.prevDestDate && d.newDestDate && d.prevDestDate !== d.newDestDate
+      )
+    );
+    const isEtaChanged = Boolean(persisted.dailyChange?.etaChanged);
+
+    const hasActualPort = Boolean(
+      c.jsonCargoData?.ata_destination ||
+        c.jsonCargoData?.pod_discharge_date ||
+        (resolvedPortDate && resolvedPortDate !== 'Pending' && resolvedPortDate <= todayIst)
+    );
+    const hasActualDry = Boolean(
+      actualDryPortDate ||
+        (isRailRoute && suggestedDestDate && suggestedDestDate !== 'Pending' && suggestedDestDate <= todayIst)
+    );
+    const timestampStates = {
+      loading: (isLoadChanged ? 'changed' : agentLoadDate && agentLoadDate !== '—' && agentLoadDate <= todayIst ? 'actual' : 'estimate') as 'actual' | 'estimate' | 'changed',
+      port: (isPortChanged ? 'changed' : hasActualPort ? 'actual' : 'estimate') as 'actual' | 'estimate' | 'changed',
+      dryPort: (isDryChanged ? 'changed' : (isRailRoute ? hasActualDry : hasActualPort) ? 'actual' : 'estimate') as 'actual' | 'estimate' | 'changed',
+      eta: (isEtaChanged ? 'changed' : c.isDelivered || (c.deliveryDate && c.deliveryDate <= todayIst) ? 'actual' : 'estimate') as 'actual' | 'estimate' | 'changed',
+    };
 
     return {
       containerId: String(c._id),
@@ -1126,7 +1218,14 @@ async function processSingleContainerTracking(params: {
       dailyChange: persisted.dailyChange,
       recentDailyChanges: persisted.recentDailyChanges,
       mlPredictedPortDate: mlPred.mlPredictedPortDate,
-      mlPredictedEta: mlPred.modelPredictedEta,
+      mlPredictedEta: etaDecision.mlEta !== 'Pending' ? etaDecision.mlEta : mlPred.modelPredictedEta,
+      myEta: etaDecision.myEta,
+      mlEta: etaDecision.mlEta,
+      mlEstimatedBufferDays: etaDecision.mlEstimatedBufferDays,
+      myClearanceBufferDays: etaDecision.myClearanceBufferDays,
+      etaComparisonDiffDays: etaDecision.etaComparisonDiffDays,
+      selectedEtaSource: etaDecision.selectedEtaSource,
+      timestampStates,
       mlConfidence: mlPred.modelConfidence,
       mlNewsRiskScore: mlPred.newsRiskScore,
       mlMethod: mlPred.modelMethod,
@@ -1369,14 +1468,43 @@ export async function confirmAgentPortDate(
       mergedRemarks
     );
     calculatedDestDate = calc.destinationDate;
-    calculatedEta = calc.eta;
+
+    const [histStats, newsCtx] = await Promise.all([
+      buildHistoricalCarrierStats().catch(() => createEmptyHistoricalStats()),
+      buildNewsFeatureContext(14).catch(() => ({
+        newsCount: 0, hasCustomsNews: false, hasCongestionNews: false, hasRedSeaOrLineNews: false,
+        hasWeatherOrRailNews: false, newsRiskScore: 0, newsDelayAdjustmentDays: 0, newsSnapshot: [],
+      })),
+    ]);
+    const confirmMlPred = predictProperEta(
+      {
+        ...c.toObject(),
+        portDate: cleanPortDate,
+        rawEta: cleanPortDate,
+        destinationDate: calculatedDestDate,
+        shippedTo: effectiveDestStr,
+      },
+      histStats,
+      newsCtx
+    );
+    const etaDecision = selectEtaByFiveDayRule({
+      isRail: isRailOutRequired,
+      seaPortDate: cleanPortDate,
+      dryPortDate: calculatedDestDate,
+      mlEstimatedBufferDays: confirmMlPred.mlEstimatedBufferDays,
+    });
+    calculatedEta = etaDecision.selectedEta !== 'Pending' ? etaDecision.selectedEta : calc.eta;
+
+    const ruleSummary = etaDecision.selectedEtaSource === 'MY_ETA'
+      ? `MY ETA (${etaDecision.myEta}, |ML ${etaDecision.mlEta} - MY| = ${etaDecision.etaComparisonDiffDays}d > 5d)`
+      : `ML ETA (${etaDecision.mlEta}, +${etaDecision.mlEstimatedBufferDays}d ML buffer, diff ${etaDecision.etaComparisonDiffDays}d <= 5d)`;
 
     if (!isRailOutRequired) {
-      c.etaChangeMessage = `ETA updated to ${calculatedEta} (Sea Port Final Destination: Port Date ${cleanPortDate} + 15d)`;
+      c.etaChangeMessage = `ETA updated to ${calculatedEta} via ${ruleSummary} (Sea Port Final ${cleanPortDate})`;
     } else if (actualDryPortDate) {
-      c.etaChangeMessage = `ETA updated to ${calculatedEta} (Actual Dry Port ${actualDryPortDate} + 10d clearance)`;
+      c.etaChangeMessage = `ETA updated to ${calculatedEta} via ${ruleSummary} (Actual Dry Port ${actualDryPortDate})`;
     } else {
-      c.etaChangeMessage = `ETA updated to ${calculatedEta} (Dry Port ${calculatedDestDate} [+${calc.railTransitDays}d for ${calc.distanceKm}km @ 250km/d] + 10d clearance from Sea Port ${cleanPortDate})`;
+      c.etaChangeMessage = `ETA updated to ${calculatedEta} via ${ruleSummary} (Dry Port ${calculatedDestDate} [+${calc.railTransitDays}d for ${calc.distanceKm}km @ 250km/d])`;
     }
 
     if (oldEta && oldEta !== 'Pending' && oldEta !== calculatedEta) {

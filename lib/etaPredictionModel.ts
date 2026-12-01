@@ -41,6 +41,8 @@ export interface IHistoricalCarrierStats {
   globalAvgOceanDays: number;
   globalAvgPortToDryPortDays: number;
   globalAvgDryPortToDeliveryDays: number;
+  globalAvgSeaClearanceBufferDays: number;
+  globalAvgDryClearanceBufferDays: number;
   globalAvgReceiptToDeliveryDays: number;
   globalStageStats: {
     receiptToLoad: IStageStatsBucket;
@@ -73,10 +75,16 @@ export interface IPairwiseTimestampMetric {
   days: number;
   learnedAvgDays: number | null;
   errorMarginDays: number | null;
+  isErrorFlagged?: boolean;
+  pairErrorReason?: string;
 }
 
 export interface IEtaModelPrediction {
   baseEta: string;
+  myEta: string;
+  mlEtaFromAnchor: string;
+  myClearanceBufferDays: number;
+  mlEstimatedBufferDays: number;
   mlPredictedPortDate: string;
   modelPredictedEta: string;
   estimatedDestinationDate: string;
@@ -132,6 +140,8 @@ export function createEmptyHistoricalStats(): IHistoricalCarrierStats {
     globalAvgOceanDays: 22,
     globalAvgPortToDryPortDays: 5,
     globalAvgDryPortToDeliveryDays: 10,
+    globalAvgSeaClearanceBufferDays: 15,
+    globalAvgDryClearanceBufferDays: 10,
     globalAvgReceiptToDeliveryDays: 44,
     globalStageStats: {
       receiptToLoad: emptyBucket(7),
@@ -186,10 +196,8 @@ export function computeDynamicTimestampPermutations(
     milestones.push({ key: `${tag}@${rd}`, date: rd });
   });
 
-  // Sort chronologically so combinations (i < j) capture forward timeline progressions, plus all pairs
-  milestones.sort((a, b) => a.date.localeCompare(b.date));
-
-  const pairLookup: Record<string, IStageStatsBucket> = {
+  const carrier = normalizeCarrierName(containerDoc.shippingLine);
+  const legacyPairLookup: Record<string, IStageStatsBucket> = {
     'warehouse_receipt->loading': histStats.globalStageStats.receiptToLoad,
     'loading->sea_port': histStats.globalStageStats.loadToPort,
     'sea_port->dry_port': histStats.globalStageStats.portToDryPort,
@@ -197,18 +205,45 @@ export function computeDynamicTimestampPermutations(
     'warehouse_receipt->delivery': histStats.globalStageStats.receiptToDelivery,
   };
 
+  // Full directed permutation matrix: EVERY date point vs ALL other date points (A -> B and B -> A),
+  // e.g. warehouse_receipt vs all dates, each date vs all dates, and all dates vs each date.
   const pairs: IPairwiseTimestampMetric[] = [];
   for (let i = 0; i < milestones.length; i++) {
-    for (let j = i + 1; j < milestones.length; j++) {
+    for (let j = 0; j < milestones.length; j++) {
+      if (i === j) continue;
       const a = milestones[i];
       const b = milestones[j];
       if (a.key === b.key) continue;
       const days = diffDaysYmd(b.date, a.date);
-      if (days === null || days < -10 || days > 180) continue;
-      const bucket = pairLookup[`${a.key}->${b.key}`];
+      if (days === null || days < -180 || days > 180) continue;
+
+      const baseA = a.key.split('@')[0];
+      const baseB = b.key.split('@')[0];
+      const bucket =
+        histStats.stageByKey.get(`pair|${baseA}->${baseB}|${carrier}`) ||
+        histStats.stageByKey.get(`pair|${baseA}->${baseB}`) ||
+        legacyPairLookup[`${baseA}->${baseB}`];
+
       const learnedAvgDays = bucket && bucket.count > 0 ? bucket.avgDays : null;
       const errorMarginDays =
         learnedAvgDays !== null ? Math.round(Math.abs(days - learnedAvgDays) * 10) / 10 : null;
+      const stdBound = bucket && bucket.count >= 3 ? Math.max(5, Math.round(bucket.stdDays * 2 * 10) / 10) : 10;
+      const isPhysicalCorePair =
+        !a.key.includes('@') &&
+        !b.key.includes('@') &&
+        a.key !== 'eta' &&
+        b.key !== 'eta' &&
+        i < j;
+      const isErrorFlagged = Boolean(
+        isPhysicalCorePair &&
+          learnedAvgDays !== null &&
+          errorMarginDays !== null &&
+          errorMarginDays > stdBound
+      );
+      const pairErrorReason = isErrorFlagged
+        ? `${baseA}->${baseB} is ${days}d vs learned avg ${learnedAvgDays}d (±${errorMarginDays}d > ${stdBound}d bound)`
+        : undefined;
+
       pairs.push({
         fromKey: a.key,
         toKey: b.key,
@@ -217,10 +252,11 @@ export function computeDynamicTimestampPermutations(
         days,
         learnedAvgDays,
         errorMarginDays,
+        ...(isErrorFlagged ? { isErrorFlagged, pairErrorReason } : {}),
       });
     }
   }
-  return pairs.slice(0, 60);
+  return pairs.slice(0, 120);
 }
 
 function toYmdFlexible(val?: string | Date | null): string {
@@ -434,16 +470,20 @@ export async function buildHistoricalCarrierStats(): Promise<IHistoricalCarrierS
   const loadToPortAll: number[] = [];
   const portToDryAll: number[] = [];
   const dryToDelAll: number[] = [];
+  const seaClearanceBufferAll: number[] = [];
+  const dryClearanceBufferAll: number[] = [];
 
   for (const d of deliveredDocs) {
     const cAlias = String(d.container || '').trim().toUpperCase();
     const load = toYmdFlexible(d.loadingDate || d.startDate);
     const port = toYmdFlexible(d.portDate || d.rawEta);
     const dest = toYmdFlexible(d.destinationDate);
+    const etaYmd = toYmdFlexible(d.eta);
     const deliv = toYmdFlexible(d.deliveryDate);
 
     const carrier = normalizeCarrierName(d.shippingLine);
     const wh = String(d.warehouse || 'UNKNOWN').toUpperCase().trim();
+    const isRail = isRailOutDestination(d.shippedTo);
     const { seaPort, dryPort } = calculateRailTransitInfo(d.shippedTo);
 
     const oceanDays = diffDaysYmd(port, load);
@@ -477,12 +517,55 @@ export async function buildHistoricalCarrierStats(): Promise<IHistoricalCarrierS
       pushStageVal(`d2del|${carrier}`, d2del);
     }
 
+    // Separate route clearance buffer learning: Sea Port final vs Dry Port final
+    if (!isRail && port && deliv) {
+      const seaBuf = diffDaysYmd(deliv, port);
+      if (seaBuf !== null && seaBuf >= 0 && seaBuf <= 45) {
+        seaClearanceBufferAll.push(seaBuf);
+        pushStageVal(`buf|sea_port_final|${carrier}`, seaBuf);
+        pushStageVal(`buf|sea_port_final`, seaBuf);
+      }
+    } else if (isRail && (dest || port) && deliv) {
+      const dryAnchor = dest || port;
+      const dryBuf = diffDaysYmd(deliv, dryAnchor);
+      if (dryBuf !== null && dryBuf >= 0 && dryBuf <= 45) {
+        dryClearanceBufferAll.push(dryBuf);
+        pushStageVal(`buf|dry_port_final|${dryPort}`, dryBuf);
+        pushStageVal(`buf|dry_port_final|${carrier}`, dryBuf);
+        pushStageVal(`buf|dry_port_final`, dryBuf);
+      }
+    }
+
     const earliestRec = earliestReceiptByContainer.get(cAlias);
     if (earliestRec && load) {
       const cr2l = diffDaysYmd(load, earliestRec);
       if (cr2l !== null && cr2l >= 0 && cr2l <= 90) {
         pushStageVal(`cr2l|${carrier}|${wh}`, cr2l);
         pushStageVal(`cr2l|${wh}`, cr2l);
+      }
+    }
+
+    // Train ALL directed date permutations & combinations across every available milestone
+    // (warehouse_receipt vs all dates, each date vs all dates, all dates vs each date)
+    const corePoints: Array<{ key: string; date: string }> = [
+      { key: 'warehouse_receipt', date: earliestRec || '' },
+      { key: 'loading', date: load },
+      { key: 'sea_port', date: port },
+      { key: 'dry_port', date: dest },
+      { key: 'eta', date: etaYmd },
+      { key: 'delivery', date: deliv },
+    ].filter((pt) => pt.date && pt.date >= '2020-01-01');
+
+    for (let i = 0; i < corePoints.length; i++) {
+      for (let j = 0; j < corePoints.length; j++) {
+        if (i === j) continue;
+        const a = corePoints[i];
+        const b = corePoints[j];
+        const pairDays = diffDaysYmd(b.date, a.date);
+        if (pairDays !== null && pairDays >= -180 && pairDays <= 180) {
+          pushStageVal(`pair|${a.key}->${b.key}`, pairDays);
+          pushStageVal(`pair|${a.key}->${b.key}|${carrier}`, pairDays);
+        }
       }
     }
   }
@@ -496,6 +579,8 @@ export async function buildHistoricalCarrierStats(): Promise<IHistoricalCarrierS
   const l2pStats = summarizeValues(loadToPortAll, 22);
   const p2dStats = summarizeValues(portToDryAll, 5);
   const d2delStats = summarizeValues(dryToDelAll, 10);
+  const seaBufStats = summarizeValues(seaClearanceBufferAll, 15);
+  const dryBufStats = summarizeValues(dryClearanceBufferAll, 10);
   const r2dStats = summarizeValues(receiptToDelAll, 44);
 
   return {
@@ -505,6 +590,8 @@ export async function buildHistoricalCarrierStats(): Promise<IHistoricalCarrierS
     globalAvgOceanDays: l2pStats.avgDays,
     globalAvgPortToDryPortDays: p2dStats.avgDays,
     globalAvgDryPortToDeliveryDays: d2delStats.avgDays,
+    globalAvgSeaClearanceBufferDays: seaBufStats.avgDays,
+    globalAvgDryClearanceBufferDays: dryBufStats.avgDays,
     globalAvgReceiptToDeliveryDays: r2dStats.avgDays,
     globalStageStats: {
       receiptToLoad: r2lStats,
@@ -617,16 +704,46 @@ export function predictProperEta(
     ? (newsCtx.hasCustomsNews || newsCtx.hasCongestionNews ? Math.min(2, newsCtx.newsDelayAdjustmentDays) : 0)
     : newsCtx.newsDelayAdjustmentDays;
 
-  const mlBaseFromPredictedPort =
-    mlPredictedPortDate && mlPredictedPortDate !== 'Pending'
-      ? calculateContainerEtaDates(mlPredictedPortDate, isRail, undefined, shippedTo, remarks, ldbData).eta
-      : baseEta;
-  const anchorEtaForMl = mlBaseFromPredictedPort !== 'Pending' ? mlBaseFromPredictedPort : baseEta;
+  // Learned ML clearance/delivery buffer days after Sea Port (!isRail) or Dry Port (isRail):
+  // Empirically shrink carrier/port-specific clearance avg toward user prior (15d Sea / 10d Dry) + news risk
+  const seaBufBucket =
+    histStats.stageByKey.get(`buf|sea_port_final|${carrier}`) ||
+    histStats.stageByKey.get(`buf|sea_port_final`);
+  const dryBufBucket =
+    histStats.stageByKey.get(`buf|dry_port_final|${railInfo.dryPort}`) ||
+    histStats.stageByKey.get(`buf|dry_port_final|${carrier}`) ||
+    histStats.stageByKey.get(`buf|dry_port_final`);
+  const rawRouteBucket = isRail ? dryBufBucket : seaBufBucket;
+  const priorBufferDays = clearanceDays; // MY ETA buffer: 15d Sea Port final, 10d Dry Port final
+  const mlLearnedBaseBuffer =
+    rawRouteBucket && rawRouteBucket.count > 0
+      ? Math.round((rawRouteBucket.sumDays + 3 * priorBufferDays) / (rawRouteBucket.count + 3))
+      : Math.round(isRail ? histStats.globalAvgDryClearanceBufferDays : histStats.globalAvgSeaClearanceBufferDays);
+  const mlEstimatedBufferDays = Math.max(
+    isRail ? 3 : 5,
+    Math.min(isRail ? 25 : 30, mlLearnedBaseBuffer + effectiveNewsAdj)
+  );
 
+  // Explicit MY ETA vs ML ETA on the resolved Sea Port (!isRail) / Dry Port (isRail) anchor
+  const effectiveAnchorPort = estimatedPortDate || (mlPredictedPortDate !== 'Pending' ? mlPredictedPortDate : '');
+  const anchorDryForFormula = storedDestDate || (baseDestDate !== 'Pending' ? baseDestDate : '');
+  const myEta = isRail
+    ? (anchorDryForFormula ? addFilingBufferDays(anchorDryForFormula, 10) : baseEta)
+    : (effectiveAnchorPort ? addFilingBufferDays(effectiveAnchorPort, 15) : baseEta);
+  const mlEtaFromAnchor = isRail
+    ? (anchorDryForFormula ? addFilingBufferDays(anchorDryForFormula, mlEstimatedBufferDays) : 'Pending')
+    : (effectiveAnchorPort ? addFilingBufferDays(effectiveAnchorPort, mlEstimatedBufferDays) : 'Pending');
+
+  const mlPredDestFromOcean =
+    mlPredictedPortDate && mlPredictedPortDate !== 'Pending'
+      ? calculateContainerEtaDates(mlPredictedPortDate, isRail, undefined, shippedTo, remarks, ldbData).destinationDate
+      : baseDestDate;
   const modelPredictedEta =
-    anchorEtaForMl !== 'Pending' && effectiveNewsAdj > 0
-      ? addFilingBufferDays(anchorEtaForMl, effectiveNewsAdj)
-      : anchorEtaForMl;
+    mlEtaFromAnchor !== 'Pending'
+      ? mlEtaFromAnchor
+      : mlPredictedPortDate && mlPredictedPortDate !== 'Pending'
+      ? addFilingBufferDays(isRail ? mlPredDestFromOcean : mlPredictedPortDate, mlEstimatedBufferDays)
+      : 'Pending';
 
   // Point-by-Point Next-Step Timestamps & Durations
   const step1ReceiptToLoadDays =
@@ -876,8 +993,18 @@ export function predictProperEta(
   const mlExtraBufferDays = effectiveNewsAdj;
   const pairwiseIntervals = computeDynamicTimestampPermutations(containerDoc, histStats, earliestReceiptYmd);
 
+  for (const p of pairwiseIntervals) {
+    if (p.isErrorFlagged && p.pairErrorReason && !mlErrors.includes(p.pairErrorReason) && mlErrors.length < 6) {
+      mlErrors.push(`Pairwise ML anomaly: ${p.pairErrorReason}`);
+    }
+  }
+
   return {
     baseEta,
+    myEta: myEta || 'Pending',
+    mlEtaFromAnchor: mlEtaFromAnchor || 'Pending',
+    myClearanceBufferDays: clearanceDays,
+    mlEstimatedBufferDays,
     mlPredictedPortDate,
     modelPredictedEta,
     estimatedDestinationDate: baseDestDate,
