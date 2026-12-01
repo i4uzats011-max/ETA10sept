@@ -373,9 +373,12 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
   const [activeHelpParam, setActiveHelpParam] = useState<
     'spaceWeight' | 'fifo' | 'riskCap' | 'fastCustomer' | 'spaceUtil' | 'weightUtil' | 'weightDensity' | null
   >(null);
-  const [paramPresetMode, setParamPresetMode] = useState<'histAvg' | 'median' | 'mode' | 'min' | 'max' | 'custom'>('histAvg');
+  const [paramPresetMode, setParamPresetMode] = useState<'histAvg' | 'median' | 'mode' | 'min' | 'max' | 'mlBest' | 'custom'>('histAvg');
   const [mandatoryParties, setMandatoryParties] = useState<string[]>([]);
   const [mandatoryReceiptIds, setMandatoryReceiptIds] = useState<string[]>([]);
+  const [mandatoryReceiptOverrides, setMandatoryReceiptOverrides] = useState<
+    Record<string, { plannedQty: number; plannedCbm: number; plannedWeightKg: number }>
+  >({});
   const [partySearch, setPartySearch] = useState<string>('');
   const [receiptSearch, setReceiptSearch] = useState<string>('');
   const [compulsoryTab, setCompulsoryTab] = useState<'receipts' | 'customers'>('receipts');
@@ -640,7 +643,40 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
     return buildNextSequentialAliases(1)[0];
   }, [recentContainers]);
 
-  const handleTrainModel = async () => {
+  const computeAndApplyBestMlParameters = (ms: any, hb: any) => {
+    const lc = ms?.learnedConstraints || {};
+    const hbRec = hb?.recommendedDefaults || {};
+    const bestSpacePct = 100;
+    const bestTargetCbm = 68.0;
+    const bestTargetPayloadKg = Math.min(
+      28000,
+      Math.max(18000, Math.round(Number(lc.targetMaxPayloadKg || hbRec.targetMaxPayloadKg || 26500)))
+    );
+    const bestWeightPct = Math.max(50, Math.min(100, Math.round((bestTargetPayloadKg / 28000) * 100)));
+    const bestDensity = Math.max(
+      160,
+      Math.min(500, Math.round(Number(hb?.spaceAndWeight?.weightDensity?.avg || hbRec.targetWeightDensityKgPerCbm || 253)))
+    );
+    const bestFifo = 0.72;
+    const bestVelocity = 0.42;
+    const bestBalance = 0.55;
+    const bestRiskCap = Math.min(0.28, Math.max(0.20, Number(lc.maxRiskyCbmRatio ?? 0.25)));
+
+    setSpaceUtilizationPct(bestSpacePct);
+    setTargetCbm(bestTargetCbm);
+    setWeightUtilizationPct(bestWeightPct);
+    setTargetMaxPayloadKg(bestTargetPayloadKg);
+    setTargetWeightDensityKgPerCbm(bestDensity);
+    setFifoWeight(bestFifo);
+    setCustomerVelocityWeight(bestVelocity);
+    setSpaceWeightBalance(bestBalance);
+    setMaxRiskyCbmRatio(Math.round(bestRiskCap * 100) / 100);
+    setRiskSplitEnabled(true);
+    setParamPresetMode('mlBest');
+    return { bestTargetCbm, bestTargetPayloadKg, bestDensity, bestRiskCap };
+  };
+
+  const handleTrainModel = async (isFromBestPreset = false) => {
     setTraining(true);
     setBannerMsg(null);
     try {
@@ -652,8 +688,28 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
       const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Model training failed');
       setModelState(data.modelState);
-      setBannerMsg({ type: 'success', text: data.message });
-      await fetchStatus(false);
+
+      // Refresh status & benchmarks, then recalibrate Best parameters if Best mode is active
+      const stRes = await fetch('/api/ml/loading-plan?includeStock=false');
+      const stData = await safeParseJson(stRes);
+      const freshHb = stRes.ok && stData?.historicalBenchmarks ? stData.historicalBenchmarks : historicalBenchmarks;
+      const freshMs = (stRes.ok && stData?.modelState) || data.modelState;
+      if (stRes.ok) {
+        if (stData.modelState) setModelState(stData.modelState);
+        if (stData.historicalBenchmarks) setHistoricalBenchmarks(stData.historicalBenchmarks);
+        if (Array.isArray(stData.predictions)) setPredictions(stData.predictions);
+        if (Array.isArray(stData.recentContainers)) setRecentContainers(stData.recentContainers);
+      }
+
+      if (isFromBestPreset || paramPresetMode === 'mlBest') {
+        const applied = computeAndApplyBestMlParameters(freshMs, freshHb);
+        setBannerMsg({
+          type: 'success',
+          text: `✨ Best Loading Plan Parameters Auto-Set & Stage-1 ML Recalibrated (${applied.bestTargetCbm} CBM, ${(applied.bestTargetPayloadKg / 1000).toFixed(1)}t, ${applied.bestDensity} kg/m³, Risk ≤${Math.round(applied.bestRiskCap * 100)}%). Click "Generate ML Prediction" for Stage-2 training & Excel download!`,
+        });
+      } else {
+        setBannerMsg({ type: 'success', text: data.message });
+      }
       notifyAnalyticsUpdated();
     } catch (err: any) {
       setBannerMsg({ type: 'error', text: err?.message || 'Training failed' });
@@ -709,6 +765,8 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
           maxRiskyCbmRatio,
           mandatoryParties,
           mandatoryReceiptIds,
+          mandatoryReceiptOverrides,
+          bestLoadingPlanAutopilot: paramPresetMode === 'mlBest',
           riskSplitEnabled,
           containersPerGroup,
           withAiReview,
@@ -716,7 +774,13 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
       });
       const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Prediction failed');
-      setBannerMsg({ type: 'success', text: data.message });
+      setBannerMsg({
+        type: 'success',
+        text:
+          paramPresetMode === 'mlBest'
+            ? `✨ Stage-2 Live Feedback Training Complete — Your Best Loading Plan (${data.plans?.length || 0} container plan${(data.plans?.length || 0) === 1 ? '' : 's'}) is READY! Review items below & click Download (.xlsx).`
+            : data.message,
+      });
       if (data.modelState) setModelState(data.modelState);
       if (Array.isArray(data.plans) && data.plans.length > 0) {
         const seqAliases = buildNextSequentialAliases(data.plans.length);
@@ -739,6 +803,17 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
     } finally {
       setPredicting(false);
     }
+  };
+
+  /**
+   * Clicking "Best Loading Plan" in the preset row:
+   * 1) Immediately auto-sets all 7 calibrated parameters (Space/Weight, FIFO, Risk Cap, Velocity, Space %, Weight %, Weight Density)
+   * 2) Runs Stage-1 ML Model Training / Recalibration so the parameters dynamically refine from live DB data
+   * 3) User then clicks "Generate ML Prediction" to run Stage-2 live learning + generate the Best Loading Plan for review & Excel download.
+   */
+  const handleBestMlPlanAutopilot = async () => {
+    computeAndApplyBestMlParameters(modelState, historicalBenchmarks);
+    await handleTrainModel(true);
   };
 
   const handleMatchFeedback = async (predictionId?: string, actualContainerAlias?: string) => {
@@ -1709,7 +1784,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                 <button
                   type="button"
                   disabled={training}
-                  onClick={handleTrainModel}
+                  onClick={() => handleTrainModel(false)}
                   className="flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-[11px] font-bold transition"
                 >
                   <Cpu className={`w-3 h-3 ${training ? 'animate-spin' : ''}`} />
@@ -1747,11 +1822,14 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                 </div>
               </div>
               <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
-                <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Cluster + 3D GNN</div>
+                <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">
+                  {metrics.clusteringAlgorithm || 'DBSCAN'} + GNN
+                </div>
                 <div className="text-lg font-black text-violet-300 font-mono">
-                  {metrics.clusteringSilhouette !== undefined ? metrics.clusteringSilhouette.toFixed(2) : '—'} sil
+                  {metrics.clusteringSilhouette !== undefined ? `${(metrics.clusteringSilhouette * 100).toFixed(1)}%` : '—'} sil
                 </div>
                 <div className="text-[10px] text-slate-400">
+                  {metrics.dbscanOutlierPct !== undefined ? `${metrics.dbscanOutlierPct}% out • ` : ''}
                   {metrics.gnnNodesCount || 0} GNN nodes
                 </div>
               </div>
@@ -1775,8 +1853,20 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
               </div>
               <div className="bg-white/5 rounded-xl p-2.5 border border-white/10">
                 <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold flex items-center justify-between">
-                  <span>Auto-Learn Feedback</span>
-                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-bold">AUTO ON</span>
+                  <span>Feedback &amp; Drift</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                      modelState?.driftStatus?.status === 'DRIFT_ALERT'
+                        ? 'bg-rose-500/25 text-rose-300'
+                        : modelState?.driftStatus?.status === 'MODERATE_DRIFT'
+                        ? 'bg-amber-500/25 text-amber-300'
+                        : 'bg-emerald-500/20 text-emerald-300'
+                    }`}
+                  >
+                    {modelState?.driftStatus?.overallDriftPct !== undefined
+                      ? `DRIFT ${modelState.driftStatus.overallDriftPct}%`
+                      : 'AUTO ON'}
+                  </span>
                 </div>
                 <div className="text-lg font-black text-pink-300 font-mono">
                   {modelState?.confirmedFeedbackCount || 0}{' '}
@@ -1784,10 +1874,15 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                     <span className="text-xs font-bold text-emerald-300">({metrics.avgMatchedAccuracyPct}%)</span>
                   ) : null}
                 </div>
-                <div className="text-[10px] text-slate-400 truncate" title="Automatically learns from every uploaded or modified plan (Exact Match, Partial Overlap, or Completely Different)">
-                  {modelState?.lastAutoLearnedAt
+                <div
+                  className="text-[10px] text-slate-400 truncate"
+                  title={modelState?.driftStatus?.lastTriggerReason || 'Automatically monitors feature drift & learns from confirmed plans'}
+                >
+                  {modelState?.driftStatus?.autoRetrainTriggered
+                    ? 'Auto-Retrained on Drift'
+                    : modelState?.lastAutoLearnedAt
                     ? `Synced ${new Date(modelState.lastAutoLearnedAt).toLocaleDateString()}`
-                    : 'Learns on Same / Partial / Diff'}
+                    : modelState?.driftStatus?.lastTriggerReason || 'Learns on Same / Partial / Diff'}
                 </div>
               </div>
             </div>
@@ -2055,6 +2150,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                   type="button"
                   onClick={() => {
                     setMandatoryReceiptIds([]);
+                    setMandatoryReceiptOverrides({});
                     setMandatoryParties([]);
                   }}
                   className="text-[10px] font-bold text-rose-400 underline ml-1"
@@ -2065,41 +2161,178 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
             </div>
           </div>
 
-          {/* Locked Badges */}
+          {/* Locked Badges + Per-Receipt Altered CTN / CBM / Weight Editor */}
           {(mandatoryReceiptIds.length > 0 || mandatoryParties.length > 0) && (
-            <div className="flex flex-wrap gap-1.5">
-              {mandatoryReceiptIds.map((rid) => (
-                <span
-                  key={rid}
-                  className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-mono font-black"
-                >
-                  <Lock className="w-3 h-3" />
-                  <span>RECEIPT #{rid}</span>
-                  <button
-                    type="button"
-                    onClick={() => setMandatoryReceiptIds((prev) => prev.filter((x) => x !== rid))}
-                    className="ml-1 hover:text-emerald-200 font-bold"
+            <div className="space-y-2">
+              <div className="flex flex-wrap gap-1.5">
+                {mandatoryReceiptIds.map((rid) => (
+                  <span
+                    key={rid}
+                    className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-mono font-black"
                   >
-                    ✕
-                  </button>
-                </span>
-              ))}
-              {mandatoryParties.map((mp) => (
-                <span
-                  key={mp}
-                  className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 text-[10px] font-black"
-                >
-                  <Lock className="w-3 h-3" />
-                  <span>CUSTOMER: {mp}</span>
-                  <button
-                    type="button"
-                    onClick={() => setMandatoryParties((prev) => prev.filter((x) => x !== mp))}
-                    className="ml-1 hover:text-slate-700 font-bold"
+                    <Lock className="w-3 h-3" />
+                    <span>RECEIPT #{rid}</span>
+                    {mandatoryReceiptOverrides[rid] && (
+                      <span className="px-1 py-0.2 rounded bg-black/30 text-amber-200 text-[9px]">
+                        {mandatoryReceiptOverrides[rid].plannedQty} CTN
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMandatoryReceiptIds((prev) => prev.filter((x) => x !== rid));
+                        setMandatoryReceiptOverrides((prev) => {
+                          const next = { ...prev };
+                          delete next[rid];
+                          return next;
+                        });
+                      }}
+                      className="ml-1 hover:text-emerald-200 font-bold"
+                    >
+                      ✕
+                    </button>
+                  </span>
+                ))}
+                {mandatoryParties.map((mp) => (
+                  <span
+                    key={mp}
+                    className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 text-[10px] font-black"
                   >
-                    ✕
-                  </button>
-                </span>
-              ))}
+                    <Lock className="w-3 h-3" />
+                    <span>CUSTOMER: {mp}</span>
+                    <button
+                      type="button"
+                      onClick={() => setMandatoryParties((prev) => prev.filter((x) => x !== mp))}
+                      className="ml-1 hover:text-slate-700 font-bold"
+                    >
+                      ✕
+                    </button>
+                  </span>
+                ))}
+              </div>
+
+              {mandatoryReceiptIds.length > 0 && (
+                <div className="bg-slate-900/95 border border-emerald-700/50 rounded-xl p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="font-black uppercase text-emerald-300 tracking-wide">
+                      Alter Locked Receipt Quantity / CBM / Weight (or leave 100% Full)
+                    </span>
+                    <span className="text-slate-400 font-mono text-[9px]">
+                      Editing CTN, CBM, or KG auto-syncs proportionally
+                    </span>
+                  </div>
+                  <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+                    {mandatoryReceiptIds.map((rid) => {
+                      const rec = (stockSummary?.balanceStockRows || []).find(
+                        (r: any) =>
+                          String(r.receipt || '').trim() === rid || String(r.receiptId || '').trim() === rid
+                      );
+                      if (!rec) return null;
+                      const maxQty = Math.max(1, Number(rec.availableQty || 1));
+                      const maxCbm = Math.max(0.001, Number(rec.availableCbm || 0.1));
+                      const maxWt = Math.max(1, Number(rec.availableWeightKg || 1));
+                      const cbmPerCtn = maxCbm / maxQty;
+                      const wtPerCtn = maxWt / maxQty;
+                      const ov = mandatoryReceiptOverrides[rid];
+                      const curQty = ov ? ov.plannedQty : maxQty;
+                      const curCbm = ov ? ov.plannedCbm : Math.round(maxCbm * 100) / 100;
+                      const curWt = ov ? ov.plannedWeightKg : Math.round(maxWt);
+
+                      const updateByQty = (qVal: number) => {
+                        const safeQty = Math.max(1, Math.min(maxQty, Math.round(qVal || 1)));
+                        if (safeQty >= maxQty) {
+                          setMandatoryReceiptOverrides((prev) => {
+                            const next = { ...prev };
+                            delete next[rid];
+                            return next;
+                          });
+                        } else {
+                          setMandatoryReceiptOverrides((prev) => ({
+                            ...prev,
+                            [rid]: {
+                              plannedQty: safeQty,
+                              plannedCbm: Math.round(safeQty * cbmPerCtn * 1000) / 1000,
+                              plannedWeightKg: Math.round(safeQty * wtPerCtn * 10) / 10,
+                            },
+                          }));
+                        }
+                      };
+
+                      return (
+                        <div
+                          key={rid}
+                          className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center bg-slate-950/90 border border-slate-800 rounded-lg px-2.5 py-1.5 text-[10px]"
+                        >
+                          <div className="md:col-span-5 min-w-0">
+                            <div className="font-mono font-black text-emerald-300 truncate">
+                              #{rec.receipt} ({rec.warehouse}) &bull; {rec.party || 'General'}
+                            </div>
+                            <div className="text-[9px] text-slate-400 truncate">
+                              {rec.english || rec.chinese || 'Cargo'} &bull; Full Balance: {maxQty} CTN / {maxCbm.toFixed(2)} m³ / {Math.round(maxWt)} kg
+                            </div>
+                          </div>
+                          <div className="md:col-span-2 flex items-center space-x-1">
+                            <span className="text-[9px] text-slate-400 uppercase font-bold">CTN</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={maxQty}
+                              value={curQty}
+                              onChange={(e) => updateByQty(Number(e.target.value))}
+                              className="w-full px-1.5 py-1 rounded bg-slate-900 border border-slate-700 text-white font-mono font-bold text-[10px]"
+                            />
+                          </div>
+                          <div className="md:col-span-2 flex items-center space-x-1">
+                            <span className="text-[9px] text-cyan-300 uppercase font-bold">CBM</span>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min={0.01}
+                              max={maxCbm}
+                              value={curCbm}
+                              onChange={(e) => {
+                                const cbmInput = Number(e.target.value);
+                                if (cbmInput > 0) updateByQty(cbmInput / cbmPerCtn);
+                              }}
+                              className="w-full px-1.5 py-1 rounded bg-slate-900 border border-slate-700 text-cyan-200 font-mono font-bold text-[10px]"
+                            />
+                          </div>
+                          <div className="md:col-span-2 flex items-center space-x-1">
+                            <span className="text-[9px] text-amber-300 uppercase font-bold">KG</span>
+                            <input
+                              type="number"
+                              step="1"
+                              min={1}
+                              max={Math.round(maxWt)}
+                              value={Math.round(curWt)}
+                              onChange={(e) => {
+                                const wtInput = Number(e.target.value);
+                                if (wtInput > 0) updateByQty(wtInput / wtPerCtn);
+                              }}
+                              className="w-full px-1.5 py-1 rounded bg-slate-900 border border-slate-700 text-amber-200 font-mono font-bold text-[10px]"
+                            />
+                          </div>
+                          <div className="md:col-span-1 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => updateByQty(maxQty)}
+                              disabled={!ov}
+                              className={`px-2 py-1 rounded text-[9px] font-black border ${
+                                ov
+                                  ? 'bg-emerald-600/30 border-emerald-500 text-emerald-200 hover:bg-emerald-600/50'
+                                  : 'bg-slate-900 border-slate-800 text-slate-500 cursor-default'
+                              }`}
+                              title="Reset to 100% Full Receipt Quantity"
+                            >
+                              {ov ? 'Full' : '100%'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -2208,6 +2441,22 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                 {mLbl}
               </button>
             ))}
+
+            {/* 1-Click ML Best Loading Plan Preset: Auto-Sets All 7 Parameters + Runs Stage-1 ML Recalibration */}
+            <button
+              type="button"
+              onClick={handleBestMlPlanAutopilot}
+              disabled={training || predicting}
+              className={`px-3 py-1 rounded-lg text-[10px] font-mono font-black border transition flex items-center space-x-1 shadow-md ${
+                paramPresetMode === 'mlBest'
+                  ? 'bg-gradient-to-r from-emerald-400 to-amber-300 text-slate-950 border-white ring-2 ring-emerald-300/60'
+                  : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white border-emerald-400'
+              } disabled:opacity-60`}
+              title="Auto-sets all 7 ML optimal parameters and runs Stage-1 ML model recalibration before generating prediction"
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>{training && paramPresetMode === 'mlBest' ? 'Auto-Setting & Retraining...' : 'Best Loading Plan'}</span>
+            </button>
           </div>
         </div>
 

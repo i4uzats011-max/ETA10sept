@@ -546,7 +546,7 @@ export default function OperationsPortalPage() {
         'Total CBM': c.totalVolume,
         'Total Weight (KG)': c.totalWeight,
         'Safe Items % (Count)': `${ru.safePct ?? 0}% (${ru.safeCount ?? 0}/${ru.totalItems ?? 0})`,
-        'Unsafe Items % (Count)': `${ru.unsafePct ?? 0}% (${ru.unsafeCount ?? 0}/${ru.totalItems ?? 0})`,
+        'Non-Safe / Unsafe Total % (Count)': `${ru.unsafePct ?? 0}% (${ru.unsafeCount ?? 0}/${ru.totalItems ?? 0})`,
         'Moderate Risk % (Count)': `${ru.moderatePct ?? 0}% (${ru.moderateCount ?? 0})`,
         'Risky Items % (Count)': `${ru.riskyPct ?? 0}% (${ru.riskyCount ?? 0})`,
         'Very Risky Items % (Count)': `${ru.veryRiskyPct ?? 0}% (${ru.veryRiskyCount ?? 0})`,
@@ -1613,14 +1613,20 @@ export default function OperationsPortalPage() {
                                     {ru.safePct ?? 0}% ({ru.safeCount ?? 0})
                                   </span>
                                 </div>
-                                <div className="bg-rose-950/70 border border-rose-700/60 rounded-lg px-2 py-1 flex items-center justify-between">
-                                  <span className="text-rose-300 font-bold">Unsafe</span>
+                                <div
+                                  className="bg-rose-950/70 border border-rose-700/60 rounded-lg px-2 py-1 flex items-center justify-between"
+                                  title="Non-Safe / Unsafe Total = Moderate + Risky + Very Risky"
+                                >
+                                  <span className="text-rose-300 font-bold">Unsafe Total</span>
                                   <span className="font-black text-rose-200">
                                     {ru.unsafePct ?? 0}% ({ru.unsafeCount ?? 0})
                                   </span>
                                 </div>
                               </div>
 
+                              <div className="text-[8.5px] font-sans uppercase tracking-wider text-slate-400">
+                                Unsafe Breakdown (Moderate + Risky + Very Risky = {ru.unsafePct ?? 0}%):
+                              </div>
                               <div className="grid grid-cols-3 gap-1 font-mono text-[9.5px] text-center">
                                 <div className="bg-amber-950/60 border border-amber-700/50 rounded px-1.5 py-1">
                                   <div className="text-amber-300 text-[8.5px] uppercase">Moderate</div>
@@ -2077,13 +2083,16 @@ export default function OperationsPortalPage() {
                                 const tot = ru.totalItems || 0;
                                 return (
                                   <div className="space-y-1 text-[10px] font-mono">
-                                    {/* Row 1: Safe vs Unsafe + BIS Req */}
+                                    {/* Row 1: Safe vs Unsafe Total (Sum of Tiers Below) + BIS Req */}
                                     <div className="flex flex-wrap items-center justify-between gap-1">
                                       <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 font-black border border-emerald-300">
                                         Safe: {ru.safePct ?? 0}% ({ru.safeCount ?? 0}/{tot})
                                       </span>
-                                      <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-900 font-black border border-rose-300">
-                                        Unsafe: {ru.unsafePct ?? 0}% ({ru.unsafeCount ?? 0})
+                                      <span
+                                        className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-900 font-black border border-rose-300"
+                                        title="Unsafe Total = Moderate Risk + Risky + Very Risky"
+                                      >
+                                        Unsafe Total: {ru.unsafePct ?? 0}% ({ru.unsafeCount ?? 0})
                                       </span>
                                       <span
                                         className={`px-1.5 py-0.5 rounded font-black border ${
@@ -2097,15 +2106,24 @@ export default function OperationsPortalPage() {
                                       </span>
                                     </div>
 
-                                    {/* Row 2: Tiered Breakdown (Moderate / Risky / Very Risky) */}
-                                    <div className="grid grid-cols-3 gap-1 text-[9.5px] text-center">
-                                      <div className="px-1 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900">
-                                        Mod: <span className="font-black">{ru.moderatePct ?? 0}%</span> ({ru.moderateCount ?? 0})
+                                    {/* Row 2: Tiered Unsafe Breakdown (Moderate Risk / Risky / Very Risky) */}
+                                    <div className="grid grid-cols-3 gap-1 text-[9px] text-center">
+                                      <div
+                                        className="px-1 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900"
+                                        title="Moderate Risk items (subset of Unsafe Total)"
+                                      >
+                                        Moderate: <span className="font-black">{ru.moderatePct ?? 0}%</span> ({ru.moderateCount ?? 0})
                                       </div>
-                                      <div className="px-1 py-0.5 rounded bg-orange-50 border border-orange-200 text-orange-900">
+                                      <div
+                                        className="px-1 py-0.5 rounded bg-orange-50 border border-orange-200 text-orange-900"
+                                        title="Risky items (subset of Unsafe Total)"
+                                      >
                                         Risky: <span className="font-black">{ru.riskyPct ?? 0}%</span> ({ru.riskyCount ?? 0})
                                       </div>
-                                      <div className="px-1 py-0.5 rounded bg-red-50 border border-red-200 text-red-900">
+                                      <div
+                                        className="px-1 py-0.5 rounded bg-red-50 border border-red-200 text-red-900"
+                                        title="Very Risky Critical items (subset of Unsafe Total)"
+                                      >
                                         V.Risky: <span className="font-black">{ru.veryRiskyPct ?? 0}%</span> ({ru.veryRiskyCount ?? 0})
                                       </div>
                                     </div>

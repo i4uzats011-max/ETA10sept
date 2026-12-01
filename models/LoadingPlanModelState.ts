@@ -24,8 +24,24 @@ export interface ILoadingPlanModelState extends Document {
     rlStatesLearned?: number;
     nlpAccuracy?: number;
     clusteringSilhouette?: number;
+    clusteringAlgorithm?: string;
+    clusteringCoreSilhouette?: number;
+    dbscanOutlierPct?: number;
+    oofErrorMae?: number;
     gnnEdgeDensity?: number;
     gnnNodesCount?: number;
+  };
+  driftStatus?: {
+    checkedAt?: Date | string;
+    status: 'HEALTHY' | 'MODERATE_DRIFT' | 'DRIFT_ALERT';
+    overallDriftPct: number;
+    densityDriftPct: number;
+    cbmDriftPct: number;
+    riskMixDriftPct: number;
+    newRecordsSinceTrain: number;
+    hoursSinceTrain: number;
+    autoRetrainTriggered: boolean;
+    lastTriggerReason?: string;
   };
   gnnModel?: {
     nodes: string[];
@@ -42,14 +58,22 @@ export interface ILoadingPlanModelState extends Document {
     classIntercepts: Record<string, number>;
   };
   clusteringModel?: {
+    algorithm?: string;
+    eps?: number;
+    minSamples?: number;
     nClusters: number;
+    outlierCount?: number;
+    outlierPct?: number;
     silhouetteScore: number;
+    coreSilhouetteScore?: number;
     featureMeans: number[];
     featureStds: number[];
     clusters: Array<{
       clusterId: number;
       label: string;
-      stackingZone: 'FLOOR_HEAVY' | 'LOWER_DENSE' | 'MID_STANDARD' | 'UPPER_LIGHT' | 'TOP_BULKY';
+      stackingZone: 'FLOOR_HEAVY' | 'LOWER_DENSE' | 'MID_STANDARD' | 'UPPER_LIGHT' | 'TOP_BULKY' | 'DBSCAN_OUTLIER';
+      radiusScaled?: number;
+      isOutlierCluster?: boolean;
       centroidRaw: { cbmPerCtn: number; wtPerCtn: number; density: number };
       sampleCount: number;
       avgLoadRate: number;
@@ -160,6 +184,7 @@ const LoadingPlanModelStateSchema = new Schema<ILoadingPlanModelState>(
     nlpModel: { type: Schema.Types.Mixed, default: {} },
     clusteringModel: { type: Schema.Types.Mixed, default: {} },
     gnnModel: { type: Schema.Types.Mixed, default: {} },
+    driftStatus: { type: Schema.Types.Mixed, default: {} },
     tfModelWeights: { type: Schema.Types.Mixed, default: null },
     learnedConstraints: { type: Schema.Types.Mixed, default: {} },
     featureWeights: { type: Schema.Types.Mixed, default: {} },

@@ -230,8 +230,10 @@ const WarehouseReceiptSchema = new Schema<IWarehouseReceipt>(
 // Enforce that receipt numbers are strictly unique warehouse-wise
 WarehouseReceiptSchema.index({ receipt: 1, warehouse: 1 }, { unique: true });
 
-// Fast search indexes for warehouse stock filtering and fast receipt search
+// Fast search indexes for warehouse stock filtering, FIFO unloaded queries, and party lookups
 WarehouseReceiptSchema.index({ warehouse: 1, status: 1 });
+WarehouseReceiptSchema.index({ warehouse: 1, remainingQuantity: 1, date: 1 });
+WarehouseReceiptSchema.index({ party: 1, warehouse: 1 });
 
 // Auto-calculate remainingQuantity, item totals, and status before save
 WarehouseReceiptSchema.pre('save', function (next) {

@@ -16,6 +16,7 @@ import { getLatestTradeNewsForContext } from '@/lib/tradeNewsService';
 import { getNotionApiKey, searchNotionResources } from '@/lib/notion';
 import {
   buildEnrichedUnloadedStock,
+  detectFeatureDriftAndAutoRetrain,
   getOrInitModelState,
   matchAndLearnFromActualPlans,
   predictNewLoadingPlans,
@@ -312,8 +313,18 @@ export async function GET(req: NextRequest) {
       : null;
 
     let stockSummary: any = null;
+    let driftStatus: any = modelState?.driftStatus || null;
     if (includeStock) {
       const { candidates, newsAlertActive, lastContainersSummary } = await buildEnrichedUnloadedStock(modelState);
+      driftStatus = await detectFeatureDriftAndAutoRetrain({
+        modelState,
+        candidates,
+        autoRetrainIfNeeded: true,
+        triggerSource: 'dashboard_sync',
+      }).catch(() => modelState?.driftStatus || null);
+      if (driftStatus?.autoRetrainTriggered) {
+        modelState = await getOrInitModelState();
+      }
       const groups: Record<string, any> = {};
       for (const c of candidates) {
         if (!groups[c.warehouseGroup]) {
@@ -424,6 +435,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       modelState: sanitizeModelStateForClient(modelState),
+      driftStatus,
       stockSummary,
       predictions,
       historicalBenchmarks,
@@ -484,8 +496,25 @@ export async function POST(req: NextRequest) {
         pythonOutput,
         modelState: sanitizeModelStateForClient(modelState),
         message: pythonRan
-          ? 'All ML models (Ensemble, RL Q-Learning, IsolationForest Anomaly, NLP, KMeans Clustering, 2-Hop GNN & TensorFlow.js) retrained successfully.'
+          ? 'All ML models (GBDT+HistGBM Ensemble, DBSCAN Density Clustering, RL Q-Learning, IsolationForest Anomaly, NLP, 2-Hop GNN & TensorFlow.js) retrained successfully.'
           : 'TypeScript Ensemble + TensorFlow.js neural model retrained successfully from historical loading plans & live API feeds.',
+      });
+    }
+
+    // 1b. Feature Drift Detection + Automated Re-Training Trigger
+    if (action === 'check-drift') {
+      const driftStatus = await detectFeatureDriftAndAutoRetrain({
+        autoRetrainIfNeeded: body.autoRetrain !== false,
+        triggerSource: body.triggerSource || 'manual_drift_check',
+      });
+      const updatedState = await getOrInitModelState();
+      return NextResponse.json({
+        success: true,
+        driftStatus,
+        modelState: sanitizeModelStateForClient(updatedState),
+        message: driftStatus.autoRetrainTriggered
+          ? `Feature drift detected (${driftStatus.lastTriggerReason}) — automatic model retraining completed.`
+          : `Drift check complete: ${driftStatus.status} (${driftStatus.overallDriftPct}% distribution shift, ${driftStatus.newRecordsSinceTrain} unseen rows).`,
       });
     }
 
@@ -526,6 +555,11 @@ export async function POST(req: NextRequest) {
         maxRiskyCbmRatio: body.maxRiskyCbmRatio !== undefined ? Number(body.maxRiskyCbmRatio) : undefined,
         mandatoryParties: Array.isArray(body.mandatoryParties) ? body.mandatoryParties : undefined,
         mandatoryReceiptIds: Array.isArray(body.mandatoryReceiptIds) ? body.mandatoryReceiptIds : undefined,
+        mandatoryReceiptOverrides:
+          body.mandatoryReceiptOverrides && typeof body.mandatoryReceiptOverrides === 'object'
+            ? body.mandatoryReceiptOverrides
+            : undefined,
+        bestLoadingPlanAutopilot: Boolean(body.bestLoadingPlanAutopilot),
         containersPerGroup: body.containersPerGroup !== undefined ? Number(body.containersPerGroup) : 2,
         createdBy: user?.username || 'admin',
       });

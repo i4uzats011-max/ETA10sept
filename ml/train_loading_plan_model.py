@@ -20,11 +20,13 @@ import numpy as np
 import pandas as pd
 from pymongo import MongoClient
 from scipy.optimize import Bounds, LinearConstraint, milp
-from sklearn.cluster import KMeans
+from sklearn.cluster import DBSCAN, KMeans
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import (
     GradientBoostingClassifier,
     GradientBoostingRegressor,
+    HistGradientBoostingClassifier,
+    HistGradientBoostingRegressor,
     IsolationForest,
     RandomForestClassifier,
     RandomForestRegressor,
@@ -653,21 +655,31 @@ def main():
     w_cls = df["sample_weight"].astype(float).values
 
     gb_clf = GradientBoostingClassifier(n_estimators=70, max_depth=3, learning_rate=0.07, subsample=0.85, random_state=42)
+    hgb_clf = HistGradientBoostingClassifier(max_iter=110, max_depth=5, learning_rate=0.06, l2_regularization=1.0, random_state=42)
     rf_clf = RandomForestClassifier(n_estimators=90, max_depth=8, min_samples_leaf=3, n_jobs=-1, random_state=42)
     lr_clf = LogisticRegression(max_iter=1000, C=1.0, random_state=42)
 
     voting_clf = VotingClassifier(
-        estimators=[("gb", gb_clf), ("rf", rf_clf), ("lr", lr_clf)],
+        estimators=[("gb", gb_clf), ("hgb", hgb_clf), ("rf", rf_clf), ("lr", lr_clf)],
         voting="soft",
-        weights=[0.45, 0.35, 0.20],
+        weights=[0.30, 0.30, 0.25, 0.15],
     )
     clf_pipe = Pipeline([("prep", prep), ("model", voting_clf)])
 
-    print("Running 5-Fold CV for Selection Ensemble...", flush=True)
+    print("Running 5-Fold CV for Selection Ensemble (GBDT + HistGBM + RF + LR)...", flush=True)
     skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
     oof_probs = cross_val_predict(clf_pipe, X, y_cls, cv=skf, method="predict_proba", params={"model__sample_weight": w_cls})[:, 1]
     roc_auc = round(float(roc_auc_score(y_cls, oof_probs, sample_weight=w_cls)), 4)
     acc = round(float(accuracy_score(y_cls, (oof_probs >= 0.5).astype(int), sample_weight=w_cls)), 4)
+
+    # Historical Out-of-Fold Prediction Error Residual Calibration (actual - predicted prob)
+    df["oof_error"] = y_cls.astype(float) - oof_probs
+    oof_error_bias_by_type = {
+        str(k): round(float(grp["oof_error"].mean()), 4)
+        for k, grp in df.groupby("cargo_type")
+        if len(grp) >= 5
+    }
+    oof_error_mae = round(float(np.abs(df["oof_error"]).mean()), 4)
 
     clf_pipe.fit(X, y_cls, model__sample_weight=w_cls)
     fitted_prep = clf_pipe.named_steps["prep"]
@@ -691,14 +703,15 @@ def main():
     y_sp = split_df["target_split_ratio"].astype(float).values
     w_sp = split_df["sample_weight"].astype(float).values
 
-    print("Running 5-Fold CV for Split-Ratio Ensemble...", flush=True)
+    print("Running 5-Fold CV for Split-Ratio Ensemble (GBDT + HistGBM + RF + Ridge)...", flush=True)
     sp_voting = VotingRegressor(
         estimators=[
             ("gb", GradientBoostingRegressor(loss="huber", n_estimators=70, max_depth=3, learning_rate=0.07, random_state=42)),
+            ("hgb", HistGradientBoostingRegressor(loss="absolute_error", max_iter=100, max_depth=5, learning_rate=0.06, random_state=42)),
             ("rf", RandomForestRegressor(n_estimators=80, max_depth=7, min_samples_leaf=3, n_jobs=-1, random_state=42)),
             ("ridge", Ridge(alpha=2.0)),
         ],
-        weights=[0.45, 0.35, 0.20],
+        weights=[0.30, 0.30, 0.25, 0.15],
     )
     sp_pipe = Pipeline([("prep", prep), ("model", sp_voting)])
     kf = KFold(n_splits=min(5, max(2, len(split_df) // 5)), shuffle=True, random_state=42)
@@ -812,50 +825,113 @@ def main():
     }
 
     # ---------------------------------------------------------
-    # MODULE 5: Unsupervised Stacking Clustering (Weight Density Primary + Size + Risk)
+    # MODULE 5: Density-Based Spatial Clustering (DBSCAN + Outlier Isolation)
     # ---------------------------------------------------------
-    print("Training KMeans Weight-Density + Size + Risk Stacking Clusters...", flush=True)
+    print("Training DBSCAN Weight-Density + Size + Risk Stacking Clusters...", flush=True)
     df["log_cbm_ctn"] = np.log1p(df["cbm_per_ctn"].clip(0, 10))
     df["log_wt_ctn"] = np.log1p(df["wt_per_ctn"].clip(0, 5000))
     df["log_density"] = np.log1p(df["density_kg_per_cbm"].clip(0, 5000))
     df["risk_norm"] = df["risk_score"] / 100.0
 
-    # Emphasize Weight Density (kg/CBM) & Risk Separation while dampening carton-size variance for crisp stacking zones
+    # Balance Weight Density (kg/CBM), Size, and Customs Risk Separation so DBSCAN forms crisp physical+clearance zones
     clust_cols = ["log_density", "log_cbm_ctn", "risk_norm"]
-    clust_weights = [1.8, 0.2, 1.8]
+    clust_weights = [1.2, 0.15, 2.4]
     clust_mat = df[clust_cols].fillna(0.0).values
     clust_means = clust_mat.mean(axis=0)
     clust_stds = np.maximum(1e-3, clust_mat.std(axis=0))
     clust_scaled = ((clust_mat - clust_means) / clust_stds) * np.array(clust_weights)
 
-    best_k = 4
+    sample_n = min(2500, len(clust_scaled))
+    best_eps = 0.65
+    best_ms = 20
     best_sil = -1.0
-    best_kmeans = None
+    best_core_sil = -1.0
     best_labels = None
-    sample_n = min(2000, len(clust_scaled))
-    for k_cand in [3, 4, 5, 6]:
-        if len(clust_scaled) <= k_cand:
-            continue
-        km_cand = KMeans(n_clusters=k_cand, n_init=20, random_state=42)
-        lbl_cand = km_cand.fit_predict(clust_scaled)
-        if len(set(lbl_cand)) < 2:
-            continue
-        s_cand = float(silhouette_score(clust_scaled, lbl_cand, sample_size=sample_n, random_state=42))
-        if s_cand > best_sil:
-            best_sil = s_cand
-            best_k = k_cand
-            best_kmeans = km_cand
-            best_labels = lbl_cand
+    best_n_core = 0
 
-    n_clusters = best_k if best_kmeans is not None else 4
-    kmeans = best_kmeans if best_kmeans is not None else KMeans(n_clusters=n_clusters, n_init=20, random_state=42).fit(clust_scaled)
-    clust_labels = best_labels if best_labels is not None else kmeans.labels_
-    sil_score = round(float(best_sil if best_sil > -1 else silhouette_score(clust_scaled, clust_labels, sample_size=sample_n, random_state=42)), 4)
+    for eps_cand in [0.45, 0.55, 0.65, 0.80]:
+        for ms_cand in [15, 25]:
+            db_cand = DBSCAN(eps=eps_cand, min_samples=ms_cand, n_jobs=-1)
+            lbl_cand = db_cand.fit_predict(clust_scaled)
+            vals, cnts = np.unique(lbl_cand, return_counts=True)
+            core_sizes = {int(v): int(c) for v, c in zip(vals, cnts) if v != -1}
+            substantial_cores = [v for v, c in core_sizes.items() if c >= 20]
+            noise_cnt = int(cnts[list(vals).index(-1)]) if -1 in vals else 0
+            noise_ratio = noise_cnt / max(1, len(lbl_cand))
+            core_mask = lbl_cand != -1
+            if len(substantial_cores) < 2 or noise_ratio > 0.12 or int(core_mask.sum()) < 50:
+                continue
+            s_all = float(silhouette_score(clust_scaled, lbl_cand, sample_size=sample_n, random_state=42))
+            s_core = float(
+                silhouette_score(
+                    clust_scaled[core_mask],
+                    lbl_cand[core_mask],
+                    sample_size=min(sample_n, int(core_mask.sum())),
+                    random_state=42,
+                )
+            )
+            # Prefer >=3 distinct physical density/risk clusters with strong silhouette and clean outlier rate
+            pref_bonus = 0.03 if len(substantial_cores) >= 3 else 0.0
+            if (s_all + pref_bonus) > best_sil + (0.03 if best_n_core >= 3 else 0.0):
+                best_sil = s_all
+                best_core_sil = s_core
+                best_eps = eps_cand
+                best_ms = ms_cand
+                best_labels = lbl_cand
+                best_n_core = len(substantial_cores)
+
+    used_algorithm = "DBSCAN"
+    if best_labels is None:
+        used_algorithm = "KMeans"
+        n_fallback = min(4, max(2, len(clust_scaled) // 25))
+        km_fb = KMeans(n_clusters=n_fallback, n_init=20, random_state=42)
+        best_labels = km_fb.fit_predict(clust_scaled)
+        best_sil = float(silhouette_score(clust_scaled, best_labels, sample_size=sample_n, random_state=42))
+        best_core_sil = best_sil
+    else:
+        # Compare Pure DBSCAN vs DBSCAN Outlier-Isolated + Core-Zone Refinement (keeps DBSCAN -1 outliers!)
+        core_mask = np.array(best_labels) != -1
+        core_pts = clust_scaled[core_mask]
+        if len(core_pts) >= 60:
+            best_refined_sil = -1.0
+            best_refined_core = None
+            for k_ref in [3, 4]:
+                km_ref = KMeans(n_clusters=k_ref, n_init=20, random_state=42)
+                lbl_ref = km_ref.fit_predict(core_pts)
+                if len(set(lbl_ref)) < 2:
+                    continue
+                s_ref = float(silhouette_score(core_pts, lbl_ref, sample_size=min(sample_n, len(core_pts)), random_state=42))
+                if s_ref > best_refined_sil:
+                    best_refined_sil = s_ref
+                    best_refined_core = lbl_ref
+            if best_refined_core is not None and best_refined_sil > best_core_sil + 0.04:
+                merged = np.full(len(clust_scaled), -1, dtype=int)
+                merged[core_mask] = best_refined_core
+                best_labels = merged
+                best_core_sil = best_refined_sil
+                best_sil = best_refined_sil
+                used_algorithm = "DBSCAN+Core"
+
+    clust_labels = np.array(best_labels)
+    sil_score = round(float(best_sil), 4)
+    core_sil_score = round(float(best_core_sil if best_core_sil > -1 else best_sil), 4)
 
     df["cluster_id"] = clust_labels
+    core_cids = sorted([int(c) for c in set(clust_labels) if int(c) != -1])
+    n_clusters = len(core_cids)
+    noise_mask = clust_labels == -1
+    outlier_count = int(noise_mask.sum())
+    outlier_pct = round(float(outlier_count / max(1, len(clust_labels)) * 100.0), 2)
+
     clusters_info = []
-    for cid in range(n_clusters):
-        sub_c = df[df["cluster_id"] == cid]
+    for cid in core_cids:
+        sub_mask = clust_labels == cid
+        sub_c = df[sub_mask]
+        sub_scaled = clust_scaled[sub_mask]
+        cent_scaled = sub_scaled.mean(axis=0)
+        dists = np.linalg.norm(sub_scaled - cent_scaled, axis=1)
+        radius_scaled = max(float(best_eps * 1.15), float(np.percentile(dists, 94))) if len(dists) else float(best_eps)
+
         med_dens = float(sub_c["density_kg_per_cbm"].median()) if len(sub_c) else 250.0
         med_cbm = float(sub_c["cbm_per_ctn"].median()) if len(sub_c) else 0.05
         med_wt = float(sub_c["wt_per_ctn"].median()) if len(sub_c) else 15.0
@@ -885,7 +961,9 @@ def main():
             "clusterId": int(cid),
             "label": z_label,
             "stackingZone": zone,
-            "centroidScaled": [round(float(x), 4) for x in kmeans.cluster_centers_[cid]],
+            "centroidScaled": [round(float(x), 4) for x in cent_scaled],
+            "radiusScaled": round(float(radius_scaled), 4),
+            "isOutlierCluster": False,
             "centroidRaw": {
                 "cbmPerCtn": round(med_cbm, 4),
                 "wtPerCtn": round(med_wt, 2),
@@ -896,9 +974,34 @@ def main():
             "avgLoadRate": round(float(sub_c["was_loaded"].mean()), 4) if len(sub_c) else 0.5,
         })
 
+    if outlier_count > 0:
+        sub_out = df[noise_mask]
+        clusters_info.append({
+            "clusterId": -1,
+            "label": "DBSCAN Outlier / Extreme Density-Risk Profile",
+            "stackingZone": "DBSCAN_OUTLIER",
+            "centroidScaled": [round(float(x), 4) for x in clust_scaled[noise_mask].mean(axis=0)],
+            "radiusScaled": round(float(best_eps), 4),
+            "isOutlierCluster": True,
+            "centroidRaw": {
+                "cbmPerCtn": round(float(sub_out["cbm_per_ctn"].median()), 4),
+                "wtPerCtn": round(float(sub_out["wt_per_ctn"].median()), 2),
+                "density": round(float(sub_out["density_kg_per_cbm"].median()), 1),
+            },
+            "dominantType": str(sub_out["cargo_type"].mode().iloc[0]) if len(sub_out) else "normal",
+            "sampleCount": outlier_count,
+            "avgLoadRate": round(float(sub_out["was_loaded"].mean()), 4) if len(sub_out) else 0.5,
+        })
+
     clustering_model_summary = {
+        "algorithm": used_algorithm,
+        "eps": round(float(best_eps), 3),
+        "minSamples": int(best_ms),
         "nClusters": int(n_clusters),
+        "outlierCount": outlier_count,
+        "outlierPct": outlier_pct,
         "silhouetteScore": sil_score,
+        "coreSilhouetteScore": core_sil_score,
         "featureCols": clust_cols,
         "featureWeights": clust_weights,
         "featureMeans": [round(float(x), 5) for x in clust_means],
@@ -1157,7 +1260,12 @@ def main():
             "containerPayloadKgAvg": avg_payload,
             "milpBenchmarks": milp_benchmarks,
             "nlpAccuracy": nlp_acc,
+            "clusteringAlgorithm": used_algorithm,
             "clusteringSilhouette": sil_score,
+            "clusteringCoreSilhouette": core_sil_score,
+            "dbscanOutlierPct": outlier_pct,
+            "oofErrorMae": oof_error_mae,
+            "oofErrorBiasByType": oof_error_bias_by_type,
             "anomalyFlaggedHistorical": anom_flagged_count,
             "rlAvgEpisodeReward": rl_policy_summary["avgReward"],
             "rlStatesLearned": len(q_table),
@@ -1208,7 +1316,8 @@ def main():
         "anom_scaler": anom_scaler,
         "nlp_tfidf": tfidf,
         "nlp_clf": nlp_clf,
-        "kmeans": kmeans,
+        "clustering_algorithm": used_algorithm,
+        "clustering_eps": best_eps,
         "summary": model_summary,
     }, joblib_path)
 

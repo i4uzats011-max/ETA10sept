@@ -226,6 +226,7 @@ const LoadingPlanPredictionSchema = new Schema<ILoadingPlanPrediction>(
 
 LoadingPlanPredictionSchema.index({ warehouseGroup: 1, createdAt: -1 });
 LoadingPlanPredictionSchema.index({ status: 1, createdAt: -1 });
+LoadingPlanPredictionSchema.index({ appliedContainer: 1, status: 1 });
 
 export default mongoose.models.LoadingPlanPrediction ||
   mongoose.model<ILoadingPlanPrediction>('LoadingPlanPrediction', LoadingPlanPredictionSchema);

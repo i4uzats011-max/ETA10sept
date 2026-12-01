@@ -41,6 +41,11 @@ export interface IPredictLoadingPlanOptions {
   maxRiskyCbmRatio?: number;
   mandatoryParties?: string[]; // Customer/Party names locked to be loaded first compulsorily
   mandatoryReceiptIds?: string[]; // Exact WarehouseReceipt IDs or receipt numbers locked to load first
+  mandatoryReceiptOverrides?: Record<
+    string,
+    { plannedQty?: number; plannedCbm?: number; plannedWeightKg?: number }
+  >; // Optional user-edited CTN / CBM / Weight overrides for locked compulsory receipts
+  bestLoadingPlanAutopilot?: boolean; // Autonomous zero-manual-parameter Best ML Plan mode
   targetWeightDensityKgPerCbm?: number; // Target cargo Weight Density (kg/m³, ideal 412 kg/m³ = 28t/68m³)
   containersPerGroup?: number; // exact number of containers user wants (1..10)
   createdBy?: string;
@@ -361,9 +366,13 @@ function assignStackingCluster(
         ];
   const scaled = rawVec.map((v, i) => ((v - means[i]) / Math.max(1e-3, stds[i])) * (featureWeights[i] ?? 1));
 
-  let bestCluster = clusters[0];
-  let bestDist = Infinity;
-  for (const c of clusters) {
+  const coreClusters = clusters.filter((c) => Number(c.clusterId) >= 0 && !c.isOutlierCluster);
+  const outlierCluster = clusters.find((c) => Number(c.clusterId) === -1 || c.isOutlierCluster);
+  const candidatePool = coreClusters.length > 0 ? coreClusters : clusters;
+
+  let bestCluster = candidatePool[0];
+  let bestDistSq = Infinity;
+  for (const c of candidatePool) {
     const cent: number[] = c.centroidScaled || [];
     if (cent.length !== scaled.length) continue;
     let distSq = 0;
@@ -371,10 +380,17 @@ function assignStackingCluster(
       const d = scaled[i] - cent[i];
       distSq += d * d;
     }
-    if (distSq < bestDist) {
-      bestDist = distSq;
+    if (distSq < bestDistSq) {
+      bestDistSq = distSq;
       bestCluster = c;
     }
+  }
+
+  // DBSCAN outlier check: if distance exceeds learned dense core radius, isolate as outlier cluster
+  const bestDist = Math.sqrt(bestDistSq);
+  const radius = Number(bestCluster?.radiusScaled || 0);
+  if (outlierCluster && radius > 0 && bestDist > radius * 1.25) {
+    bestCluster = outlierCluster;
   }
 
   return {
@@ -1404,6 +1420,13 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
   const mandatoryReceiptSet = new Set(
     (options.mandatoryReceiptIds || []).map((r) => String(r || '').toUpperCase().trim()).filter(Boolean)
   );
+  const receiptOverrideMap = new Map<string, { plannedQty?: number; plannedCbm?: number; plannedWeightKg?: number }>();
+  if (options.mandatoryReceiptOverrides && typeof options.mandatoryReceiptOverrides === 'object') {
+    for (const [k, v] of Object.entries(options.mandatoryReceiptOverrides)) {
+      const cleanK = String(k || '').toUpperCase().trim();
+      if (cleanK && v) receiptOverrideMap.set(cleanK, v);
+    }
+  }
 
   const filteredCandidates = selectedWhSet
     ? candidates.filter((c) => selectedWhSet.has(c.warehouse.trim().toUpperCase()))
@@ -1420,9 +1443,31 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
 
   for (const groupKey of targetGroups) {
     // Deep copy mutable remaining balances for multi-container sequential planning in this group
+    // Respect exact user CTN / CBM / Weight overrides on compulsory locked receipts
     const pool = filteredCandidates
       .filter((c) => c.warehouseGroup === groupKey)
-      .map((c) => ({ ...c }));
+      .map((c) => {
+        const clone = { ...c };
+        const rIdKey = String(clone.receiptId || '').toUpperCase().trim();
+        const rNoKey = String(clone.receipt || '').toUpperCase().trim();
+        const ov = receiptOverrideMap.get(rNoKey) || receiptOverrideMap.get(rIdKey);
+        if (ov) {
+          let customQty = clone.availableQty;
+          if (ov.plannedQty !== undefined && Number(ov.plannedQty) > 0) {
+            customQty = Math.max(1, Math.min(clone.availableQty, Math.round(Number(ov.plannedQty))));
+          } else if (ov.plannedCbm !== undefined && Number(ov.plannedCbm) > 0) {
+            customQty = Math.max(1, Math.min(clone.availableQty, Math.round(Number(ov.plannedCbm) / Math.max(0.001, clone.cbmPerCtn))));
+          } else if (ov.plannedWeightKg !== undefined && Number(ov.plannedWeightKg) > 0) {
+            customQty = Math.max(1, Math.min(clone.availableQty, Math.round(Number(ov.plannedWeightKg) / Math.max(0.1, clone.wtPerCtn))));
+          }
+          if (customQty < clone.availableQty) {
+            clone.availableQty = customQty;
+            clone.availableCbm = Math.round(customQty * clone.cbmPerCtn * 1000) / 1000;
+            clone.availableWeightKg = Math.round(customQty * clone.wtPerCtn * 100) / 100;
+          }
+        }
+        return clone;
+      });
 
     if (pool.length === 0) continue;
 
@@ -2669,4 +2714,129 @@ export async function learnFromUploadedOrUpdatedPlans(options: {
     learnedAliasesCount: aliases.length,
     sourceAction: options.sourceAction || 'auto_plan_sync',
   };
+}
+
+/**
+ * Feature Drift Detection (Weight Density, CBM/CTN, Risk Mix, New Data Delta & Age)
+ * + Automated Re-Training Trigger when distribution shift or staleness crosses threshold.
+ */
+export async function detectFeatureDriftAndAutoRetrain(options?: {
+  modelState?: any;
+  candidates?: Array<{
+    densityKgPerCbm: number;
+    cbmPerCtn: number;
+    isRisky: boolean;
+  }>;
+  autoRetrainIfNeeded?: boolean;
+  triggerSource?: string;
+}) {
+  const modelState = options?.modelState || (await getOrInitModelState());
+  const now = new Date();
+  const trainedAtMs = modelState?.trainedAt ? new Date(modelState.trainedAt).getTime() : 0;
+  const hoursSinceTrain = trainedAtMs > 0 ? Math.round(((now.getTime() - trainedAtMs) / 3600000) * 10) / 10 : 999;
+
+  const [totalShipments, unloadedDocs] = await Promise.all([
+    Shipment.countDocuments({}),
+    options?.candidates
+      ? Promise.resolve(null)
+      : WarehouseReceipt.find({ remainingQuantity: { $gt: 0 } })
+          .select('quantity remainingQuantity volume remainingVolume weight remainingWeight type commodity english remarks notes')
+          .limit(1200)
+          .lean(),
+  ]);
+
+  const prevShipments = Number(modelState?.historicalShipmentsAnalyzed || 0);
+  const newRecordsSinceTrain = Math.max(0, totalShipments - prevShipments);
+
+  const sampleList: Array<{ densityKgPerCbm: number; cbmPerCtn: number; isRisky: boolean }> = options?.candidates
+    ? options.candidates
+    : ((unloadedDocs as any[]) || []).map((doc) => {
+        const origQty = parseInt(String(doc.quantity ?? 0), 10) || 0;
+        const origVol = parseMetricNumber(doc.volume);
+        const origWt = parseMetricNumber(doc.weight);
+        const remQty = Number(doc.remainingQuantity ?? origQty) || 0;
+        const frac = origQty > 0 ? Math.max(0, Math.min(1, remQty / origQty)) : 1;
+        const cbm = doc.remainingVolume !== undefined ? parseMetricNumber(doc.remainingVolume) : origVol * frac;
+        const wt = doc.remainingWeight !== undefined ? parseMetricNumber(doc.remainingWeight) : origWt * frac;
+        const safeCbm = Math.max(0.001, cbm);
+        const density = wt / safeCbm;
+        const ev = evaluateItemCustomsRisk(doc);
+        return {
+          densityKgPerCbm: density,
+          cbmPerCtn: cbm / Math.max(1, remQty),
+          isRisky: ev.isRisky,
+        };
+      });
+
+  const validDensities = sampleList.map((s) => s.densityKgPerCbm).filter((d) => Number.isFinite(d) && d > 5 && d < 5000).sort((a, b) => a - b);
+  const validCbms = sampleList.map((s) => s.cbmPerCtn).filter((c) => Number.isFinite(c) && c > 0.0001 && c < 10).sort((a, b) => a - b);
+
+  const liveMedianDensity = validDensities.length > 0 ? validDensities[Math.floor(validDensities.length / 2)] : 253;
+  const liveMedianCbm = validCbms.length > 0 ? validCbms[Math.floor(validCbms.length / 2)] : 0.05;
+  const liveRiskShare = sampleList.length > 0 ? sampleList.filter((s) => s.isRisky).length / sampleList.length : 0.15;
+
+  const baseDensity = Number(modelState?.anomalyDetection?.globalDensityBounds?.median || 253);
+  const baseIqrDensity = Math.max(45, Number(modelState?.anomalyDetection?.globalDensityBounds?.iqr || 120));
+  const baseCbm = Math.max(0.005, Number(modelState?.anomalyDetection?.globalCbmPerCtnBounds?.median || 0.05));
+  const baseRiskRate = Number(modelState?.featureWeights?.typeLoadRates?.normal ? 1 - (modelState.featureWeights.typeLoadRates.normal.loadRate || 0.85) : 0.18);
+
+  const densityDriftPct = Math.min(100, Math.round((Math.abs(liveMedianDensity - baseDensity) / baseIqrDensity) * 45 * 10) / 10);
+  const cbmDriftPct = Math.min(100, Math.round((Math.abs(liveMedianCbm - baseCbm) / baseCbm) * 28 * 10) / 10);
+  const riskMixDriftPct = Math.min(100, Math.round(Math.abs(liveRiskShare - baseRiskRate) * 140 * 10) / 10);
+  const overallDriftPct = Math.round((densityDriftPct * 0.45 + cbmDriftPct * 0.3 + riskMixDriftPct * 0.25) * 10) / 10;
+
+  let triggerReason = '';
+  if (overallDriftPct >= 30) {
+    triggerReason = `Feature drift ${overallDriftPct}% (Density shift ${densityDriftPct}%, Risk mix ${riskMixDriftPct}%)`;
+  } else if (newRecordsSinceTrain >= 30) {
+    triggerReason = `${newRecordsSinceTrain} unseen shipment records added since last training`;
+  } else if (hoursSinceTrain >= 48) {
+    triggerReason = `Model staleness (${hoursSinceTrain}h since last training)`;
+  }
+
+  const status: 'HEALTHY' | 'MODERATE_DRIFT' | 'DRIFT_ALERT' = triggerReason
+    ? 'DRIFT_ALERT'
+    : overallDriftPct >= 15 || newRecordsSinceTrain >= 12 || hoursSinceTrain >= 24
+    ? 'MODERATE_DRIFT'
+    : 'HEALTHY';
+
+  const lastAutoTriggeredAtMs = modelState?.driftStatus?.lastAutoRetrainAt
+    ? new Date(modelState.driftStatus.lastAutoRetrainAt).getTime()
+    : 0;
+  const cooldownElapsed = !lastAutoTriggeredAtMs || now.getTime() - lastAutoTriggeredAtMs > 60 * 60 * 1000;
+
+  let autoRetrainTriggered = false;
+  if (options?.autoRetrainIfNeeded && status === 'DRIFT_ALERT' && cooldownElapsed) {
+    await trainLoadingPlanModelInTs().catch(() => null);
+    await matchAndLearnFromActualPlans({ allowDivergentGroupMatch: true }).catch(() => null);
+    await Promise.race([
+      trainAndPersistTfModel().catch(() => null),
+      new Promise((resolve) => setTimeout(resolve, 2500)),
+    ]);
+    autoRetrainTriggered = true;
+  }
+
+  const driftStatus = {
+    checkedAt: now,
+    status,
+    overallDriftPct,
+    densityDriftPct,
+    cbmDriftPct,
+    riskMixDriftPct,
+    liveMedianDensity: Math.round(liveMedianDensity),
+    baselineMedianDensity: Math.round(baseDensity),
+    newRecordsSinceTrain,
+    hoursSinceTrain,
+    autoRetrainTriggered,
+    lastTriggerReason: triggerReason || (status === 'MODERATE_DRIFT' ? 'Moderate distribution shift — monitoring' : 'Baseline aligned'),
+    lastAutoRetrainAt: autoRetrainTriggered ? now : modelState?.driftStatus?.lastAutoRetrainAt || null,
+    triggerSource: options?.triggerSource || 'drift_monitor',
+  };
+
+  await LoadingPlanModelState.findOneAndUpdate(
+    { modelKey: 'primary_loading_plan_model' },
+    { $set: { driftStatus } }
+  );
+
+  return driftStatus;
 }
