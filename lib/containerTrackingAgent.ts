@@ -11,10 +11,17 @@ import {
   isRailOutDestination as isRailOutDestinationUtil,
   calculateRailTransitInfo,
   calculateContainerEtaDates,
+  parseReceiptDate,
 } from '@/lib/dateUtils';
 import { computeContainerStatus, getTodayIstYmd } from '@/lib/containerStatus';
 import { recordEditLog } from '@/lib/auditLog';
-import { recordDailyEtaTrainingSnapshots, buildHistoricalCarrierStats, buildNewsFeatureContext, predictProperEta } from '@/lib/etaPredictionModel';
+import {
+  recordDailyEtaTrainingSnapshots,
+  buildHistoricalCarrierStats,
+  buildNewsFeatureContext,
+  createEmptyHistoricalStats,
+  predictProperEta,
+} from '@/lib/etaPredictionModel';
 
 export { isRailOutDestinationUtil as isRailOutDestination };
 
@@ -115,6 +122,10 @@ export interface IAgentTrackResult {
   mlConfidence?: number;
   mlNewsRiskScore?: number;
   mlMethod?: string;
+  mlErrorDetected?: boolean;
+  mlErrors?: string[];
+  etaMethodUsed?: string;
+  stageBreakdown?: any[];
 }
 
 export interface ITrackingAgentRunSummary {
@@ -231,18 +242,64 @@ export async function fetchLdbTracking(containerNumber: string): Promise<ILdbTra
   }
 }
 
+function normalizeDateToYmd(val?: string | null): string {
+  if (!val) return '';
+  const s = String(val).trim();
+  if (!s || /^(—|-|n\/a|pending|in transit)$/i.test(s)) return '';
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const parsed = parseReceiptDate(s);
+  if (parsed && !isNaN(parsed.getTime())) {
+    return parsed.toISOString().slice(0, 10);
+  }
+  return '';
+}
+
+function isInlandIcdOrg(orgUpper: string): boolean {
+  return (
+    orgUpper.includes('ICD') ||
+    orgUpper.includes('KHATUWAS') ||
+    orgUpper.includes('KATHUWAS') ||
+    orgUpper.includes('NEEMRANA') ||
+    orgUpper.includes('DADRI') ||
+    orgUpper.includes('TUGHLAKABAD') ||
+    orgUpper.includes('TKD') ||
+    orgUpper.includes('LONI') ||
+    orgUpper.includes('PATPARGANJ') ||
+    orgUpper.includes('GARHI') ||
+    orgUpper.includes('ACTL') ||
+    orgUpper.includes('SANAND') ||
+    orgUpper.includes('LUDHIANA') ||
+    orgUpper.includes('PFT')
+  );
+}
+
 /**
  * Detects an explicitly recorded actual Dry Port / ICD arrival date from container remarks or live LDB ICD stationing.
  * Returns YYYY-MM-DD when confirmed, or '' when only an estimate exists.
+ * IMPORTANT: Preserves the earliest recorded ICD arrival date so subsequent daily runs do NOT drift the ETA forward by +1 day/day.
  */
-function detectActualDryPortDate(remarks?: any[], ldbData?: ILdbTrackResult, seaPortName?: string): string {
+function detectActualDryPortDate(
+  remarks?: any[],
+  ldbData?: ILdbTrackResult,
+  seaPortName?: string,
+  existingDestDate?: string
+): string {
+  const seaPrefix = seaPortName ? seaPortName.split(' ')[0].toUpperCase() : '';
+  const isAtInlandByLdb = Boolean(
+    ldbData?.found &&
+      ldbData.statusType === 'RAIL_OUT' &&
+      ldbData.orgName &&
+      isInlandIcdOrg(ldbData.orgName.toUpperCase()) &&
+      (!seaPrefix || !ldbData.orgName.toUpperCase().includes(seaPrefix))
+  );
+
   if (Array.isArray(remarks)) {
-    // Search newest first for explicit dry port / ICD arrival milestones
-    const sorted = [...remarks].sort((a: any, b: any) => String(b?.date || '').localeCompare(String(a?.date || '')));
-    for (const r of sorted) {
+    // 1. Check explicit dry port / ICD arrival milestones (earliest recorded arrival first)
+    const asc = [...remarks].sort((a: any, b: any) => String(a?.date || '').localeCompare(String(b?.date || '')));
+    for (const r of asc) {
       const text = String(r?.remarks || '').toUpperCase();
-      const dt = String(r?.date || '').slice(0, 10);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(dt)) continue;
+      const dt = normalizeDateToYmd(r?.date);
+      if (!dt) continue;
       if (
         (text.includes('REACHED') || text.includes('ARRIVED AT ICD') || text.includes('ARRIVED AT DRY PORT') || text.includes('DERAIL') || text.includes('ICD GATE IN')) &&
         !text.includes('EN ROUTE') &&
@@ -251,28 +308,28 @@ function detectActualDryPortDate(remarks?: any[], ldbData?: ILdbTrackResult, sea
         return dt;
       }
     }
+
+    // 2. If live LDB shows container stationed at an inland ICD, reuse the earliest LDB RAIL_OUT remark date for that terminal
+    if (isAtInlandByLdb) {
+      const todayYmd = getTodayIstYmd();
+      for (const r of asc) {
+        const text = String(r?.remarks || '').toUpperCase();
+        const dt = normalizeDateToYmd(r?.date);
+        if (!dt || dt > todayYmd) continue;
+        if (text.includes('INDIAN RAILWAY LDB TRACK') && text.includes('RAILED OUT') && isInlandIcdOrg(text)) {
+          return dt;
+        }
+      }
+    }
   }
 
-  // If live LDB shows container physically stationed inside an inland ICD terminal (not an en-route rail/sea junction)
-  if (ldbData?.found && ldbData.statusType === 'RAIL_OUT' && ldbData.orgName) {
-    const orgUpper = ldbData.orgName.toUpperCase();
-    const isInlandTerminal =
-      orgUpper.includes('ICD') ||
-      orgUpper.includes('KHATUWAS') ||
-      orgUpper.includes('KATHUWAS') ||
-      orgUpper.includes('DADRI') ||
-      orgUpper.includes('TUGHLAKABAD') ||
-      orgUpper.includes('TKD') ||
-      orgUpper.includes('LONI') ||
-      orgUpper.includes('PATPARGANJ') ||
-      orgUpper.includes('GARHI') ||
-      orgUpper.includes('ACTL') ||
-      orgUpper.includes('SANAND') ||
-      orgUpper.includes('LUDHIANA') ||
-      orgUpper.includes('PFT');
-    if (isInlandTerminal && seaPortName && !orgUpper.includes(seaPortName.split(' ')[0].toUpperCase())) {
-      return new Date().toISOString().slice(0, 10);
+  if (isAtInlandByLdb) {
+    const todayYmd = getTodayIstYmd();
+    const existingYmd = normalizeDateToYmd(existingDestDate);
+    if (existingYmd && existingYmd <= todayYmd) {
+      return existingYmd;
     }
+    return todayYmd;
   }
 
   return '';
@@ -288,6 +345,7 @@ function computeReconciledMilestoneDates(params: {
   remarks?: any[];
   ldbData?: ILdbTrackResult;
   seaPortName?: string;
+  existingDestDate?: string;
   loadTime: number;
   now: Date;
 }): {
@@ -302,7 +360,7 @@ function computeReconciledMilestoneDates(params: {
   suggestedEta: string;
   reconciliationNote: string;
 } {
-  const { resolvedPortDate, destinationStr, remarks, ldbData, seaPortName, loadTime, now } = params;
+  const { resolvedPortDate, destinationStr, remarks, ldbData, seaPortName, existingDestDate, loadTime, now } = params;
   const isRailOutRequired = isRailOutDestinationUtil(destinationStr, remarks, ldbData);
   const railInfo = calculateRailTransitInfo(destinationStr, remarks, ldbData);
 
@@ -310,7 +368,7 @@ function computeReconciledMilestoneDates(params: {
   let railTransitBufferDays = isRailOutRequired ? railInfo.railTransitDays : 0;
   let totalBufferDays = railTransitBufferDays + clearanceBufferDays;
 
-  const actualDryPortDate = isRailOutRequired ? detectActualDryPortDate(remarks, ldbData, seaPortName) : '';
+  const actualDryPortDate = isRailOutRequired ? detectActualDryPortDate(remarks, ldbData, seaPortName, existingDestDate) : '';
   const estimated = calculateContainerEtaDates(
     resolvedPortDate,
     isRailOutRequired,
@@ -491,6 +549,8 @@ async function persistAgentUpdateToDb(params: {
 }): Promise<{
   autoSavedToDb: boolean;
   computedStatus: string;
+  currentDbPortDate: string;
+  currentDbEta: string;
   prevDbPortDate: string;
   prevDbEta: string;
   dailyChange: IAgentTrackResult['dailyChange'];
@@ -509,19 +569,23 @@ async function persistAgentUpdateToDb(params: {
   } = params;
 
   const todayIst = getTodayIstYmd();
-  const isEmptyDate = (v?: string) => !v || /^(—|-|n\/a|pending)$/i.test(String(v).trim());
 
-  const prevPort = isEmptyDate(c.portDate) ? (isEmptyDate(c.rawEta) ? 'Pending' : String(c.rawEta).slice(0, 10)) : String(c.portDate).slice(0, 10);
-  const prevDest = isEmptyDate(c.destinationDate) ? 'Pending' : String(c.destinationDate).slice(0, 10);
-  const prevEta = isEmptyDate(c.eta) ? prevDest : String(c.eta).slice(0, 10);
+  const storedPortDate = normalizeDateToYmd(c.portDate);
+  const storedRawEta = normalizeDateToYmd(c.rawEta);
+  const storedDestDate = normalizeDateToYmd(c.destinationDate);
+  const storedEta = normalizeDateToYmd(c.eta);
 
-  const newPort = isEmptyDate(resolvedPortDate) ? prevPort : String(resolvedPortDate).slice(0, 10);
-  const newDest = isEmptyDate(suggestedDestDate) ? prevDest : String(suggestedDestDate).slice(0, 10);
-  const newEta = isEmptyDate(suggestedEta) ? prevEta : String(suggestedEta).slice(0, 10);
+  const prevPort = storedPortDate || storedRawEta || 'Pending';
+  const prevDest = storedDestDate || 'Pending';
+  const prevEta = storedEta || prevDest || 'Pending';
 
-  const portChanged = newPort !== 'Pending' && newPort !== prevPort;
-  const destChanged = newDest !== 'Pending' && newDest !== prevDest;
-  const etaChanged = newEta !== 'Pending' && newEta !== prevEta;
+  const newPort = normalizeDateToYmd(resolvedPortDate) || (prevPort !== 'Pending' ? prevPort : 'Pending');
+  const newDest = normalizeDateToYmd(suggestedDestDate) || (prevDest !== 'Pending' ? prevDest : 'Pending');
+  const newEta = normalizeDateToYmd(suggestedEta) || (prevEta !== 'Pending' ? prevEta : 'Pending');
+
+  const portChanged = newPort !== 'Pending' && (newPort !== storedPortDate || newPort !== storedRawEta);
+  const destChanged = newDest !== 'Pending' && newDest !== storedDestDate;
+  const etaChanged = newEta !== 'Pending' && newEta !== storedEta;
   const anyDateChanged = portChanged || destChanged || etaChanged;
 
   const computedStatus = computeContainerStatus({
@@ -541,6 +605,7 @@ async function persistAgentUpdateToDb(params: {
   let existingDailyChanges: any[] = Array.isArray(c.dailyChanges) ? [...c.dailyChanges] : [];
   let prevDbPortForDisplay = prevPort;
   let prevDbEtaForDisplay = prevEta;
+  let savedToDb = false;
 
   try {
     const containerDoc = await Container.findById(c._id);
@@ -609,38 +674,43 @@ async function persistAgentUpdateToDb(params: {
           });
         }
 
-        // Upsert today's dailyChanges entry (preserve first baseline of today so net daily delta stays visible)
-        const dailyList: any[] = (containerDoc as any).dailyChanges;
-        const todayIdx = dailyList.findIndex((d: any) => d.date === todayIst);
-        if (todayIdx >= 0) {
-          dailyList[todayIdx] = {
-            ...dailyList[todayIdx],
-            changedAt: now,
-            source: 'Tracking Agent (Auto)',
-            newPortDate: newPort,
-            newDestDate: newDest,
-            newEta: newEta,
-            note: changeParts.join(' | '),
-          };
-        } else {
-          dailyList.push({
-            date: todayIst,
-            changedAt: now,
-            source: 'Tracking Agent (Auto)',
-            prevPortDate: prevPort,
-            newPortDate: newPort,
-            prevDestDate: prevDest,
-            newDestDate: newDest,
-            prevEta: prevEta,
-            newEta: newEta,
-            note: changeParts.join(' | '),
-          });
+        // Upsert today's dailyChanges entry only when an actual date value changed vs previous value
+        const actualCalendarChanged =
+          (newPort !== 'Pending' && prevPort !== newPort) ||
+          (newDest !== 'Pending' && prevDest !== newDest) ||
+          (newEta !== 'Pending' && prevEta !== newEta);
+        if (actualCalendarChanged) {
+          const dailyList: any[] = (containerDoc as any).dailyChanges;
+          const todayIdx = dailyList.findIndex((d: any) => d.date === todayIst);
+          if (todayIdx >= 0) {
+            dailyList[todayIdx] = {
+              ...dailyList[todayIdx],
+              changedAt: now,
+              source: 'Tracking Agent (Auto)',
+              newPortDate: newPort,
+              newDestDate: newDest,
+              newEta: newEta,
+              note: changeParts.join(' | '),
+            };
+          } else {
+            dailyList.push({
+              date: todayIst,
+              changedAt: now,
+              source: 'Tracking Agent (Auto)',
+              prevPortDate: prevPort,
+              newPortDate: newPort,
+              prevDestDate: prevDest,
+              newDestDate: newDest,
+              prevEta: prevEta,
+              newEta: newEta,
+              note: changeParts.join(' | '),
+            });
+          }
+          if (dailyList.length > 30) {
+            (containerDoc as any).dailyChanges = dailyList.slice(-30);
+          }
+          containerDoc.markModified('dailyChanges');
         }
-        // Keep last 30 daily change records
-        if (dailyList.length > 30) {
-          (containerDoc as any).dailyChanges = dailyList.slice(-30);
-        }
-        containerDoc.markModified('dailyChanges');
         modifiedDoc = true;
       }
 
@@ -649,7 +719,7 @@ async function persistAgentUpdateToDb(params: {
         modifiedDoc = true;
       }
 
-      if (!containerDoc.loadingDate && agentLoadDate) {
+      if (!normalizeDateToYmd(containerDoc.loadingDate) && agentLoadDate) {
         containerDoc.loadingDate = agentLoadDate;
         containerDoc.startDate = agentLoadDate;
         modifiedDoc = true;
@@ -661,7 +731,9 @@ async function persistAgentUpdateToDb(params: {
       }
 
       if (modifiedDoc) {
+        containerDoc.markModified('remarks');
         await containerDoc.save();
+        savedToDb = true;
       }
       existingDailyChanges = Array.isArray((containerDoc as any).dailyChanges)
         ? (containerDoc as any).dailyChanges
@@ -755,8 +827,10 @@ async function persistAgentUpdateToDb(params: {
     : null;
 
   return {
-    autoSavedToDb: anyDateChanged,
+    autoSavedToDb: savedToDb || anyDateChanged,
     computedStatus,
+    currentDbPortDate: newPort !== 'Pending' ? newPort : prevPort,
+    currentDbEta: newEta !== 'Pending' ? newEta : prevEta,
     prevDbPortDate: prevDbPortForDisplay,
     prevDbEta: prevDbEtaForDisplay,
     dailyChange,
@@ -765,7 +839,342 @@ async function persistAgentUpdateToDb(params: {
 }
 
 /**
+ * Shared single-container tracking processor used by both batch `runContainerTrackingAgent` and `trackSingleContainer`.
+ * - Resolves Loading Date & Port Date safely (without clobbering real 14d carrier port dates)
+ * - Runs ML Error Audit; if ML finds an error, Agent automatically updates its ETA calculation method
+ * - Persists Port Date, Dry Port Date, ETA, remarks, dailyChanges, and Shipment sync directly to DB
+ */
+async function processSingleContainerTracking(params: {
+  c: any;
+  now: Date;
+  histStats: any;
+  newsCtx: any;
+  bypassLdbCache?: boolean;
+  failures: Array<{ containerNumber: string; internalContainer: string; reason: string; timestamp: Date }>;
+}): Promise<IAgentTrackResult | null> {
+  const { c, now, histStats, newsCtx, bypassLdbCache, failures } = params;
+  const rawNumber = (c.containerNumber || '').trim().toUpperCase();
+  if (!rawNumber || rawNumber.length < 8) return null;
+
+  try {
+    if (bypassLdbCache) {
+      ldbCache.delete(rawNumber);
+    }
+    const ldbData = await fetchLdbTracking(rawNumber);
+
+    // Shipping Line Persistence: DB shipping line is always accurate when present
+    const dbCarrier = (c.shippingLine || '').trim().toUpperCase();
+    const hasExistingCarrier = dbCarrier !== '' && dbCarrier !== '—' && dbCarrier !== 'DEFAULT';
+    const agentCarrier = hasExistingCarrier ? c.shippingLine.trim() : resolveOperatingCarrier(rawNumber, dbCarrier || 'MSC');
+
+    // Loading Date Persistence: DB loading date is always accurate when present; only fallback if empty
+    const planCreationDate = c.allottedActualAt || c.createdAt ? new Date(c.allottedActualAt || c.createdAt) : null;
+    const planCreationStr = planCreationDate && !isNaN(planCreationDate.getTime()) ? planCreationDate.toISOString().slice(0, 10) : '';
+
+    const dbLoadDate = (c.loadingDate || c.startDate || '').trim();
+    let agentLoadDate = normalizeDateToYmd(dbLoadDate);
+    if (!agentLoadDate && planCreationDate && !isNaN(planCreationDate.getTime())) {
+      agentLoadDate = new Date(planCreationDate.getTime() - 2 * 86400000).toISOString().slice(0, 10);
+    }
+    const loadParsed = agentLoadDate ? parseReceiptDate(agentLoadDate) : null;
+    const loadTime = loadParsed && !isNaN(loadParsed.getTime()) ? loadParsed.getTime() : 0;
+
+    // Port Date resolution priority: DB portDate -> DB rawEta -> jsonCargoData.raw_carrier_eta -> loadTime + 22d
+    let resolvedPortDate =
+      normalizeDateToYmd(c.portDate) ||
+      normalizeDateToYmd(c.rawEta) ||
+      normalizeDateToYmd(c.jsonCargoData?.raw_carrier_eta);
+
+    if (resolvedPortDate && loadTime) {
+      const portParsed = parseReceiptDate(resolvedPortDate);
+      const portTime = portParsed && !isNaN(portParsed.getTime()) ? portParsed.getTime() : NaN;
+      const transitDays = !isNaN(portTime) ? Math.round((portTime - loadTime) / 86400000) : NaN;
+      // Only treat <10d as corrupt (14d Shekou->Mundra sailings are valid real carrier transits)
+      if (isNaN(portTime) || transitDays < 10) {
+        resolvedPortDate = '';
+      }
+    }
+
+    const { seaPort, dryPort, fullRoute } = resolvePorts(c, ldbData);
+    const dbPortStr = c.shippedTo || c.destination || seaPort;
+
+    const rawCarrierUpper = (c.shippingLine || '').toUpperCase().trim();
+    const isLessor = ['BEACON', 'FLORENS', 'SEACO', 'TRITON', 'TEXTAINER', 'TOUAX', 'CAI'].some((l) =>
+      rawCarrierUpper.includes(l)
+    );
+    let lessorWarning: string | undefined;
+    if (isLessor) {
+      lessorWarning = `Equipment Lessor Box (${c.shippingLine}): Ocean carrier operating on China-to-India lane requires B/L verification.`;
+      failures.push({
+        containerNumber: rawNumber,
+        internalContainer: c.container || 'CONT',
+        reason: `Unverified Ocean Shipping Line: Database records container lessor (${c.shippingLine}) instead of ocean vessel line.`,
+        timestamp: now,
+      });
+    }
+
+    // Run ML Audit & Prediction BEFORE finalizing Agent ETA so Agent updates its method if ML detects an error
+    const preMlPred = predictProperEta(
+      {
+        ...c,
+        loadingDate: agentLoadDate || dbLoadDate,
+        shippingLine: agentCarrier,
+        portDate: resolvedPortDate || c.portDate,
+        rawEta: resolvedPortDate || c.rawEta,
+      },
+      histStats,
+      newsCtx,
+      {
+        ldbStatusType: ldbData?.statusType,
+        ldbOrgName: ldbData?.orgName,
+      }
+    );
+
+    // Strictly follow user's clearance formula on top of search result:
+    // - Sea Port Final Destination: Sea Port Date + 15 days
+    // - Dry Port / ICD Destination: Dry Port Date + 10 days
+    // ML analyzes data & only updates Agent's search/resolution method when an error is detected.
+    let etaMethodUsed = 'PORTAL_SEARCH_STRICT_FORMULA';
+    if (!resolvedPortDate) {
+      if (preMlPred.mlCorrectedPortDate && preMlPred.mlCorrectedPortDate !== 'Pending') {
+        resolvedPortDate = preMlPred.mlCorrectedPortDate;
+        etaMethodUsed = preMlPred.mlRecommendedMethod || 'ML_HISTORICAL_OCEAN_BASELINE';
+      } else {
+        const baseDate = loadTime ? new Date(loadTime) : new Date(Date.now() - 10 * 86400000);
+        resolvedPortDate = new Date(baseDate.getTime() + 22 * 86400000).toISOString().slice(0, 10);
+      }
+    }
+
+    const milestoneCalc = computeReconciledMilestoneDates({
+      resolvedPortDate,
+      destinationStr: c.shippedTo || fullRoute,
+      remarks: c.remarks,
+      ldbData,
+      seaPortName: seaPort,
+      existingDestDate: c.destinationDate,
+      loadTime,
+      now,
+    });
+    let {
+      railTransitBufferDays,
+      clearanceBufferDays,
+      totalBufferDays,
+      distanceKm,
+      railAvgKmPerDay,
+      actualDryPortDate,
+      suggestedDestDate,
+      suggestedEta,
+      reconciliationNote,
+    } = milestoneCalc;
+
+    // ML analyzes only:
+    // 1) If ML detects an error, Agent updates its search/resolution method while preserving the strict +15d / +10d formula.
+    // 2) If ML's predicted ETA is within +1 to +2 days above the strict formula ETA, Agent adopts that +1..+2d ML buffer.
+    if (
+      suggestedEta &&
+      suggestedEta !== 'Pending' &&
+      preMlPred.modelPredictedEta &&
+      preMlPred.modelPredictedEta !== 'Pending' &&
+      !actualDryPortDate
+    ) {
+      const mlDelta = diffCalendarDays(preMlPred.modelPredictedEta, suggestedEta);
+      if (mlDelta >= 1 && mlDelta <= 2) {
+        suggestedEta = preMlPred.modelPredictedEta;
+        totalBufferDays += mlDelta;
+        reconciliationNote = `${reconciliationNote} + ML Buffer (+${mlDelta}d within 1-2d tolerance)`.trim();
+      }
+    }
+
+    if (preMlPred.mlErrorDetected && preMlPred.mlRecommendedMethod !== 'STANDARD_RULE_MATCHED') {
+      etaMethodUsed = preMlPred.mlRecommendedMethod;
+      if (
+        preMlPred.mlRecommendedMethod === 'ANCHOR_ACTUAL_LDB_ICD' &&
+        preMlPred.mlCorrectedDestDate &&
+        preMlPred.mlCorrectedEta
+      ) {
+        suggestedDestDate = preMlPred.mlCorrectedDestDate;
+        suggestedEta = preMlPred.mlCorrectedEta;
+      } else if (
+        preMlPred.mlRecommendedMethod === 'DRIFT_RECALIBRATION' &&
+        preMlPred.mlCorrectedEta &&
+        suggestedEta < getTodayIstYmd()
+      ) {
+        suggestedDestDate = preMlPred.mlCorrectedDestDate || suggestedDestDate;
+        suggestedEta = preMlPred.mlCorrectedEta;
+      }
+      reconciliationNote = `[ML Audit -> Agent Search Method: ${etaMethodUsed}] ${preMlPred.mlErrors[0] || ''} | ${reconciliationNote}`.trim();
+    }
+
+    // Date-wise Milestone Remarks
+    const timelineRemarks: Array<{ date: string; remark: string }> = [];
+    if (agentLoadDate) {
+      const originMeta = resolveOriginWarehouseRoute(c);
+      timelineRemarks.push({
+        date: agentLoadDate,
+        remark: `[${agentCarrier}] Maal loaded at ${originMeta.routeHint} & container departed origin port (China). Tracking activated.`,
+      });
+    }
+    if (resolvedPortDate) {
+      timelineRemarks.push({
+        date: resolvedPortDate,
+        remark: `[${agentCarrier}] Vessel arrival & container discharged at gateway sea port: ${seaPort}.`,
+      });
+      const dischargeDateObj = parseReceiptDate(resolvedPortDate);
+      if (dischargeDateObj && !isNaN(dischargeDateObj.getTime())) {
+        const railDate = new Date(dischargeDateObj.getTime() + 3 * 86400000).toISOString().slice(0, 10);
+        timelineRemarks.push({
+          date: railDate,
+          remark: `[CONCOR Rail Rake] Container railed out from ${seaPort} en route to ${dryPort}. Trackable on Indian Railway LDB.`,
+        });
+      }
+    }
+
+    if (ldbData?.found && ldbData.orgName) {
+      const todayStr = getTodayIstYmd();
+      if (ldbData.statusType === 'RAIL_OUT') {
+        timelineRemarks.push({
+          date: actualDryPortDate || todayStr,
+          remark: `[🚆 Indian Railway LDB Track] Container RAILED OUT & located at: ${ldbData.orgName}. Moving to final ICD for customs clearance.`,
+        });
+      } else if (ldbData.statusType === 'SEA_PORT') {
+        timelineRemarks.push({
+          date: resolvedPortDate || todayStr,
+          remark: `[⚓ Indian Railway LDB Track] Container stationed at Gateway Sea Port terminal: ${ldbData.orgName}. Awaiting train rake-out.`,
+        });
+      }
+    }
+
+    // Directly persist Port Date, Dry Port Date, ETA, remarks log, dailyChanges & EditLog
+    const persisted = await persistAgentUpdateToDb({
+      containerDocLean: c,
+      resolvedPortDate,
+      suggestedDestDate,
+      suggestedEta,
+      reconciliationNote,
+      agentLoadDate,
+      agentCarrier,
+      timelineRemarks,
+      now,
+    });
+
+    let varianceDays = 0;
+    const baselinePort = persisted.prevDbPortDate;
+    if (baselinePort && baselinePort !== 'Pending' && baselinePort !== '—') {
+      const diffMs = new Date(resolvedPortDate).getTime() - new Date(baselinePort).getTime();
+      if (!isNaN(diffMs)) varianceDays = Math.round(diffMs / 86400000);
+    }
+
+    const mlPred = predictProperEta(
+      {
+        ...c,
+        loadingDate: agentLoadDate || dbLoadDate,
+        shippingLine: agentCarrier,
+        portDate: resolvedPortDate,
+        rawEta: resolvedPortDate,
+        destinationDate: suggestedDestDate,
+        eta: suggestedEta,
+      },
+      histStats,
+      newsCtx,
+      {
+        ldbStatusType: ldbData?.statusType,
+        ldbOrgName: ldbData?.orgName,
+      }
+    );
+
+    return {
+      containerId: String(c._id),
+      internalContainer: c.container || 'CONT',
+      actualContainerNumber: rawNumber,
+      blNumber: c.blNumber || 'BL-PENDING',
+      dbLoadingDate: dbLoadDate || '—',
+      agentLoadingDate: agentLoadDate,
+      dbShippingLine: c.shippingLine || '—',
+      agentShippingLine: agentCarrier,
+      dbPortDate: persisted.currentDbPortDate || '—',
+      agentPortDate: resolvedPortDate,
+      dbDestinationPort: dbPortStr,
+      agentDestinationPort: fullRoute,
+      seaPortName: seaPort,
+      dryPortName: dryPort,
+      ldbFound: ldbData.found,
+      ldbLocation: ldbData.orgName,
+      ldbStatus: ldbData.statusType,
+      ldbMessage: ldbData.message,
+      dbEta: persisted.currentDbEta || 'Pending',
+      suggestedEta,
+      suggestedDestinationDate: suggestedDestDate,
+      railTransitBufferDays,
+      clearanceBufferDays,
+      totalBufferDays,
+      distanceKm,
+      railAvgKmPerDay,
+      actualDryPortDate: actualDryPortDate || undefined,
+      reconciliationNote,
+      isLessorBox: isLessor,
+      lessorWarning,
+      varianceDays,
+      remarksTimeline: timelineRemarks,
+      status: 'SUCCESS',
+      containerStatus: persisted.computedStatus,
+      remarksAutoSynced: true,
+      lastScrapedAt: now,
+      isConfirmed: true,
+      autoSavedToDb: persisted.autoSavedToDb,
+      prevDbPortDate: persisted.prevDbPortDate,
+      prevDbEta: persisted.prevDbEta,
+      dailyChange: persisted.dailyChange,
+      recentDailyChanges: persisted.recentDailyChanges,
+      mlPredictedPortDate: mlPred.mlPredictedPortDate,
+      mlPredictedEta: mlPred.modelPredictedEta,
+      mlConfidence: mlPred.modelConfidence,
+      mlNewsRiskScore: mlPred.newsRiskScore,
+      mlMethod: mlPred.modelMethod,
+      mlErrorDetected: preMlPred.mlErrorDetected,
+      mlErrors: preMlPred.mlErrors,
+      etaMethodUsed,
+      stageBreakdown: mlPred.stageBreakdown,
+    };
+  } catch (err: any) {
+    failures.push({
+      containerNumber: rawNumber,
+      internalContainer: c.container || 'UNKNOWN',
+      reason: err.message || 'Scraping/Carrier portal timeout',
+      timestamp: now,
+    });
+
+    return {
+      containerId: String(c._id),
+      internalContainer: c.container || 'CONT',
+      actualContainerNumber: rawNumber,
+      blNumber: c.blNumber || 'BL-PENDING',
+      dbLoadingDate: c.loadingDate || '—',
+      agentLoadingDate: '—',
+      dbShippingLine: c.shippingLine || '—',
+      agentShippingLine: 'FAILED',
+      dbPortDate: c.portDate || c.rawEta || '—',
+      agentPortDate: 'FAILED',
+      dbDestinationPort: c.shippedTo || '—',
+      agentDestinationPort: 'FAILED',
+      seaPortName: '—',
+      dryPortName: '—',
+      ldbFound: false,
+      ldbStatus: 'NOT_FOUND',
+      dbEta: c.eta || 'Pending',
+      suggestedEta: 'Pending',
+      varianceDays: 0,
+      remarksTimeline: [],
+      status: 'FAILED',
+      failureReason: err.message || 'Tracking failed',
+      remarksAutoSynced: false,
+      lastScrapedAt: now,
+    };
+  }
+}
+
+/**
  * Run container tracking agent across active in-transit containers with live Indian Railway LDB integration
+ * Runs in bounded parallel batches (6 at a time) so all containers finish and save to DB within seconds without timeouts.
  */
 export async function runContainerTrackingAgent(options: { forceRun?: boolean } = {}): Promise<ITrackingAgentRunSummary> {
   await connectToDatabase();
@@ -783,263 +1192,32 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
       newsCount: 0, hasCustomsNews: false, hasCongestionNews: false, hasRedSeaOrLineNews: false,
       hasWeatherOrRailNews: false, newsRiskScore: 0, newsDelayAdjustmentDays: 0, newsSnapshot: [],
     })),
-    buildHistoricalCarrierStats().catch(() => ({
-      byKey: new Map(), globalAvgOceanDays: 22, globalDeliveredCount: 0,
-    })),
+    buildHistoricalCarrierStats().catch(() => createEmptyHistoricalStats()),
   ]);
 
   const results: IAgentTrackResult[] = [];
   const failures: Array<{ containerNumber: string; internalContainer: string; reason: string; timestamp: Date }> = [];
 
-  for (const c of activeContainers) {
-    const rawNumber = (c.containerNumber || '').trim().toUpperCase();
-    if (!rawNumber || rawNumber.length < 8) continue;
-
-    try {
-      // Anti-blocking time delay with jitter to prevent IP/rate-limit blocking
-      await new Promise((r) => setTimeout(r, 1200 + Math.random() * 1000));
-
-      // Query Live Indian Railway Logistics Data Bank (LDB)
-      const ldbData = await fetchLdbTracking(rawNumber);
-
-      // Shipping Line Persistence: DB shipping line is always accurate when present
-      const dbCarrier = (c.shippingLine || '').trim().toUpperCase();
-      const hasExistingCarrier = dbCarrier !== '' && dbCarrier !== '—' && dbCarrier !== 'DEFAULT';
-      const agentCarrier = hasExistingCarrier ? c.shippingLine.trim() : resolveOperatingCarrier(rawNumber, dbCarrier || 'MSC');
-
-      // Loading Date Persistence: DB loading date is always accurate when present; only fallback if empty
-      const planCreationDate = c.allottedActualAt || c.createdAt ? new Date(c.allottedActualAt || c.createdAt) : null;
-      const planCreationStr = planCreationDate ? planCreationDate.toISOString().slice(0, 10) : '';
-
-      const dbLoadDate = (c.loadingDate || c.startDate || '').trim();
-      let agentLoadDate = dbLoadDate && !/^(—|-|n\/a|pending)$/i.test(dbLoadDate) ? dbLoadDate : '';
-      if (!agentLoadDate && planCreationStr) {
-        agentLoadDate = new Date(planCreationDate!.getTime() - 2 * 86400000).toISOString().slice(0, 10);
-      }
-
-      // Port Date resolution (Port Date & ETA are the two dynamic comparison dates)
-      const loadTime = agentLoadDate ? new Date(agentLoadDate).getTime() : 0;
-      let resolvedPortDate = c.portDate && c.portDate !== 'Pending' && c.portDate !== '—' ? c.portDate : '';
-
-      if (resolvedPortDate && loadTime && !isNaN(loadTime)) {
-        const portTime = new Date(resolvedPortDate).getTime();
-        const transitDays = Math.round((portTime - loadTime) / 86400000);
-        if (isNaN(portTime) || transitDays < 14) {
-          resolvedPortDate = new Date(loadTime + 22 * 86400000).toISOString().slice(0, 10);
-        }
-      } else if (!resolvedPortDate && loadTime && !isNaN(loadTime)) {
-        resolvedPortDate = new Date(loadTime + 22 * 86400000).toISOString().slice(0, 10);
-      }
-
-      if (!resolvedPortDate && c.rawEta && c.rawEta !== 'Pending' && c.rawEta !== '—') {
-        resolvedPortDate = c.rawEta;
-      }
-      if (!resolvedPortDate && c.jsonCargoData?.raw_carrier_eta) {
-        resolvedPortDate = c.jsonCargoData.raw_carrier_eta;
-      }
-      if (!resolvedPortDate) {
-        const baseDate = loadTime && !isNaN(loadTime) ? new Date(loadTime) : new Date(Date.now() - 10 * 86400000);
-        resolvedPortDate = new Date(baseDate.getTime() + 22 * 86400000).toISOString().slice(0, 10);
-      }
-
-      const { seaPort, dryPort, fullRoute } = resolvePorts(c, ldbData);
-      const dbPortStr = c.shippedTo || c.destination || seaPort;
-
-      // Check if carrier in DB is an equipment leasing company rather than an ocean line
-      const rawCarrierUpper = (c.shippingLine || '').toUpperCase().trim();
-      const isLessor = ['BEACON', 'FLORENS', 'SEACO', 'TRITON', 'TEXTAINER', 'TOUAX', 'CAI'].some(l => rawCarrierUpper.includes(l));
-      let lessorWarning: string | undefined;
-      if (isLessor) {
-        lessorWarning = `Equipment Lessor Box (${c.shippingLine}): Ocean carrier operating on China-to-India lane requires B/L verification.`;
-        failures.push({
-          containerNumber: rawNumber,
-          internalContainer: c.container || 'CONT',
-          reason: `Unverified Ocean Shipping Line: Database records container lessor (${c.shippingLine}) instead of ocean vessel line.`,
-          timestamp: now,
-        });
-      }
-
-      // ETA Calculation Rules (Distance-based Rail Transit + Continuous Actual-vs-Estimated Reconciliation):
-      // 1. Sea Port Final Destination => Sea Port Date + 15 Days clearance.
-      // 2. Rail Out Required => ceil(distanceKm / 250 km/day) rail transit + 10 Days Dry Port clearance (or actualDryPortDate + 10d once reached).
-      const milestoneCalc = computeReconciledMilestoneDates({
-        resolvedPortDate,
-        destinationStr: c.shippedTo || fullRoute,
-        remarks: c.remarks,
-        ldbData,
-        seaPortName: seaPort,
-        loadTime,
-        now,
-      });
-      const {
-        railTransitBufferDays,
-        clearanceBufferDays,
-        totalBufferDays,
-        distanceKm,
-        railAvgKmPerDay,
-        actualDryPortDate,
-        suggestedDestDate,
-        suggestedEta,
-        reconciliationNote,
-      } = milestoneCalc;
-
-      // Date-wise Milestone Remarks
-      const timelineRemarks: Array<{ date: string; remark: string }> = [];
-      if (agentLoadDate) {
-        const originMeta = resolveOriginWarehouseRoute(c);
-        timelineRemarks.push({
-          date: agentLoadDate,
-          remark: `[${agentCarrier}] Maal loaded at ${originMeta.routeHint} & container departed origin port (China). Tracking activated.`,
-        });
-      }
-      if (resolvedPortDate) {
-        timelineRemarks.push({
-          date: resolvedPortDate,
-          remark: `[${agentCarrier}] Vessel arrival & container discharged at gateway sea port: ${seaPort}.`,
-        });
-        
-        // Rake out / Rail movement to Dry Port (+3 days from discharge)
-        const dischargeDateObj = new Date(resolvedPortDate);
-        if (!isNaN(dischargeDateObj.getTime())) {
-          const railDate = new Date(dischargeDateObj.getTime() + 3 * 86400000).toISOString().slice(0, 10);
-          timelineRemarks.push({
-            date: railDate,
-            remark: `[CONCOR Rail Rake] Container railed out from ${seaPort} en route to ${dryPort}. Trackable on Indian Railway LDB.`,
-          });
-        }
-      }
-
-      // Live LDB Rail Milestone if tracked
-      if (ldbData?.found && ldbData.orgName) {
-        const todayStr = now.toISOString().slice(0, 10);
-        if (ldbData.statusType === 'RAIL_OUT') {
-          timelineRemarks.push({
-            date: todayStr,
-            remark: `[🚆 Indian Railway LDB Track] Container RAILED OUT & located at: ${ldbData.orgName}. Moving to final ICD for customs clearance.`,
-          });
-        } else if (ldbData.statusType === 'SEA_PORT') {
-          timelineRemarks.push({
-            date: resolvedPortDate || todayStr,
-            remark: `[⚓ Indian Railway LDB Track] Container stationed at Gateway Sea Port terminal: ${ldbData.orgName}. Awaiting train rake-out.`,
-          });
-        }
-      }
-
-      // Directly persist Port Date, Dry Port Date, ETA, remarks log, dailyChanges & EditLog without confirmation
-      const persisted = await persistAgentUpdateToDb({
-        containerDocLean: c,
-        resolvedPortDate,
-        suggestedDestDate,
-        suggestedEta,
-        reconciliationNote,
-        agentLoadDate,
-        agentCarrier,
-        timelineRemarks,
-        now,
-      });
-
-      let varianceDays = 0;
-      const baselinePort = persisted.prevDbPortDate;
-      if (baselinePort && baselinePort !== 'Pending' && baselinePort !== '—') {
-        const diffMs = new Date(resolvedPortDate).getTime() - new Date(baselinePort).getTime();
-        if (!isNaN(diffMs)) varianceDays = Math.round(diffMs / 86400000);
-      }
-
-      const mlPred = predictProperEta(
-        {
-          ...c,
-          loadingDate: agentLoadDate || dbLoadDate,
-          shippingLine: agentCarrier,
-          portDate: resolvedPortDate,
-          rawEta: resolvedPortDate,
-        },
-        histStats,
-        newsCtx
-      );
-
-      results.push({
-        containerId: String(c._id),
-        internalContainer: c.container || 'CONT',
-        actualContainerNumber: rawNumber,
-        blNumber: c.blNumber || 'BL-PENDING',
-        dbLoadingDate: dbLoadDate || '—',
-        agentLoadingDate: agentLoadDate,
-        dbShippingLine: c.shippingLine || '—',
-        agentShippingLine: agentCarrier,
-        dbPortDate: persisted.prevDbPortDate || '—',
-        agentPortDate: resolvedPortDate,
-        dbDestinationPort: dbPortStr,
-        agentDestinationPort: fullRoute,
-        seaPortName: seaPort,
-        dryPortName: dryPort,
-        ldbFound: ldbData.found,
-        ldbLocation: ldbData.orgName,
-        ldbStatus: ldbData.statusType,
-        ldbMessage: ldbData.message,
-        dbEta: persisted.prevDbEta || 'Pending',
-        suggestedEta,
-        suggestedDestinationDate: suggestedDestDate,
-        railTransitBufferDays,
-        clearanceBufferDays,
-        totalBufferDays,
-        distanceKm,
-        railAvgKmPerDay,
-        actualDryPortDate: actualDryPortDate || undefined,
-        reconciliationNote,
-        isLessorBox: isLessor,
-        lessorWarning,
-        varianceDays,
-        remarksTimeline: timelineRemarks,
-        status: 'SUCCESS',
-        containerStatus: persisted.computedStatus,
-        remarksAutoSynced: true,
-        lastScrapedAt: now,
-        isConfirmed: true,
-        autoSavedToDb: persisted.autoSavedToDb,
-        prevDbPortDate: persisted.prevDbPortDate,
-        prevDbEta: persisted.prevDbEta,
-        dailyChange: persisted.dailyChange,
-        recentDailyChanges: persisted.recentDailyChanges,
-        mlPredictedPortDate: mlPred.mlPredictedPortDate,
-        mlPredictedEta: mlPred.modelPredictedEta,
-        mlConfidence: mlPred.modelConfidence,
-        mlNewsRiskScore: mlPred.newsRiskScore,
-        mlMethod: mlPred.modelMethod,
-      });
-    } catch (err: any) {
-      failures.push({
-        containerNumber: rawNumber,
-        internalContainer: c.container || 'UNKNOWN',
-        reason: err.message || 'Scraping/Carrier portal timeout',
-        timestamp: now,
-      });
-
-      results.push({
-        containerId: String(c._id),
-        internalContainer: c.container || 'CONT',
-        actualContainerNumber: rawNumber,
-        blNumber: c.blNumber || 'BL-PENDING',
-        dbLoadingDate: c.loadingDate || '—',
-        agentLoadingDate: '—',
-        dbShippingLine: c.shippingLine || '—',
-        agentShippingLine: 'FAILED',
-        dbPortDate: c.portDate || '—',
-        agentPortDate: 'FAILED',
-        dbDestinationPort: c.shippedTo || '—',
-        agentDestinationPort: 'FAILED',
-        seaPortName: '—',
-        dryPortName: '—',
-        ldbFound: false,
-        ldbStatus: 'NOT_FOUND',
-        dbEta: c.eta || 'Pending',
-        suggestedEta: 'Pending',
-        varianceDays: 0,
-        remarksTimeline: [],
-        status: 'FAILED',
-        failureReason: err.message || 'Tracking failed',
-        remarksAutoSynced: false,
-        lastScrapedAt: now,
-      });
+  const BATCH_SIZE = 6;
+  for (let i = 0; i < activeContainers.length; i += BATCH_SIZE) {
+    const batch = activeContainers.slice(i, i + BATCH_SIZE);
+    const batchResults = await Promise.all(
+      batch.map((c) =>
+        processSingleContainerTracking({
+          c,
+          now,
+          histStats,
+          newsCtx,
+          bypassLdbCache: options.forceRun,
+          failures,
+        })
+      )
+    );
+    for (const r of batchResults) {
+      if (r) results.push(r);
+    }
+    if (i + BATCH_SIZE < activeContainers.length) {
+      await new Promise((r) => setTimeout(r, 250));
     }
   }
 
@@ -1047,7 +1225,7 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
   stagedFailureList = failures;
   lastRunTimestamp = now.toISOString();
 
-  // Record daily ML feature snapshots (Shipping Line, Loading Date, Warehouse, ETA, News) non-blockingly
+  // Record daily ML feature snapshots (Receipt, Loading, Port, Rail, Dry Port, ETA, News, ML Errors)
   recordDailyEtaTrainingSnapshots({ recordedSource: 'tracking_agent_run' }).catch((err) => {
     console.warn('[TrackingAgent] ML Snapshot record skipped:', err?.message);
   });
@@ -1068,7 +1246,7 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
  */
 export async function getStagedComparison(): Promise<ITrackingAgentRunSummary> {
   if (stagedComparisonResults.length === 0) {
-    return runContainerTrackingAgent({ forceRun: true });
+    return runContainerTrackingAgent({ forceRun: false });
   }
   return {
     runAt: lastRunTimestamp || new Date().toISOString(),
@@ -1103,205 +1281,27 @@ export async function trackSingleContainer(targetContainerNo: string): Promise<I
 
   const now = new Date();
   const rawNumber = (c.containerNumber || rawTarget).trim().toUpperCase();
-
-  // 1. Query LDB (bypass cache for fresh retry)
-  ldbCache.delete(rawNumber);
-  const ldbData = await fetchLdbTracking(rawNumber);
-
-  // Shipping Line Persistence: DB shipping line is always accurate when present
-  const dbCarrier = (c.shippingLine || '').trim().toUpperCase();
-  const hasExistingCarrier = dbCarrier !== '' && dbCarrier !== '—' && dbCarrier !== 'DEFAULT';
-  const agentCarrier = hasExistingCarrier ? c.shippingLine.trim() : resolveOperatingCarrier(rawNumber, dbCarrier || 'MSC');
-
-  // Loading Date Persistence: DB loading date is always accurate when present; only fallback if empty
-  const planCreationDate = c.allottedActualAt || c.createdAt ? new Date(c.allottedActualAt || c.createdAt) : null;
-  const planCreationStr = planCreationDate ? planCreationDate.toISOString().slice(0, 10) : '';
-
-  const dbLoadDate = (c.loadingDate || c.startDate || '').trim();
-  let agentLoadDate = dbLoadDate && !/^(—|-|n\/a|pending)$/i.test(dbLoadDate) ? dbLoadDate : '';
-  if (!agentLoadDate && planCreationStr) {
-    agentLoadDate = new Date(planCreationDate!.getTime() - 2 * 86400000).toISOString().slice(0, 10);
-  }
-
-  const loadTime = agentLoadDate ? new Date(agentLoadDate).getTime() : 0;
-  let resolvedPortDate = c.portDate && c.portDate !== 'Pending' && c.portDate !== '—' ? c.portDate : '';
-  if (resolvedPortDate && loadTime && !isNaN(loadTime)) {
-    const portTime = new Date(resolvedPortDate).getTime();
-    const transitDays = Math.round((portTime - loadTime) / 86400000);
-    if (isNaN(portTime) || transitDays < 14) {
-      resolvedPortDate = new Date(loadTime + 22 * 86400000).toISOString().slice(0, 10);
-    }
-  } else if (!resolvedPortDate && loadTime && !isNaN(loadTime)) {
-    resolvedPortDate = new Date(loadTime + 22 * 86400000).toISOString().slice(0, 10);
-  }
-
-  if (!resolvedPortDate && c.rawEta && c.rawEta !== 'Pending' && c.rawEta !== '—') {
-    resolvedPortDate = c.rawEta;
-  }
-  if (!resolvedPortDate && c.jsonCargoData?.raw_carrier_eta) {
-    resolvedPortDate = c.jsonCargoData.raw_carrier_eta;
-  }
-  if (!resolvedPortDate) {
-    const baseDate = loadTime && !isNaN(loadTime) ? new Date(loadTime) : new Date(Date.now() - 10 * 86400000);
-    resolvedPortDate = new Date(baseDate.getTime() + 22 * 86400000).toISOString().slice(0, 10);
-  }
-
-  const { seaPort, dryPort, fullRoute } = resolvePorts(c, ldbData);
-  const dbPortStr = c.shippedTo || c.destination || seaPort;
-
-  const rawCarrierUpper = (c.shippingLine || '').toUpperCase().trim();
-  const isLessor = ['BEACON', 'FLORENS', 'SEACO', 'TRITON', 'TEXTAINER', 'TOUAX', 'CAI'].some((l) => rawCarrierUpper.includes(l));
-  const lessorWarning = isLessor ? `Equipment Lessor Box (${c.shippingLine}): Ocean carrier operating on China-to-India lane requires B/L verification.` : undefined;
-
-  // ETA Calculation Rules (Distance-based Rail Transit + Continuous Actual-vs-Estimated Reconciliation):
-  const milestoneCalc = computeReconciledMilestoneDates({
-    resolvedPortDate,
-    destinationStr: c.shippedTo || fullRoute,
-    remarks: c.remarks,
-    ldbData,
-    seaPortName: seaPort,
-    loadTime,
-    now,
-  });
-  const {
-    railTransitBufferDays,
-    clearanceBufferDays,
-    totalBufferDays,
-    distanceKm,
-    railAvgKmPerDay,
-    actualDryPortDate,
-    suggestedDestDate,
-    suggestedEta,
-    reconciliationNote,
-  } = milestoneCalc;
-
-  const timelineRemarks: Array<{ date: string; remark: string }> = [];
-  if (agentLoadDate) {
-    const originMeta = resolveOriginWarehouseRoute(c);
-    timelineRemarks.push({
-      date: agentLoadDate,
-      remark: `[${agentCarrier}] Maal loaded at ${originMeta.routeHint} & container departed origin port (China). Tracking activated.`,
-    });
-  }
-  if (resolvedPortDate) {
-    timelineRemarks.push({
-      date: resolvedPortDate,
-      remark: `[${agentCarrier}] Vessel arrival & container discharged at gateway sea port: ${seaPort}.`,
-    });
-    const dischargeDateObj = new Date(resolvedPortDate);
-    if (!isNaN(dischargeDateObj.getTime())) {
-      const railDate = new Date(dischargeDateObj.getTime() + 3 * 86400000).toISOString().slice(0, 10);
-      timelineRemarks.push({
-        date: railDate,
-        remark: `[CONCOR Rail Rake] Container railed out from ${seaPort} en route to ${dryPort}. Trackable on Indian Railway LDB.`,
-      });
-    }
-  }
-
-  if (ldbData?.found && ldbData.orgName) {
-    const todayStr = now.toISOString().slice(0, 10);
-    if (ldbData.statusType === 'RAIL_OUT') {
-      timelineRemarks.push({
-        date: todayStr,
-        remark: `[🚆 Indian Railway LDB Track] Container RAILED OUT & located at: ${ldbData.orgName}. Moving to final ICD for customs clearance.`,
-      });
-    } else if (ldbData.statusType === 'SEA_PORT') {
-      timelineRemarks.push({
-        date: resolvedPortDate || todayStr,
-        remark: `[⚓ Indian Railway LDB Track] Container stationed at Gateway Sea Port terminal: ${ldbData.orgName}. Awaiting train rake-out.`,
-      });
-    }
-  }
-
-  const persisted = await persistAgentUpdateToDb({
-    containerDocLean: c,
-    resolvedPortDate,
-    suggestedDestDate,
-    suggestedEta,
-    reconciliationNote,
-    agentLoadDate,
-    agentCarrier,
-    timelineRemarks,
-    now,
-  });
-
-  let varianceDays = 0;
-  const baselinePort = persisted.prevDbPortDate;
-  if (baselinePort && baselinePort !== 'Pending' && baselinePort !== '—') {
-    const diffMs = new Date(resolvedPortDate).getTime() - new Date(baselinePort).getTime();
-    if (!isNaN(diffMs)) varianceDays = Math.round(diffMs / 86400000);
-  }
-
-  const [singleNewsCtx, singleHistStats] = await Promise.all([
+  const [newsCtx, histStats] = await Promise.all([
     buildNewsFeatureContext(14).catch(() => ({
       newsCount: 0, hasCustomsNews: false, hasCongestionNews: false, hasRedSeaOrLineNews: false,
       hasWeatherOrRailNews: false, newsRiskScore: 0, newsDelayAdjustmentDays: 0, newsSnapshot: [],
     })),
-    buildHistoricalCarrierStats().catch(() => ({
-      byKey: new Map(), globalAvgOceanDays: 22, globalDeliveredCount: 0,
-    })),
+    buildHistoricalCarrierStats().catch(() => createEmptyHistoricalStats()),
   ]);
-  const singleMlPred = predictProperEta(
-    {
-      ...c,
-      loadingDate: agentLoadDate || dbLoadDate,
-      shippingLine: agentCarrier,
-      portDate: resolvedPortDate,
-      rawEta: resolvedPortDate,
-    },
-    singleHistStats,
-    singleNewsCtx
-  );
 
-  const trackResult: IAgentTrackResult = {
-    containerId: String(c._id),
-    internalContainer: c.container || 'CONT',
-    actualContainerNumber: rawNumber,
-    blNumber: c.blNumber || 'BL-PENDING',
-    dbLoadingDate: dbLoadDate || '—',
-    agentLoadingDate: agentLoadDate,
-    dbShippingLine: c.shippingLine || '—',
-    agentShippingLine: agentCarrier,
-    dbPortDate: persisted.prevDbPortDate || '—',
-    agentPortDate: resolvedPortDate,
-    dbDestinationPort: dbPortStr,
-    agentDestinationPort: fullRoute,
-    seaPortName: seaPort,
-    dryPortName: dryPort,
-    ldbFound: ldbData.found,
-    ldbLocation: ldbData.orgName,
-    ldbStatus: ldbData.statusType,
-    ldbMessage: ldbData.message,
-    dbEta: persisted.prevDbEta || 'Pending',
-    suggestedEta,
-    suggestedDestinationDate: suggestedDestDate,
-    railTransitBufferDays,
-    clearanceBufferDays,
-    totalBufferDays,
-    distanceKm,
-    railAvgKmPerDay,
-    actualDryPortDate: actualDryPortDate || undefined,
-    reconciliationNote,
-    isLessorBox: isLessor,
-    lessorWarning,
-    varianceDays,
-    remarksTimeline: timelineRemarks,
-    status: 'SUCCESS',
-    containerStatus: persisted.computedStatus,
-    remarksAutoSynced: true,
-    lastScrapedAt: now,
-    isConfirmed: true,
-    autoSavedToDb: persisted.autoSavedToDb,
-    prevDbPortDate: persisted.prevDbPortDate,
-    prevDbEta: persisted.prevDbEta,
-    dailyChange: persisted.dailyChange,
-    recentDailyChanges: persisted.recentDailyChanges,
-    mlPredictedPortDate: singleMlPred.mlPredictedPortDate,
-    mlPredictedEta: singleMlPred.modelPredictedEta,
-    mlConfidence: singleMlPred.modelConfidence,
-    mlNewsRiskScore: singleMlPred.newsRiskScore,
-    mlMethod: singleMlPred.modelMethod,
-  };
+  const failures: Array<{ containerNumber: string; internalContainer: string; reason: string; timestamp: Date }> = [];
+  const trackResult = await processSingleContainerTracking({
+    c,
+    now,
+    histStats,
+    newsCtx,
+    bypassLdbCache: true,
+    failures,
+  });
+
+  if (!trackResult) {
+    throw new Error(`Container "${targetContainerNo}" does not have a valid carrier container number.`);
+  }
 
   // Update in-memory staged results: replace or append
   const existingIdx = stagedComparisonResults.findIndex(
@@ -1313,7 +1313,6 @@ export async function trackSingleContainer(targetContainerNo: string): Promise<I
     stagedComparisonResults.push(trackResult);
   }
 
-  // Remove from staged failure list
   stagedFailureList = stagedFailureList.filter(
     (f) => f.containerNumber !== rawNumber && f.internalContainer !== c.container
   );
@@ -1333,38 +1332,37 @@ export async function confirmAgentPortDate(
     shippingLine?: string;
     destinationPort?: string;
   }
-): Promise<{ success: boolean; message: string; newEta: string }> {
+): Promise<{ success: boolean; message: string; portDate: string; destinationDate: string; newEta: string }> {
   await connectToDatabase();
   const c = await Container.findById(containerId);
   if (!c) {
     throw new Error('Container not found');
   }
 
-  const oldEta = c.eta;
-  const oldPortDate = c.portDate;
+  const cleanPortDate = normalizeDateToYmd(confirmedPortDate) || confirmedPortDate.trim();
+  const oldEta = normalizeDateToYmd(c.eta) || c.eta || 'Pending';
+  const oldPortDate = normalizeDateToYmd(c.portDate || c.rawEta) || c.portDate || 'Pending';
+  const oldDestDate = normalizeDateToYmd(c.destinationDate) || c.destinationDate || 'Pending';
 
   // 1. Set confirmed Port Date
-  c.portDate = confirmedPortDate;
-  c.rawEta = confirmedPortDate;
+  c.portDate = cleanPortDate;
+  c.rawEta = cleanPortDate;
 
-  // 2. Set ETA according to Distance-Based & Actual-Reconciled Rules:
-  // - Sea Port Final Destination (rail out not required): Sea Port Date + 15 days.
-  // - Rail Out to Final Destination (Dry Port / ICD):
-  //     railTransitDays = ceil(distanceKm / 250 km/day)
-  //     Dry Port arrival (destinationDate) = Sea Port Date + railTransitDays (or actualDryPortDate if recorded)
-  //     Customer Delivery ETA = Dry Port Date + 10 days.
+  // 2. Immediately calculate Dry Port & ETA as soon as Port Date changes
   const effectiveDestStr = updates?.destinationPort || c.shippedTo;
   const mergedRemarks = [...(Array.isArray(c.remarks) ? c.remarks : []), ...remarksToAppend];
   const isRailOutRequired = isRailOutDestinationUtil(effectiveDestStr, mergedRemarks);
-  const actualDryPortDate = isRailOutRequired ? detectActualDryPortDate(mergedRemarks) : '';
+  const actualDryPortDate = isRailOutRequired
+    ? detectActualDryPortDate(mergedRemarks, undefined, undefined, c.destinationDate)
+    : '';
 
   let calculatedDestDate = c.destinationDate || 'Pending';
   let calculatedEta = c.eta || 'Pending';
 
-  const pd = new Date(confirmedPortDate);
-  if (!isNaN(pd.getTime())) {
+  const pd = parseReceiptDate(cleanPortDate);
+  if (pd && !isNaN(pd.getTime())) {
     const calc = calculateContainerEtaDates(
-      confirmedPortDate,
+      cleanPortDate,
       isRailOutRequired,
       actualDryPortDate || undefined,
       effectiveDestStr,
@@ -1374,22 +1372,24 @@ export async function confirmAgentPortDate(
     calculatedEta = calc.eta;
 
     if (!isRailOutRequired) {
-      c.etaChangeMessage = `ETA updated to ${calculatedEta} (Sea Port Final Destination: Port Date ${confirmedPortDate} + 15d)`;
+      c.etaChangeMessage = `ETA updated to ${calculatedEta} (Sea Port Final Destination: Port Date ${cleanPortDate} + 15d)`;
     } else if (actualDryPortDate) {
       c.etaChangeMessage = `ETA updated to ${calculatedEta} (Actual Dry Port ${actualDryPortDate} + 10d clearance)`;
     } else {
-      c.etaChangeMessage = `ETA updated to ${calculatedEta} (Dry Port ${calculatedDestDate} [+${calc.railTransitDays}d for ${calc.distanceKm}km @ 250km/d] + 10d clearance from Sea Port ${confirmedPortDate})`;
+      c.etaChangeMessage = `ETA updated to ${calculatedEta} (Dry Port ${calculatedDestDate} [+${calc.railTransitDays}d for ${calc.distanceKm}km @ 250km/d] + 10d clearance from Sea Port ${cleanPortDate})`;
     }
 
-    if (c.eta && c.eta !== 'Pending' && c.eta !== calculatedEta) {
-      c.previousEta = c.eta;
+    if (oldEta && oldEta !== 'Pending' && oldEta !== calculatedEta) {
+      c.previousEta = oldEta;
     }
     c.eta = calculatedEta;
     c.destinationDate = calculatedDestDate;
     c.etaUpdatedAt = new Date();
   }
 
-  // Loading Date and Shipping Line Immutability: Once confirmed, keep them locked.
+  c.lastModifiedBy = 'Tracking Agent (Port Date Save)';
+  c.lastModifiedByRole = 'agent';
+
   if (updates?.loadingDate && updates.loadingDate !== '—' && (!c.loadingDate || c.loadingDate === 'Pending')) {
     c.loadingDate = updates.loadingDate;
   }
@@ -1400,11 +1400,9 @@ export async function confirmAgentPortDate(
     c.shippedTo = updates.destinationPort;
   }
 
-  // 3. Append milestone remarks with exact event dates
   if (!Array.isArray(c.remarks)) {
     c.remarks = [];
   }
-
   for (const r of remarksToAppend) {
     const exists = c.remarks.some((existing: any) => existing.date === r.date && existing.remarks === r.remark);
     if (!exists) {
@@ -1417,16 +1415,51 @@ export async function confirmAgentPortDate(
     }
   }
 
+  const todayIst = getTodayIstYmd();
+  if (oldPortDate !== cleanPortDate || oldEta !== calculatedEta) {
+    if (!Array.isArray((c as any).dailyChanges)) (c as any).dailyChanges = [];
+    const dailyList: any[] = (c as any).dailyChanges;
+    const todayIdx = dailyList.findIndex((d: any) => d.date === todayIst);
+    const note = `Port: ${oldPortDate} ➔ ${cleanPortDate} | ETA: ${oldEta} ➔ ${calculatedEta}`;
+    if (todayIdx >= 0) {
+      dailyList[todayIdx] = {
+        ...dailyList[todayIdx],
+        changedAt: new Date(),
+        source: 'Tracking Agent (Manual Port Save)',
+        newPortDate: cleanPortDate,
+        newDestDate: calculatedDestDate,
+        newEta: calculatedEta,
+        note,
+      };
+    } else {
+      dailyList.push({
+        date: todayIst,
+        changedAt: new Date(),
+        source: 'Tracking Agent (Manual Port Save)',
+        prevPortDate: oldPortDate,
+        newPortDate: cleanPortDate,
+        prevDestDate: oldDestDate,
+        newDestDate: calculatedDestDate,
+        prevEta: oldEta,
+        newEta: calculatedEta,
+        note,
+      });
+    }
+    c.markModified('dailyChanges');
+  }
+
+  c.markModified('remarks');
   await c.save();
 
   // 4. Synchronize all linked shipments in database so public tracking and billing reflect the confirmed dates
   const shipmentUpdates: any = {
-    portDate: confirmedPortDate,
-    rawEta: confirmedPortDate,
+    portDate: cleanPortDate,
+    rawEta: cleanPortDate,
     eta: calculatedEta,
     destinationDate: calculatedDestDate,
     etaUpdatedAt: new Date(),
     etaChangeMessage: c.etaChangeMessage,
+    status: c.status,
   };
   if (oldEta && oldEta !== 'Pending' && oldEta !== calculatedEta) {
     shipmentUpdates.previousEta = oldEta;
@@ -1453,15 +1486,22 @@ export async function confirmAgentPortDate(
     { $set: shipmentUpdates }
   ).catch((err) => console.error('[TrackingAgent] Shipment sync error:', err));
 
-  // 5. Invalidate cached container data
   await invalidateContainerCache(c.container).catch(() => {});
   if (c.containerNumber) {
     await invalidateContainerCache(c.containerNumber).catch(() => {});
   }
+  await recordEditLog(null, {
+    action: 'UPDATE',
+    entityType: 'Container',
+    entityId: String(c.container || c._id),
+    username: 'Tracking Agent (Port Save)',
+    role: 'agent',
+    description: `Agent saved Port Date ${cleanPortDate} & recalculated ETA ${calculatedEta} for ${c.container}`,
+    details: { oldPortDate, newPortDate: cleanPortDate, oldEta, newEta: calculatedEta, destinationDate: calculatedDestDate },
+  }).catch(() => {});
 
-  // 6. Push dynamic web notifications & Telegram notifications (Strict zero-cross-talk isolation)
   const isEtaChanged = Boolean(oldEta && oldEta !== 'Pending' && oldEta !== calculatedEta);
-  const isPortDateChanged = Boolean(oldPortDate && oldPortDate !== 'Pending' && oldPortDate !== confirmedPortDate);
+  const isPortDateChanged = Boolean(oldPortDate && oldPortDate !== 'Pending' && oldPortDate !== cleanPortDate);
 
   if (isEtaChanged || isPortDateChanged || calculatedEta !== 'Pending') {
     notifyWebPushOfContainerUpdate({
@@ -1474,7 +1514,7 @@ export async function confirmAgentPortDate(
       oldEta,
       newEta: calculatedEta,
       oldPortDate,
-      newPortDate: confirmedPortDate,
+      newPortDate: cleanPortDate,
       remarks: remarksToAppend.map((r) => r.remark).join('; ') || '',
     }).catch((err) => console.error('[TrackingAgent] Web push ETA update error:', err));
 
@@ -1488,7 +1528,7 @@ export async function confirmAgentPortDate(
       oldEta,
       newEta: calculatedEta,
       oldPortDate,
-      newPortDate: confirmedPortDate,
+      newPortDate: cleanPortDate,
       remarks: remarksToAppend.map((r) => r.remark).join('; ') || '',
     }).catch((err) => console.error('[TrackingAgent] Telegram notification error:', err));
   }
@@ -1496,13 +1536,19 @@ export async function confirmAgentPortDate(
   const staged = stagedComparisonResults.find((s) => s.containerId === containerId);
   if (staged) {
     staged.isConfirmed = true;
-    staged.dbPortDate = confirmedPortDate;
+    staged.dbPortDate = cleanPortDate;
+    staged.agentPortDate = cleanPortDate;
     staged.dbEta = calculatedEta;
+    staged.suggestedEta = calculatedEta;
+    staged.suggestedDestinationDate = calculatedDestDate;
+    staged.containerStatus = c.status;
   }
 
   return {
     success: true,
+    portDate: cleanPortDate,
+    destinationDate: calculatedDestDate,
     newEta: calculatedEta,
-    message: `Container ${c.container} saved! Port Date: ${confirmedPortDate}, ETA: ${calculatedEta} (+10 days), Destination: ${c.shippedTo}.`,
+    message: `Container ${c.container} saved! Port Date: ${cleanPortDate}, ETA: ${calculatedEta}, Destination: ${c.shippedTo}.`,
   };
 }

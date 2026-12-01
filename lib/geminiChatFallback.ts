@@ -65,79 +65,123 @@ export async function getGeminiChatbotQuota(): Promise<{
  */
 export async function callGeminiForChat(
   systemInstruction: string,
-  messages: Array<{ role: 'user' | 'assistant'; content: string }>
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>,
+  maxTokens: number = 500
 ): Promise<string | null> {
-  const quota = await getGeminiChatbotQuota();
-  if (!quota.allowed) {
-    console.warn(
-      `[Gemini Chatbot] 95% unused daily quota reached. (Used: ${quota.chatbotCallsToday}/${quota.maxChatbotQuota}, Translations: ${quota.translationCallsToday})`
-    );
-    return null;
-  }
-
-  const model = 'gemini-1.5-flash';
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`;
-
-  const contents = messages.map((m) => ({
-    role: m.role === 'assistant' ? 'model' : 'user',
-    parts: [{ text: m.content }],
-  }));
-
-  const payload = {
-    system_instruction: {
-      parts: [{ text: systemInstruction }],
-    },
-    contents,
-    generationConfig: {
-      temperature: 0.7,
-      maxOutputTokens: 280,
-    },
-  };
-
   const startTime = Date.now();
-  try {
-    const res = await axios.post(url, payload, {
-      headers: { 'Content-Type': 'application/json' },
-      timeout: 25000,
-    });
 
-    const candidate = res.data?.candidates?.[0];
-    const text = candidate?.content?.parts?.[0]?.text?.trim() || '';
+  // 1. Try Gemini models that are active on v1beta (gemini-1.5-flash is deprecated/404)
+  const quota = await getGeminiChatbotQuota();
+  if (quota.allowed && GEMINI_API_KEY) {
+    const candidateModels = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-latest'];
+    const contents = messages.map((m) => ({
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: m.content }],
+    }));
 
-    // Log API usage in ApiUsageLog
-    try {
-      await ApiUsageLog.create({
-        apiName: 'gemini',
-        action: 'chatbot_completion',
-        endpoint: url,
-        model,
-        status: 'success',
-        itemCount: 1,
-        tokensPrompt: res.data?.usageMetadata?.promptTokenCount || 0,
-        tokensResponse: res.data?.usageMetadata?.candidatesTokenCount || 0,
-        tokensTotal: res.data?.usageMetadata?.totalTokenCount || 0,
-        latencyMs: Date.now() - startTime,
-        metadata: {
-          remainingChatbotQuota: quota.remainingForChatbot - 1,
+    for (const model of candidateModels) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`;
+      const payload = {
+        system_instruction: {
+          parts: [{ text: systemInstruction }],
         },
-      });
-    } catch (_) {}
+        contents,
+        generationConfig: {
+          temperature: 0.4,
+          maxOutputTokens: maxTokens,
+        },
+      };
 
-    return text;
-  } catch (err: any) {
-    console.error('[Gemini Chatbot Invocation Error]:', err?.response?.data || err?.message || err);
-    try {
-      await ApiUsageLog.create({
-        apiName: 'gemini',
-        action: 'chatbot_completion',
-        endpoint: url,
-        model,
-        status: 'error',
-        itemCount: 0,
-        latencyMs: Date.now() - startTime,
-        errorMessage: err?.response?.data?.error?.message || err?.message || 'Gemini error',
-      });
-    } catch (_) {}
-    return null;
+      try {
+        const res = await axios.post(url, payload, {
+          headers: { 'Content-Type': 'application/json' },
+          timeout: 15000,
+        });
+
+        const candidate = res.data?.candidates?.[0];
+        const text = candidate?.content?.parts?.[0]?.text?.trim() || '';
+        if (text) {
+          try {
+            await ApiUsageLog.create({
+              apiName: 'gemini',
+              action: 'chatbot_completion',
+              endpoint: `v1beta/models/${model}:generateContent`,
+              model,
+              status: 'success',
+              itemCount: 1,
+              tokensPrompt: res.data?.usageMetadata?.promptTokenCount || 0,
+              tokensResponse: res.data?.usageMetadata?.candidatesTokenCount || 0,
+              tokensTotal: res.data?.usageMetadata?.totalTokenCount || 0,
+              latencyMs: Date.now() - startTime,
+              metadata: {
+                remainingChatbotQuota: Math.max(0, quota.remainingForChatbot - 1),
+              },
+            });
+          } catch (_) {}
+          return text;
+        }
+      } catch (err: any) {
+        console.warn(`[Gemini Chatbot] ${model} failed:`, err?.response?.data?.error?.message || err?.message);
+      }
+    }
   }
+
+  // 2. Fallback to Groq AI so Operations & Public chatbots never go dark
+  const groqKey = CONFIG.GROQ_API_KEY;
+  if (groqKey && !groqKey.includes('$GROQ')) {
+    try {
+      const groqModel = CONFIG.GROQ_MODEL || 'openai/gpt-oss-120b';
+      const groqRes = await axios.post(
+        'https://api.groq.com/openai/v1/chat/completions',
+        {
+          model: groqModel,
+          messages: [
+            { role: 'system', content: systemInstruction },
+            ...messages.map((m) => ({ role: m.role, content: m.content })),
+          ],
+          temperature: 0.4,
+          max_tokens: maxTokens,
+        },
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${groqKey}`,
+          },
+          timeout: 10000,
+        }
+      );
+
+      const content = groqRes.data?.choices?.[0]?.message?.content?.trim() || '';
+      if (content) {
+        try {
+          await ApiUsageLog.create({
+            apiName: 'groq_ai',
+            action: 'chatbot_completion',
+            endpoint: groqModel,
+            model: groqModel,
+            status: 'success',
+            itemCount: 1,
+            latencyMs: Date.now() - startTime,
+          });
+        } catch (_) {}
+        return content;
+      }
+    } catch (err: any) {
+      console.error('[Groq Chatbot Fallback Error]:', err?.response?.data || err?.message || err);
+    }
+  }
+
+  try {
+    await ApiUsageLog.create({
+      apiName: 'gemini',
+      action: 'chatbot_completion',
+      endpoint: 'all_chat_models_failed',
+      model: 'gemini-3.5-flash-lite',
+      status: 'error',
+      itemCount: 0,
+      latencyMs: Date.now() - startTime,
+      errorMessage: 'All Gemini and Groq chat completions failed',
+    });
+  } catch (_) {}
+  return null;
 }

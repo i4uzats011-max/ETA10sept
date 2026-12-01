@@ -6,7 +6,12 @@ import WarehouseReceipt from '@/models/WarehouseReceipt';
 import ReceiptTracking from '@/models/ReceiptTracking';
 import { isOperationsHeadAuthenticated, isStaffOrAdminAuthenticated } from '@/lib/auth';
 import { computeContainerStatus } from '@/lib/containerStatus';
-import { formatGlobalDate, parseReceiptDate } from '@/lib/dateUtils';
+import {
+  formatGlobalDate,
+  parseReceiptDate,
+  isRailOutDestination,
+  calculateContainerEtaDates,
+} from '@/lib/dateUtils';
 import { callGeminiForChat } from '@/lib/geminiChatFallback';
 import { parseMetricNumber } from '@/lib/metricUtils';
 
@@ -44,12 +49,37 @@ function computeTakingDays(loadStr?: string | null, etaStr?: string | null): num
   return Math.round((eUtc - lUtc) / 86400000);
 }
 
+function resolveEffectiveContainerEta(cDoc?: any, sDoc?: any): string | null {
+  const clean = (v?: string | null) =>
+    v && !/^(pending|n\/a|—|-)$/i.test(String(v).trim()) ? String(v).trim() : null;
+
+  const direct = clean(cDoc?.eta) || clean(sDoc?.eta);
+  if (direct) return direct;
+
+  const port = clean(cDoc?.portDate) || clean(cDoc?.rawEta) || clean(sDoc?.portDate) || clean(sDoc?.rawEta);
+  if (port) {
+    const destStr = cDoc?.shippedTo || sDoc?.shippedTo || '';
+    const remarks = cDoc?.remarks || sDoc?.containerRemarks || [];
+    const isRail = isRailOutDestination(destStr, remarks);
+    const explicitDry = clean(cDoc?.destinationDate) || clean(sDoc?.destinationDate) || undefined;
+    const calc = calculateContainerEtaDates(port, isRail, explicitDry, destStr, remarks);
+    if (calc.eta && calc.eta !== 'Pending') return calc.eta;
+  }
+
+  return clean(cDoc?.destinationDate) || clean(sDoc?.destinationDate) || null;
+}
+
+function isFleetStatusQuery(clean: string): boolean {
+  return /\b(all\s*containers?|fleet|in\s*transit|arrived|arriving|this\s*week|today|clearance|processing|pending|delivered|delayed|late|overdue|how\s*many|kitne|summary|overview|help|hello|hi|namaste)\b/i.test(
+    clean
+  );
+}
+
 /**
  * Deterministic fast intent parser + optional AI extraction for natural language queries.
  */
 async function extractQueryIntent(userText: string): Promise<ExtractedIntent> {
   const clean = userText.trim();
-  const lower = clean.toLowerCase();
   const wantsLink = /\b(link|url|public\s*link|track\s*link|share|लिंक)\b/i.test(clean);
 
   // 1. Direct ISO carrier container number (e.g. MSCU1234567) or internal container alias (e.g. USSI-322, USI-01)
@@ -74,6 +104,11 @@ async function extractQueryIntent(userText: string): Promise<ExtractedIntent> {
     };
   }
 
+  const explicitBl = clean.match(/(?:b\/l|bl|bill\s*of\s*lading)\s*(?:no\.?|number|#|:|-|का|के)?\s*([A-Za-z0-9_-]{5,24})/i);
+  if (explicitBl) {
+    return { searchType: 'container', searchValue: explicitBl[1].trim().toUpperCase(), wantsLink };
+  }
+
   const explicitReceipt = clean.match(/(?:receipt|rcpt|rec|रिसीट|रसीद)\s*(?:no\.?|number|#|:|-|का|के)?\s*([A-Za-z0-9_-]{4,20})/i);
   if (explicitReceipt) {
     return { searchType: 'receipt', searchValue: explicitReceipt[1].trim(), wantsLink };
@@ -82,24 +117,36 @@ async function extractQueryIntent(userText: string): Promise<ExtractedIntent> {
   const explicitMarka = clean.match(/(?:marka|mark|मार्का|मार्क|party)\s*(?:name|#|:|-|का|के)?\s*([A-Za-z0-9_.\-/ ]{2,40})/i);
   if (explicitMarka) {
     const cleanedMarka = explicitMarka[1]
-      .replace(/\b(ka|ke|ki|eta|status|link|public|do|batao|btayiye|chahiye|details|check|find)\b/gi, '')
+      .replace(/\b(ka|ke|ki|ko|eta|status|link|public|do|de|batao|btayiye|chahiye|details|check|find|bhejo|send|share|kab|aayega|aayegi|hai)\b/gi, '')
+      .replace(/\s+/g, ' ')
       .trim();
     if (cleanedMarka) {
       return { searchType: 'marka', searchValue: cleanedMarka, wantsLink };
     }
   }
 
-  // 3. Standalone numeric receipt (6+ digits) vs short 3-digit container shorthand
+  // 3. Standalone numeric receipt (6+ digits) vs short 3-4 digit container shorthand
   const longDigitMatch = clean.match(/\b(\d{6,14})\b/);
   if (longDigitMatch) {
     return { searchType: 'receipt', searchValue: longDigitMatch[1], wantsLink };
   }
 
-  // 4. Ask Gemini to classify natural-language intent if ambiguous
+  const shortContDigit = clean.match(/\b(\d{3,4})\b/);
+  if (shortContDigit && !/\b(marka|receipt|rcpt|party)\b/i.test(clean)) {
+    return { searchType: 'container', searchValue: `USSI-${shortContDigit[1]}`, wantsLink };
+  }
+
+  // 4. Fleet / general status queries (before falling back to Marka)
+  if (isFleetStatusQuery(clean)) {
+    return { searchType: 'general', searchValue: clean, wantsLink };
+  }
+
+  // 5. Ask AI to classify natural-language intent if ambiguous
   try {
     const aiRaw = await callGeminiForChat(
-      `Extract the logistics lookup target from the user query. Reply ONLY with compact JSON: {"searchType":"marka"|"receipt"|"container"|"general","searchValue":"string","wantsLink":boolean}. Strip filler words like eta, link, batao, do, ka, status.`,
-      [{ role: 'user', content: clean }]
+      `Extract the logistics lookup target from the user query. Reply ONLY with compact JSON: {"searchType":"marka"|"receipt"|"container"|"general","searchValue":"string","wantsLink":boolean}. Use "general" for fleet-wide questions (e.g. how many in transit, arriving this week, delayed, summary, greetings). Strip filler words like eta, link, batao, do, ka, status.`,
+      [{ role: 'user', content: clean }],
+      180
     );
     if (aiRaw) {
       const jsonMatch = aiRaw.match(/\{[\s\S]*\}/);
@@ -116,14 +163,14 @@ async function extractQueryIntent(userText: string): Promise<ExtractedIntent> {
     }
   } catch {}
 
-  // 5. Fallback: treat stripped query text as Marka / general search
+  // 6. Fallback: treat stripped query text as Marka / general search
   const stripped = clean
-    .replace(/\b(eta|status|public|tracking|link|url|ka|ke|ki|ko|se|me|do|batao|chahiye|find|search|check|show|give|please|for|the|of|and|with|by)\b/gi, ' ')
+    .replace(/\b(eta|status|public|tracking|link|url|ka|ke|ki|ko|se|me|mein|do|de|batao|btayiye|chahiye|find|search|check|show|give|please|for|the|of|and|with|by|kab|aayega|aayegi|kahan|hai|bhejo|send|share|details|info|marka|receipt|container)\b/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
   return {
-    searchType: stripped ? 'marka' : 'general',
+    searchType: stripped && stripped.length >= 2 ? 'marka' : 'general',
     searchValue: stripped || clean,
     wantsLink,
   };
@@ -156,6 +203,107 @@ export async function POST(req: NextRequest) {
     let matchedWhReceipts: any[] = [];
     let matchedContainers: any[] = [];
 
+    if (intent.searchType === 'general') {
+      const allConts = await Container.find({}).sort({ loadingDate: -1, createdAt: -1 }).lean();
+      const qLower = rawQuery.toLowerCase();
+      const filterDelivered = /\bdelivered\b/i.test(qLower);
+      const filterArrived = /\barrived\b/i.test(qLower);
+      const filterClearance = /\b(clearance|processing)\b/i.test(qLower);
+      const filterPending = /\bpending\b/i.test(qLower);
+      const filterThisWeek = /\b(this\s*week|7\s*days|upcoming|arriving)\b/i.test(qLower);
+      const filterToday = /\btoday\b/i.test(qLower);
+      const filterLate = /\b(late|delayed|overdue)\b/i.test(qLower);
+
+      const statusCounts: Record<string, number> = {};
+      const containerItems: any[] = [];
+
+      for (const cDoc of allConts as any[]) {
+        const effEta = resolveEffectiveContainerEta(cDoc);
+        const statusRes = computeContainerStatus({
+          container: cDoc.container,
+          containerNumber: cDoc.containerNumber,
+          isDelivered: cDoc.isDelivered,
+          deliveryDate: cDoc.deliveryDate,
+          status: cDoc.status,
+          destinationDate: cDoc.destinationDate,
+          eta: effEta,
+          rawEta: cDoc.rawEta,
+          portDate: cDoc.portDate,
+          shippedTo: cDoc.shippedTo,
+          remarks: cDoc.remarks,
+        });
+        statusCounts[statusRes.status] = (statusCounts[statusRes.status] || 0) + 1;
+
+        const remainDays = computeRemainDays(effEta);
+        const loadDate = cDoc.loadingDate || cDoc.startDate || '';
+        const totalTakingDays = computeTakingDays(loadDate, effEta);
+
+        let include = statusRes.status !== 'Delivered';
+        if (filterDelivered) include = statusRes.status === 'Delivered';
+        else if (filterArrived) include = statusRes.status === 'Arrived';
+        else if (filterClearance) include = statusRes.status === 'Processing for Clearance';
+        else if (filterPending) include = statusRes.status === 'Pending';
+        else if (filterToday) include = statusRes.status !== 'Delivered' && remainDays !== null && remainDays <= 1 && remainDays >= -1;
+        else if (filterThisWeek) include = statusRes.status !== 'Delivered' && remainDays !== null && remainDays >= 0 && remainDays <= 7;
+        else if (filterLate) include = statusRes.status !== 'Delivered' && ((remainDays !== null && remainDays < 0) || (totalTakingDays !== null && totalTakingDays > 45));
+
+        if (include) {
+          containerItems.push({
+            receiptNo: cDoc.blNumber || cDoc.container,
+            warehouse: cDoc.warehouse || '',
+            marka: cDoc.shippingLine || '-',
+            containerNo: cDoc.container || '-',
+            itemName: cDoc.shippedTo || 'China -> India Route',
+            status: statusRes.status,
+            eta: effEta,
+            etaDisplay: effEta ? formatGlobalDate(effEta) : 'Pending Schedule',
+            deliveryDate: cDoc.deliveryDate || null,
+            markedDate: cDoc.loadingDate || null,
+            loadingDate: loadDate ? formatGlobalDate(loadDate) : '—',
+            totalTakingDays,
+            remainDays,
+            cbm: cDoc.totalVolume ? String(cDoc.totalVolume) : '-',
+            weight: cDoc.totalWeight ? String(cDoc.totalWeight) : '-',
+            ctn: cDoc.totalQuantity ? String(cDoc.totalQuantity) : '-',
+          });
+        }
+      }
+
+      const topLines = containerItems.slice(0, 15).map(
+        (it, idx) =>
+          `${idx + 1}. ${it.containerNo} (${it.marka}) | Status: ${it.status} | ETA: ${it.etaDisplay}${it.remainDays !== null ? ` (${it.remainDays}d)` : ''}`
+      );
+      const summaryStats = Object.entries(statusCounts)
+        .map(([k, v]) => `${k}: ${v}`)
+        .join(' | ');
+
+      const aiFleetReply = await callGeminiForChat(
+        'You are the Operations Head AI ETA Assistant for US International Logistics. Be concise, factual, and reply in the user language (English/Hinglish/Hindi).',
+        [
+          {
+            role: 'user',
+            content: `User Query: ${rawQuery}\nFleet Counts: Total=${allConts.length} (${summaryStats})\nMatching Containers (${containerItems.length}):\n${topLines.join('\n') || 'None'}`,
+          },
+        ],
+        450
+      );
+
+      const fallbackReply =
+        containerItems.length > 0
+          ? `**Fleet Summary** (Total: ${allConts.length} — ${summaryStats}). Showing **${containerItems.length}** matching container(s) below.`
+          : `**Fleet Summary** (Total: ${allConts.length} — ${summaryStats}). Ask by **Marka**, **Receipt No.**, or **Container No.** (e.g. \`USSI-322\`) for exact receipts and PDF/JPG export.`;
+
+      return NextResponse.json({
+        success: true,
+        reply: aiFleetReply || fallbackReply,
+        searchType: 'general',
+        searchValue: 'Fleet Overview',
+        wantsLink: false,
+        items: containerItems.slice(0, 40),
+        publicLinks: [],
+      });
+    }
+
     if (intent.searchType === 'container') {
       const fuzzyPattern = escapedVal.replace(/[-_\s]+/g, '[-_\\s]*');
       const contRegex = new RegExp(`^${fuzzyPattern}$`, 'i');
@@ -163,8 +311,10 @@ export async function POST(req: NextRequest) {
         $or: [
           { container: contRegex },
           { containerNumber: contRegex },
+          { blNumber: contRegex },
           { container: partialRegex },
           { containerNumber: partialRegex },
+          { blNumber: partialRegex },
         ],
       })
         .limit(10)
@@ -176,6 +326,7 @@ export async function POST(req: NextRequest) {
           ...(contAliases.length > 0 ? [{ container: { $in: contAliases } }] : []),
           { container: contRegex },
           { containerNumber: contRegex },
+          { blNumber: contRegex },
         ],
       })
         .sort({ receipt: 1 })
@@ -270,12 +421,7 @@ export async function POST(req: NextRequest) {
       const cDoc = containerMap.get(cAlias.toUpperCase());
       const wh = whByReceipt.get(String(s.receipt || '').toUpperCase().trim());
 
-      const effectiveEta =
-        (cDoc?.eta && !/^(pending|n\/a|—)$/i.test(cDoc.eta) ? cDoc.eta : null) ||
-        (cDoc?.destinationDate && !/^(pending|n\/a|—)$/i.test(cDoc.destinationDate) ? cDoc.destinationDate : null) ||
-        (s.eta && !/^(pending|n\/a|—)$/i.test(s.eta) ? s.eta : null) ||
-        (s.destinationDate && !/^(pending|n\/a|—)$/i.test(s.destinationDate) ? s.destinationDate : null) ||
-        null;
+      const effectiveEta = resolveEffectiveContainerEta(cDoc, s);
 
       const statusRes = computeContainerStatus({
         container: cAlias || s.container,
@@ -317,6 +463,45 @@ export async function POST(req: NextRequest) {
         weight: s.weight ? `${Number(parseMetricNumber(s.weight).toFixed(1))} KG` : '-',
         ctn: s.quantity ? String(s.quantity) : '-',
       });
+    }
+
+    // If searched by container and container exists in DB without Shipment rows yet, build container-level summary rows
+    if (intent.searchType === 'container' && items.length === 0 && matchedContainers.length > 0) {
+      for (const cDoc of matchedContainers) {
+        const effectiveEta = resolveEffectiveContainerEta(cDoc);
+        const statusRes = computeContainerStatus({
+          container: cDoc.container,
+          containerNumber: cDoc.containerNumber,
+          isDelivered: Boolean(cDoc.isDelivered),
+          deliveryDate: cDoc.deliveryDate,
+          status: cDoc.status,
+          destinationDate: cDoc.destinationDate,
+          eta: effectiveEta,
+          rawEta: cDoc.rawEta,
+          portDate: cDoc.portDate,
+          shippedTo: cDoc.shippedTo,
+          remarks: cDoc.remarks,
+        });
+        const loadDate = cDoc.loadingDate || cDoc.startDate || '';
+        items.push({
+          receiptNo: cDoc.blNumber || cDoc.container || '-',
+          warehouse: cDoc.warehouse || '',
+          marka: cDoc.shippingLine || '-',
+          containerNo: cDoc.container || '-',
+          itemName: cDoc.shippedTo || 'Container Cargo',
+          status: statusRes.status,
+          eta: effectiveEta,
+          etaDisplay: effectiveEta ? formatGlobalDate(effectiveEta) : 'Pending Schedule',
+          deliveryDate: cDoc.deliveryDate || null,
+          markedDate: cDoc.loadingDate || null,
+          loadingDate: loadDate ? formatGlobalDate(loadDate) : '—',
+          totalTakingDays: computeTakingDays(loadDate, effectiveEta),
+          remainDays: computeRemainDays(effectiveEta),
+          cbm: cDoc.totalVolume ? String(cDoc.totalVolume) : '-',
+          weight: cDoc.totalWeight ? String(cDoc.totalWeight) : '-',
+          ctn: cDoc.totalQuantity ? String(cDoc.totalQuantity) : '-',
+        });
+      }
     }
 
     // Add unloaded WarehouseReceipts (not in any shipment) when searching by Receipt or Marka

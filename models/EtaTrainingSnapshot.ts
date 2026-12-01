@@ -31,6 +31,7 @@ export interface IEtaTrainingSnapshot extends Document {
   railDistanceKm: number;
 
   // 3. Loading Time & Calendar parameters
+  earliestReceiptDate?: string;
   loadingDate: string;
   loadingDayOfWeek: number | null; // 0 (Sun) - 6 (Sat)
   loadingMonth: number | null;     // 1 - 12
@@ -39,19 +40,54 @@ export interface IEtaTrainingSnapshot extends Document {
   // 4. Port & ETA milestone parameters
   rawEta: string;
   portDate: string;
+  railOutDate?: string;
   estimatedDestinationDate: string;
   predictedEta: string;
   previousEta: string;
   railTransitDays: number;
   clearanceDays: number;
 
-  // 5. Predictive Model Outputs (baseline parametric + news-adjusted)
+  // 4b. Point-by-Point Next-Step Duration Predictions & Actuals (days)
+  step1ReceiptToLoadDays?: number | null;
+  step2LoadToPortDays?: number | null;
+  step3PortToRailDays?: number | null;
+  step4RailToDryPortDays?: number | null;
+  step5DryPortToEtaDays?: number | null;
+  step6EtaToDeliveryDays?: number | null;
+  predictedRailOutDate?: string;
+  predictedDeliveryDate?: string;
+  actualPortToDryPortDays?: number | null;
+  actualDryPortToDeliveryDays?: number | null;
+  remarkTimelineOffsets?: Array<{
+    date: string;
+    remark: string;
+    daysFromReceipt: number | null;
+    daysFromLoading: number | null;
+    daysFromPort: number | null;
+    daysToDelivery: number | null;
+  }>;
+  pairwiseMilestoneIntervals?: Array<{
+    fromKey: string;
+    toKey: string;
+    fromDate: string;
+    toDate: string;
+    days: number;
+    learnedAvgDays: number | null;
+    errorMarginDays: number | null;
+  }>;
+
+  // 5. Predictive Model Outputs & ML Error Audit
   oceanTransitDaysUsed: number;
   historicalSampleCount: number;
   modelPredictedEta: string;
   modelPredictedTotalDays: number | null;
   modelConfidence: number;         // 0.0 - 1.0
   modelFactors: string[];
+  mlErrorsDetected?: boolean;
+  mlErrorReasons?: string[];
+  mlRecommendedMethod?: string;
+  mlCorrectionApplied?: boolean;
+  etaMethodUsed?: string;
 
   // 6. Trade & Shipping News Risk Parameters
   newsCount: number;
@@ -107,6 +143,7 @@ const EtaTrainingSnapshotSchema = new Schema<IEtaTrainingSnapshot>(
     dryPortKey: { type: String, default: 'DEFAULT_NCR' },
     railDistanceKm: { type: Number, default: 0 },
 
+    earliestReceiptDate: { type: String, default: '' },
     loadingDate: { type: String, default: '' },
     loadingDayOfWeek: { type: Number, default: null },
     loadingMonth: { type: Number, default: null },
@@ -114,11 +151,25 @@ const EtaTrainingSnapshotSchema = new Schema<IEtaTrainingSnapshot>(
 
     rawEta: { type: String, default: '' },
     portDate: { type: String, default: '' },
+    railOutDate: { type: String, default: '' },
     estimatedDestinationDate: { type: String, default: 'Pending' },
     predictedEta: { type: String, default: 'Pending' },
     previousEta: { type: String, default: '' },
     railTransitDays: { type: Number, default: 0 },
     clearanceDays: { type: Number, default: 10 },
+
+    step1ReceiptToLoadDays: { type: Number, default: null },
+    step2LoadToPortDays: { type: Number, default: null },
+    step3PortToRailDays: { type: Number, default: null },
+    step4RailToDryPortDays: { type: Number, default: null },
+    step5DryPortToEtaDays: { type: Number, default: null },
+    step6EtaToDeliveryDays: { type: Number, default: null },
+    predictedRailOutDate: { type: String, default: '' },
+    predictedDeliveryDate: { type: String, default: '' },
+    actualPortToDryPortDays: { type: Number, default: null },
+    actualDryPortToDeliveryDays: { type: Number, default: null },
+    remarkTimelineOffsets: { type: [Schema.Types.Mixed], default: [] },
+    pairwiseMilestoneIntervals: { type: [Schema.Types.Mixed], default: [] },
 
     oceanTransitDaysUsed: { type: Number, default: 22 },
     historicalSampleCount: { type: Number, default: 0 },
@@ -126,6 +177,11 @@ const EtaTrainingSnapshotSchema = new Schema<IEtaTrainingSnapshot>(
     modelPredictedTotalDays: { type: Number, default: null },
     modelConfidence: { type: Number, default: 0.7 },
     modelFactors: { type: [String], default: [] },
+    mlErrorsDetected: { type: Boolean, default: false },
+    mlErrorReasons: { type: [String], default: [] },
+    mlRecommendedMethod: { type: String, default: '' },
+    mlCorrectionApplied: { type: Boolean, default: false },
+    etaMethodUsed: { type: String, default: 'Empirical Bayesian + Distance Rail + News Risk' },
 
     newsCount: { type: Number, default: 0 },
     hasCustomsNews: { type: Boolean, default: false },

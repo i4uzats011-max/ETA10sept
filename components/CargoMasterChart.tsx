@@ -206,7 +206,7 @@ export default function CargoMasterChart({ containers }: CargoMasterChartProps) 
       carrierMap[carrier].count++;
 
       const loading = c.loadingDate || c.startDate;
-      const port = c.rawEta || c.destinationDate;
+      const port = (c as any).portDate || c.rawEta || c.destinationDate;
       const delivery = c.deliveryDate;
 
       const w2d = diffDaysSafe(loading, delivery);
@@ -840,7 +840,7 @@ export default function CargoMasterChart({ containers }: CargoMasterChartProps) 
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
               </div>
               <p className="text-3xl font-black text-emerald-600 font-mono tracking-tight">
-                {activeMetrics.min !== undefined && activeMetrics.min !== null ? `${activeMetrics.min}d` : '—'}
+                {activeMetrics.count > 0 && activeMetrics.min !== undefined && activeMetrics.min !== null ? `${activeMetrics.min}d` : '—'}
               </p>
               <p className="text-[10px] text-emerald-700 font-medium truncate">
                 Fastest turnaround record
@@ -987,7 +987,7 @@ export default function CargoMasterChart({ containers }: CargoMasterChartProps) 
                       {activeMetrics.avg}d
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono text-emerald-700 font-bold">
-                      {activeMetrics.min !== undefined && activeMetrics.min !== null ? `${activeMetrics.min}d` : '—'}
+                      {activeMetrics.count > 0 && activeMetrics.min !== undefined && activeMetrics.min !== null ? `${activeMetrics.min}d` : '—'}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono text-rose-700 font-bold">
                       {activeMetrics.max}d
@@ -1044,7 +1044,7 @@ export default function CargoMasterChart({ containers }: CargoMasterChartProps) 
                           {stageStats?.avg > 0 ? `${stageStats.avg}d` : '—'}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono text-emerald-600">
-                          {stageStats?.min !== undefined && stageStats?.min !== null ? `${stageStats.min}d` : '—'}
+                          {stageStats?.count > 0 && stageStats?.min !== undefined && stageStats?.min !== null ? `${stageStats.min}d` : '—'}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono text-rose-600">
                           {stageStats?.max > 0 ? `${stageStats.max}d` : '—'}

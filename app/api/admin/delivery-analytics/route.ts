@@ -63,6 +63,7 @@ export async function GET(req: NextRequest) {
         warehouse: 1,
         loadingDate: 1,
         startDate: 1,
+        portDate: 1,
         rawEta: 1,
         destinationDate: 1,
         eta: 1,
@@ -95,6 +96,7 @@ export async function GET(req: NextRequest) {
         date: 1,
         loadingDate: 1,
         startDate: 1,
+        portDate: 1,
         rawEta: 1,
         destinationDate: 1,
         deliveryDate: 1,
@@ -134,7 +136,7 @@ export async function GET(req: NextRequest) {
       }
 
       const effectiveLoading = c.loadingDate || c.startDate || '';
-      const effectivePort = c.rawEta || c.destinationDate || '';
+      const effectivePort = c.portDate || c.rawEta || c.destinationDate || '';
       const effectiveDelivery = c.deliveryDate || '';
 
       const whToDel = diffDays(effectiveLoading, effectiveDelivery);
@@ -208,14 +210,18 @@ export async function GET(req: NextRequest) {
 
       const receiptDate = s.date || '';
       const effectiveLoading = s.loadingDate || s.startDate || '';
-      const effectivePort = s.rawEta || s.destinationDate || '';
+      const effectivePort = s.portDate || s.rawEta || s.destinationDate || '';
       const effectiveDelivery = s.deliveryDate || '';
+      const isShipmentDelivered = Boolean(
+        s.isDelivered ||
+        (effectiveDelivery && !['', '—', 'N/A', 'In Transit', 'Pending'].includes(String(effectiveDelivery).trim()))
+      );
 
       const recToLoad = diffDays(receiptDate, effectiveLoading);
-      const recToDel = diffDays(receiptDate, effectiveDelivery);
-      const whToDel = diffDays(effectiveLoading, effectiveDelivery);
-      const loadToPort = diffDays(effectiveLoading, effectivePort);
-      const portToDel = diffDays(effectivePort, effectiveDelivery);
+      const recToDel = isShipmentDelivered ? diffDays(receiptDate, effectiveDelivery) : null;
+      const whToDel = isShipmentDelivered ? diffDays(effectiveLoading, effectiveDelivery) : null;
+      const loadToPort = isShipmentDelivered ? diffDays(effectiveLoading, effectivePort) : null;
+      const portToDel = isShipmentDelivered ? diffDays(effectivePort, effectiveDelivery) : null;
 
       if (recToLoad !== null) {
         overallShipmentReceiptToLoading.push(recToLoad);
@@ -289,9 +295,9 @@ export async function GET(req: NextRequest) {
         containerCount: cData.containers.length,
         shipmentCount: sData.shipments.length,
         receiptToLoading: computeStats(sData.receiptToLoading),
-        whToDelivery: computeStats(cData.whToDelivery.length > 0 ? cData.whToDelivery : sData.whToDelivery),
-        loadingToPort: computeStats(cData.loadingToPort.length > 0 ? cData.loadingToPort : sData.loadingToPort),
-        portToDelivery: computeStats(cData.portToDelivery.length > 0 ? cData.portToDelivery : sData.portToDelivery),
+        whToDelivery: computeStats(cData.whToDelivery),
+        loadingToPort: computeStats(cData.loadingToPort),
+        portToDelivery: computeStats(cData.portToDelivery),
         receiptToDelivery: computeStats(sData.receiptToDelivery),
       };
     }

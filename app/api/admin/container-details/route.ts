@@ -5,7 +5,12 @@ import Shipment from '@/models/Shipment';
 import { isAdminAuthenticated } from '@/lib/auth';
 import { isRailOutDestination, calculateContainerEtaDates, addFilingBufferDays, calculateRailTransitInfo } from '@/lib/dateUtils';
 import { computeContainerStatus } from '@/lib/containerStatus';
-import { buildHistoricalCarrierStats, buildNewsFeatureContext, predictProperEta } from '@/lib/etaPredictionModel';
+import {
+  buildHistoricalCarrierStats,
+  buildNewsFeatureContext,
+  createEmptyHistoricalStats,
+  predictProperEta,
+} from '@/lib/etaPredictionModel';
 
 export const dynamic = 'force-dynamic';
 
@@ -93,9 +98,7 @@ export async function GET(req: NextRequest) {
         newsCount: 0, hasCustomsNews: false, hasCongestionNews: false, hasRedSeaOrLineNews: false,
         hasWeatherOrRailNews: false, newsRiskScore: 0, newsDelayAdjustmentDays: 0, newsSnapshot: [],
       })),
-      buildHistoricalCarrierStats().catch(() => ({
-        byKey: new Map(), globalAvgOceanDays: 22, globalDeliveredCount: 0,
-      })),
+      buildHistoricalCarrierStats().catch(() => createEmptyHistoricalStats()),
     ]);
     const mlPrediction = predictProperEta(doc, histStats, newsCtx);
 

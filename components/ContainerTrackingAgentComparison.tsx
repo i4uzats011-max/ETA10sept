@@ -19,7 +19,11 @@ import {
   Truck,
   Anchor,
   Box,
+  Edit3,
+  Save,
+  X,
 } from 'lucide-react';
+import { calculateContainerEtaDates, isRailOutDestination } from '@/lib/dateUtils';
 
 interface IRemarkItem {
   date: string;
@@ -87,6 +91,9 @@ interface IComparisonRow {
   mlConfidence?: number;
   mlNewsRiskScore?: number;
   mlMethod?: string;
+  mlErrorDetected?: boolean;
+  mlErrors?: string[];
+  etaMethodUsed?: string;
 }
 
 interface IFailureItem {
@@ -109,6 +116,9 @@ export default function ContainerTrackingAgentComparison() {
   const [search, setSearch] = useState('');
   const [showChangedTodayOnly, setShowChangedTodayOnly] = useState(false);
   const [copiedContainer, setCopiedContainer] = useState<string | null>(null);
+  const [editingPortRowId, setEditingPortRowId] = useState<string | null>(null);
+  const [editedPortInput, setEditedPortInput] = useState<string>('');
+  const [saveToast, setSaveToast] = useState<string | null>(null);
 
   const handleOpenLdb = (cntrNo: string) => {
     if (cntrNo && typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -161,7 +171,9 @@ export default function ContainerTrackingAgentComparison() {
     }
   };
 
-  const handleConfirmPortDate = async (row: IComparisonRow) => {
+  const handleConfirmPortDate = async (row: IComparisonRow, overridePortDate?: string) => {
+    const targetPortDate = (overridePortDate || row.agentPortDate || '').trim();
+    if (!targetPortDate || targetPortDate === 'FAILED' || targetPortDate === 'Pending') return;
     setConfirmingId(row.containerId);
     try {
       const res = await fetch('/api/admin/tracking-agent', {
@@ -170,7 +182,7 @@ export default function ContainerTrackingAgentComparison() {
         body: JSON.stringify({
           action: 'confirm-port-date',
           containerId: row.containerId,
-          portDate: row.agentPortDate,
+          portDate: targetPortDate,
           remarks: row.remarksTimeline,
           updates: {
             loadingDate: row.agentLoadingDate,
@@ -187,12 +199,18 @@ export default function ContainerTrackingAgentComparison() {
               ? {
                   ...item,
                   isConfirmed: true,
-                  dbPortDate: row.agentPortDate,
-                  dbEta: json.newEta || row.suggestedEta,
+                  autoSavedToDb: true,
+                  dbPortDate: json.portDate || targetPortDate,
+                  agentPortDate: json.portDate || targetPortDate,
+                  dbEta: json.newEta || item.suggestedEta,
+                  suggestedEta: json.newEta || item.suggestedEta,
                 }
               : item
           )
         );
+        setEditingPortRowId(null);
+        setSaveToast(`${row.internalContainer}: Port Date (${json.portDate || targetPortDate}) & ETA (${json.newEta}) saved to DB`);
+        setTimeout(() => setSaveToast(null), 4000);
       } else {
         alert(json.error || 'Failed to save Port Date & ETA');
       }
@@ -401,6 +419,12 @@ export default function ContainerTrackingAgentComparison() {
       )}
 
       {/* Filter & Search Toolbar */}
+      {saveToast && (
+        <div className="bg-emerald-50 border border-emerald-300 text-emerald-900 rounded-xl px-3.5 py-2 text-xs font-bold flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>{saveToast}</span>
+        </div>
+      )}
       <div className="flex items-center justify-between gap-3 bg-white p-3 rounded-xl border border-slate-200 shadow-2xs">
         <input
           type="text"
@@ -511,19 +535,85 @@ export default function ContainerTrackingAgentComparison() {
                           </span>
                         </td>
 
-                        {/* 3. Destination Port Date: 3-Way Comparison (DB vs Agent vs ML in Red) */}
+                        {/* 3. Destination Port Date: 3-Way Comparison (DB vs Agent vs ML in Red) + Instant Port Save */}
                         <td className={`py-3 px-3 ${hasDailyChange ? 'bg-red-50/30' : isMatched ? 'bg-emerald-50/40' : 'bg-amber-50/40'}`}>
                           <div className="text-[11px] font-mono text-slate-600">
-                            DB: {row.prevDbPortDate || row.dbPortDate || '—'}
+                            DB: {row.dbPortDate || '—'}
                           </div>
-                          <div className="text-xs font-bold font-mono flex items-center gap-1 text-emerald-800 mt-0.5">
-                            <Calendar className="w-3 h-3 text-emerald-600 shrink-0" />
-                            <span>Agent: {row.agentPortDate}</span>
-                          </div>
+                          {editingPortRowId === row.containerId ? (
+                            <div className="mt-1 space-y-1">
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="date"
+                                  value={editedPortInput}
+                                  onChange={(e) => setEditedPortInput(e.target.value)}
+                                  className="px-1.5 py-0.5 text-[11px] font-mono border border-blue-400 rounded bg-white text-slate-900"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleConfirmPortDate(row, editedPortInput)}
+                                  disabled={confirmingId === row.containerId || !editedPortInput}
+                                  className="px-1.5 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[10px] font-bold inline-flex items-center gap-0.5 cursor-pointer disabled:opacity-50"
+                                  title="Save Port Date & recalculate ETA immediately"
+                                >
+                                  <Save className="w-2.5 h-2.5" />
+                                  <span>{confirmingId === row.containerId ? '...' : 'Save'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingPortRowId(null)}
+                                  className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                                  title="Cancel"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                              {editedPortInput && (
+                                <div className="text-[10px] font-mono font-bold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200">
+                                  Calc ETA:{' '}
+                                  {
+                                    calculateContainerEtaDates(
+                                      editedPortInput,
+                                      isRailOutDestination(row.agentDestinationPort || row.dbDestinationPort, row.remarksTimeline),
+                                      undefined,
+                                      row.agentDestinationPort || row.dbDestinationPort,
+                                      row.remarksTimeline
+                                    ).eta
+                                  }
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="text-xs font-bold font-mono flex items-center gap-1 text-emerald-800 mt-0.5">
+                              <Calendar className="w-3 h-3 text-emerald-600 shrink-0" />
+                              <span>Agent: {row.agentPortDate}</span>
+                              {row.status !== 'FAILED' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingPortRowId(row.containerId);
+                                    setEditedPortInput(/^\d{4}-\d{2}-\d{2}/.test(row.agentPortDate || '') ? row.agentPortDate.slice(0, 10) : '');
+                                  }}
+                                  className="p-0.5 text-slate-400 hover:text-blue-600 cursor-pointer"
+                                  title="Edit Port Date (immediately recalculates ETA & saves to DB)"
+                                >
+                                  <Edit3 className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          )}
                           <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-50 border border-red-300 text-[10px] font-black font-mono text-red-600">
                             <span>🤖 ML Port:</span>
                             <span>{row.mlPredictedPortDate || 'Pending'}</span>
                           </div>
+                          {row.mlErrorDetected && row.etaMethodUsed && (
+                            <div
+                              className="mt-1 px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-[9px] font-bold text-amber-900"
+                              title={(row.mlErrors || []).join(' | ')}
+                            >
+                              ML Audit ➔ {row.etaMethodUsed}
+                            </div>
+                          )}
                         </td>
 
                         {/* 4. Destination Port Name: Sea Port + Final Dry Port */}
@@ -547,7 +637,7 @@ export default function ContainerTrackingAgentComparison() {
                         {/* 5. ETA: 3-Way Comparison (DB vs Agent vs ML in Red) */}
                         <td className="py-3 px-3 bg-blue-50/30">
                           <div className="text-[11px] text-slate-600 font-mono">
-                            DB: {row.prevDbEta || row.dbEta || 'Pending'}
+                            DB: {row.dbEta || 'Pending'}
                           </div>
                           <div className="text-xs font-bold text-blue-700 font-mono flex items-center gap-1 mt-0.5">
                             <span>Agent:</span>

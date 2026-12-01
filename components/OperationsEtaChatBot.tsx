@@ -87,6 +87,35 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function renderFormattedContent(text: string) {
+  const parts = String(text || '').split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith('**') && part.endsWith('**')) {
+      return (
+        <strong key={i} className="font-extrabold">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`')) {
+      return (
+        <code key={i} className="px-1 py-0.5 rounded bg-black/10 font-mono text-[11px]">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={i}>{part}</React.Fragment>;
+  });
+}
+
+function formatRemainDaysLabel(remainDays: number | null | undefined): string {
+  if (remainDays === null || remainDays === undefined) return 'Pending Schedule';
+  if (remainDays < 0) return `Arrived / Due (${Math.abs(remainDays)}d ago)`;
+  if (remainDays === 0) return 'Arriving Today';
+  if (remainDays === 1) return '1 day to come';
+  return `${remainDays} days to come`;
+}
+
 export default function OperationsEtaChatBot() {
   const [isOpen, setIsOpen] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
@@ -239,11 +268,7 @@ export default function OperationsEtaChatBot() {
         const effDate = isDeliv ? r.deliveryDate || r.markedDate || r.eta : r.eta;
         const dateText = effDate ? formatGlobalDate(effDate) : 'Pending Schedule';
         const cleanStat = cleanStatusText(r.status);
-        const daysText = isDeliv
-          ? 'Completed'
-          : r.remainDays !== null && r.remainDays !== undefined
-          ? `${r.remainDays} days to come`
-          : 'Pending Schedule';
+        const daysText = isDeliv ? 'Completed' : formatRemainDaysLabel(r.remainDays);
 
         return [
           r.receiptNo ? (r.warehouse ? `${r.receiptNo} (${r.warehouse} WH)` : r.receiptNo) : '-',
@@ -362,11 +387,7 @@ export default function OperationsEtaChatBot() {
           const effDate = isDeliv ? r.deliveryDate || r.markedDate || r.eta : r.eta;
           const dateText = effDate ? formatGlobalDate(effDate) : 'Pending Schedule';
           const cleanStat = cleanStatusText(r.status);
-          const daysText = isDeliv
-            ? 'Completed'
-            : r.remainDays !== null && r.remainDays !== undefined
-            ? `${r.remainDays} days to come`
-            : 'Pending Schedule';
+          const daysText = isDeliv ? 'Completed' : formatRemainDaysLabel(r.remainDays);
           const bg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
           const statusBg = isDeliv
             ? 'background:#dcfce7;color:#166534;border:1px solid #86efac;'
@@ -620,6 +641,13 @@ export default function OperationsEtaChatBot() {
             >
               By Container No.
             </button>
+            <button
+              type="button"
+              onClick={() => handleSend('In Transit Containers')}
+              className="px-2 py-1 rounded-lg bg-white border border-slate-300 hover:border-orange-400 text-slate-700 font-semibold shrink-0 cursor-pointer"
+            >
+              In Transit Fleet
+            </button>
           </div>
 
           {/* Messages */}
@@ -636,7 +664,7 @@ export default function OperationsEtaChatBot() {
                       : 'bg-white text-slate-800 border border-slate-200 rounded-bl-xs'
                   }`}
                 >
-                  <div className="whitespace-pre-wrap leading-relaxed">{m.content}</div>
+                  <div className="whitespace-pre-wrap leading-relaxed">{renderFormattedContent(m.content)}</div>
 
                   {/* Matched Public Tracking Links (ONLY for Marka / Receipt queries) */}
                   {m.publicLinks && m.publicLinks.length > 0 && (
