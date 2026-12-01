@@ -27,6 +27,7 @@ import {
 interface MlLoadingPlanPredictorProps {
   readOnly?: boolean;
   onPlanApplied?: () => void;
+  onOpenPlansTab?: () => void;
 }
 
 async function safeParseJson(res: Response): Promise<any> {
@@ -42,7 +43,7 @@ async function safeParseJson(res: Response): Promise<any> {
   }
 }
 
-export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied }: MlLoadingPlanPredictorProps) {
+export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied, onOpenPlansTab }: MlLoadingPlanPredictorProps) {
   const [loading, setLoading] = useState(true);
   const [training, setTraining] = useState(false);
   const [predicting, setPredicting] = useState(false);
@@ -258,6 +259,18 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
     if (!predictions.length) return null;
     return predictions.find((p) => p._id === selectedPredictionId) || predictions[0];
   }, [predictions, selectedPredictionId]);
+
+  const suggestedNextContainerAlias = useMemo(() => {
+    let maxNum = 0;
+    for (const c of recentContainers) {
+      const m = String(c.container || '').match(/(\d+)$/);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (!isNaN(n) && n > maxNum) maxNum = n;
+      }
+    }
+    return maxNum > 0 ? `USSI-${maxNum + 1}` : 'USSI-369';
+  }, [recentContainers]);
 
   const handleTrainModel = async () => {
     setTraining(true);
@@ -1047,6 +1060,21 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
             <span>Auto-Run AI Customs &amp; Loading Agent Review</span>
           </label>
         </div>
+
+        {stockSummary?.lastContainersSummary?.length > 0 && (
+          <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="font-bold text-slate-500 uppercase text-[10px]">Last Loading Plans (ML Context):</span>
+            {stockSummary.lastContainersSummary.slice(0, 5).map((lc: any) => (
+              <span
+                key={lc.container}
+                className="px-2 py-0.5 rounded-lg bg-slate-100 border border-slate-200 font-mono text-slate-700"
+              >
+                <strong>{lc.container}</strong> ({lc.warehouseGroup === 'YIWU_GROUP' ? 'Yiwu' : 'GZ'} &bull; {lc.cbm} m³ &bull;{' '}
+                {Math.round(lc.payloadKg || 0).toLocaleString()} kg)
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* 4. Saved & Newly Predicted Loading Plans */}
@@ -1056,6 +1084,9 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
           <div className="flex items-center space-x-2 overflow-x-auto pb-1">
             {predictions.map((p) => {
               const isSel = activePrediction?._id === p._id;
+              const timeStr = p.createdAt
+                ? new Date(p.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                : '';
               return (
                 <button
                   key={p._id}
@@ -1072,7 +1103,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                     {p.warehouseGroup === 'YIWU_GROUP' ? 'AS-14+YW-55' : 'RS-21'}
                   </span>
                   <span className={`text-[10px] font-mono ${isSel ? 'text-indigo-100' : 'text-slate-500'}`}>
-                    {p.predictedTotals?.totalCbm} m³
+                    {p.predictedTotals?.totalCbm} m³{timeStr ? ` • ${timeStr}` : ''}
                   </span>
                   {p.status === 'Matched' && (
                     <span className="px-1.5 py-0.5 rounded-full text-[9px] bg-emerald-500 text-white font-black">
@@ -1408,8 +1439,15 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                                 Risk {it.riskScore}/100
                               </span>
                             </div>
-                            <div className="text-[10px] text-slate-500 mt-1 leading-snug" title={it.chinaCustomsRule}>
-                              {it.indiaCustomsRule}
+                            <div className="text-[10px] text-slate-600 mt-1 leading-snug space-y-0.5">
+                              <div>
+                                <strong className="text-indigo-700">India:</strong> {it.indiaCustomsRule}
+                              </div>
+                              {it.chinaCustomsRule && (
+                                <div className="text-slate-500">
+                                  <strong className="text-amber-700">China:</strong> {it.chinaCustomsRule}
+                                </div>
+                              )}
                             </div>
                             <div className="flex flex-wrap gap-1 mt-1">
                               {it.nlpPredictedRiskClass && (
@@ -1482,17 +1520,27 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
 
               {/* Action Footer: Apply to DB + Manual Feedback Match */}
               <div className="p-4 bg-slate-50 border-t border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                {!readOnly && activePrediction.status !== 'Confirmed' && (
+                {!readOnly && activePrediction.status !== 'Confirmed' ? (
                   <div className="flex flex-wrap items-center gap-2">
                     <input
                       type="text"
-                      placeholder={`Plan Alias (e.g. ${activePrediction.suggestedPlanAlias})`}
+                      placeholder={`Container Alias (e.g. ${suggestedNextContainerAlias})`}
                       value={applyAliasMap[activePrediction._id] ?? ''}
                       onChange={(e) =>
                         setApplyAliasMap((prev) => ({ ...prev, [activePrediction._id]: e.target.value.toUpperCase() }))
                       }
-                      className="px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono font-bold text-slate-900 w-44"
+                      className="px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono font-bold text-slate-900 w-48"
                     />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setApplyAliasMap((prev) => ({ ...prev, [activePrediction._id]: suggestedNextContainerAlias }))
+                      }
+                      className="px-2.5 py-2 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[11px] font-bold transition"
+                      title="Fill next available container alias"
+                    >
+                      Use {suggestedNextContainerAlias}
+                    </button>
                     <input
                       type="date"
                       value={applyDateMap[activePrediction._id] ?? new Date().toISOString().slice(0, 10)}
@@ -1510,12 +1558,25 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                       <CheckCircle2 className="w-4 h-4" />
                       <span>
                         {applyingId === activePrediction._id
-                          ? 'Loading into DB...'
-                          : 'Confirm & Create Plan in DB'}
+                          ? 'Uploading to Loading List...'
+                          : 'Confirm & Upload to Loading List'}
                       </span>
                     </button>
                   </div>
-                )}
+                ) : activePrediction.status === 'Confirmed' && onOpenPlansTab ? (
+                  <div className="flex items-center space-x-2">
+                    <span className="text-xs font-bold text-emerald-700">
+                      ✓ Uploaded to Loading List as {activePrediction.appliedContainer}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenPlansTab}
+                      className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition"
+                    >
+                      Open Loading Plans Tab
+                    </button>
+                  </div>
+                ) : null}
 
                 <div className="flex flex-wrap items-center gap-2">
                   <select

@@ -435,6 +435,7 @@ export async function POST(req: NextRequest) {
         await trainLoadingPlanModelInTs();
       }
       await trainAndPersistTfModel().catch((e) => console.warn('[TF.js Train] Non-fatal:', e?.message));
+      await matchAndLearnFromActualPlans().catch((e) => console.warn('[Feedback Match] Non-fatal:', e?.message));
       const modelState = await getOrInitModelState();
       return NextResponse.json({
         success: true,

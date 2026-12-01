@@ -5441,6 +5441,7 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
             dispatch(fetchWarehouseReceipts());
             dispatch(fetchLoadingPlans());
           }}
+          onOpenPlansTab={() => setActiveSubTab('plans')}
         />
       )}
 

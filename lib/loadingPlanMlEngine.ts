@@ -494,12 +494,14 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
   const whStats: Record<string, { loaded: number; splits: number; fracSum: number; total: number; ageSum: number; ageCnt: number }> = {};
   const markaStats: Record<string, { loaded: number; splits: number; fracSum: number; total: number; ageSum: number; ageCnt: number }> = {};
 
-  const bump = (map: any, key: string, frac: number, age: number | null) => {
+  const bump = (map: any, key: string, frac: number, age: number | null, isLoaded = true) => {
     if (!map[key]) map[key] = { loaded: 0, splits: 0, fracSum: 0, total: 0, ageSum: 0, ageCnt: 0 };
     map[key].total += 1;
-    map[key].loaded += 1;
-    map[key].fracSum += frac;
-    if (frac < 0.99) map[key].splits += 1;
+    if (isLoaded) {
+      map[key].loaded += 1;
+      map[key].fracSum += frac;
+      if (frac < 0.99) map[key].splits += 1;
+    }
     if (age !== null && age >= 0 && age <= 180) {
       map[key].ageSum += age;
       map[key].ageCnt += 1;
@@ -570,6 +572,31 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
     }
   }
 
+  // Also incorporate unloaded/remaining WarehouseReceipt stock so loadRate reflects what stayed in warehouse vs what got loaded
+  for (const r of receipts as any[]) {
+    const remQ = r.remainingQuantity !== undefined && r.remainingQuantity !== null
+      ? Number(r.remainingQuantity)
+      : Math.max(0, Number(r.quantity || 0) - Number(r.loadedQuantity || 0));
+    if (remQ <= 0) continue;
+    const evalRes = evaluateItemCustomsRisk({
+      commodity: r.commodity,
+      english: r.english,
+      chinese: r.chinese,
+      remarks: r.remarks,
+      type: r.type,
+      isLabblerGoods: r.isLabblerGoods,
+      mainMarka: r.mainMarka,
+      warehouse: r.warehouse,
+      remainingQuantity: remQ,
+      quantity: r.quantity,
+    });
+    bump(typeStats, evalRes.cargoType, 0, null, false);
+    bump(catStats, evalRes.itemCategory, 0, null, false);
+    bump(whStats, String(r.warehouse || 'UNKNOWN').toUpperCase(), 0, null, false);
+    const mk = String(r.mainMarka || 'GENERIC').toUpperCase().trim().slice(0, 24);
+    bump(markaStats, mk, 0, null, false);
+  }
+
   const formatRates = (m: typeof typeStats, minSamples = 1) => {
     const out: Record<string, any> = {};
     for (const [k, v] of Object.entries(m)) {
@@ -602,16 +629,17 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
     trainingPairCount: jsonFallback?.trainingPairCount || (shipments as any[]).length,
     confirmedFeedbackCount: (confirmedPreds as any[]).length,
     metrics: jsonFallback?.metrics || {
-      selectionRocAuc: 0.78,
-      selectionAccuracy: 0.76,
-      splitRatioMae: 0.14,
+      ...(existing?.metrics || {}),
+      selectionRocAuc: existing?.metrics?.selectionRocAuc ?? 0.78,
+      selectionAccuracy: existing?.metrics?.selectionAccuracy ?? 0.76,
+      splitRatioMae: existing?.metrics?.splitRatioMae ?? 0.14,
       containerCbmAvg: avgCbm,
-      containerCbmStd: 1.4,
+      containerCbmStd: existing?.metrics?.containerCbmStd ?? 1.4,
       containerPayloadKgAvg: avgPayload,
       avgMatchedF1Pct: existing?.metrics?.avgMatchedF1Pct ?? null,
       avgMatchedAccuracyPct: existing?.metrics?.avgMatchedAccuracyPct ?? null,
     },
-    learnedConstraints: jsonFallback?.learnedConstraints || {
+    learnedConstraints: jsonFallback?.learnedConstraints || existing?.learnedConstraints || {
       targetCbm: FORTY_FT_SPECS.targetCbm,
       maxCbm: FORTY_FT_SPECS.maxCbm,
       tareWeightKg: FORTY_FT_SPECS.tareWeightKg,
@@ -644,10 +672,25 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
       },
     },
     featureWeights: jsonFallback?.featureWeights || {
-      classifierFeatureImportances: { fifo_age_days: 0.28, avail_cbm: 0.18, density_kg_per_cbm: 0.14, risk_score: 0.12 },
-      splitRegressorImportances: { avail_qty: 0.25, avail_cbm: 0.22, risk_score: 0.18, density_kg_per_cbm: 0.15 },
-      logisticCoefficients: { fifo_age_days: 0.45, risk_score: -0.25, is_already_partial: 0.35 },
-      logisticIntercept: 0.1,
+      ...(existing?.featureWeights || {}),
+      classifierFeatureImportances: existing?.featureWeights?.classifierFeatureImportances || {
+        fifo_age_days: 0.28,
+        avail_cbm: 0.18,
+        density_kg_per_cbm: 0.14,
+        risk_score: 0.12,
+      },
+      splitRegressorImportances: existing?.featureWeights?.splitRegressorImportances || {
+        avail_qty: 0.25,
+        avail_cbm: 0.22,
+        risk_score: 0.18,
+        density_kg_per_cbm: 0.15,
+      },
+      logisticCoefficients: existing?.featureWeights?.logisticCoefficients || {
+        fifo_age_days: 0.45,
+        risk_score: -0.25,
+        is_already_partial: 0.35,
+      },
+      logisticIntercept: existing?.featureWeights?.logisticIntercept ?? 0.1,
       typeLoadRates: formatRates(typeStats, 1),
       categoryLoadRates: formatRates(catStats, 1),
       warehouseLoadRates: formatRates(whStats, 1),
@@ -1213,6 +1256,8 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
       pool.reduce((mx, p) => Math.max(mx, Number(options.warehouseContainerCounts?.[p.warehouse.toUpperCase()] || 0)), 0);
     const groupContainersCount = Math.max(1, Math.min(10, groupCountRaw > 0 ? groupCountRaw : containersPerGroup));
 
+    const existingSeqCount = await LoadingPlanPrediction.countDocuments({ warehouseGroup: groupKey });
+
     for (let seq = 1; seq <= groupContainersCount; seq++) {
       const remainingPool = pool.filter((p) => p.availableQty > 0 && p.availableCbm > 0.005);
       if (remainingPool.length === 0) break;
@@ -1568,7 +1613,7 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
         }));
 
       const prefix = groupKey === 'YIWU_GROUP' ? 'ML-YW' : groupKey === 'GUANGZHOU_GROUP' ? 'ML-GZ' : 'ML-CN';
-      const suggestedPlanAlias = `${prefix}-${String(seq).padStart(2, '0')}`;
+      const suggestedPlanAlias = `${prefix}-${String(existingSeqCount + seq).padStart(2, '0')}`;
 
       // Anomaly, RL Policy, and 3D Stacking / GNN Spatial Summaries
       const flaggedItems = chosenItems
