@@ -98,6 +98,7 @@ export default function SalesPortalPage() {
   const [savedSuccessCells, setSavedSuccessCells] = useState<Record<string, boolean>>({});
   const [sheetEdits, setSheetEdits] = useState<Record<string, { receipt: string; warehouse: string; rate?: string; salesPerson?: string; salesPersonUsername?: string; remarks?: string }>>({});
   const [isSavingAll, setIsSavingAll] = useState<boolean>(false);
+  const [autoFillingRemarks, setAutoFillingRemarks] = useState<boolean>(false);
   const [saveAllStatusMsg, setSaveAllStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Modals State
@@ -404,7 +405,10 @@ export default function SalesPortalPage() {
             if (r.receipt === receiptNo) {
               const updated = { ...r };
               if (field === 'rate') updated.rate = value;
-              if (field === 'remarks') updated.salesRemarks = value;
+              if (field === 'remarks') {
+                updated.salesRemarks = value;
+                updated.salesRemarksLockedBySalesHead = true;
+              }
               if (field === 'salesPerson') {
                 updated.salesPerson = value;
                 if (payload.salesPersonUsername) updated.salesPersonUsername = payload.salesPersonUsername;
@@ -569,6 +573,41 @@ export default function SalesPortalPage() {
     window.location.href = '/sales/login?logged_out=true';
   };
 
+  // Bulk Auto-Fill Timeframe BIS/Customs Legal & Risk Remarks across ALL DB Warehouse & Loaded items
+  const handleAutoFillAllClearanceRemarks = async () => {
+    if (autoFillingRemarks) return;
+    setAutoFillingRemarks(true);
+    setSaveAllStatusMsg(null);
+    try {
+      const res = await fetch('/api/sales/receipts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'auto-fill-all', refreshNews: true, forceAll: true }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Auto-fill remarks failed');
+      }
+      setSaveAllStatusMsg({
+        type: 'success',
+        text: `✓ Auto-Filled Simple English Clearance Risk %, Reasons & BIS Rules across ${data.warehouseUpdated || 0} Warehouse + ${data.shipmentUpdated || 0} Loaded items (Sales Head edited remarks stayed locked!).`,
+      });
+      // Refresh currently open sheet rows cleanly
+      if (mode === 'warehouse_date' && selectedWarehouses.length > 0 && selectedDates.length > 0) {
+        await executeLoadData('warehouse_date', selectedDates, undefined, undefined);
+      } else if (mode === 'container' && selectedContainers.length > 0) {
+        await executeLoadData('container', undefined, selectedContainers, undefined);
+      } else if (mode === 'marka' && markaQuery.trim()) {
+        await executeLoadData('marka', undefined, undefined, markaQuery);
+      }
+      setTimeout(() => setSaveAllStatusMsg(null), 8000);
+    } catch (err: any) {
+      setSaveAllStatusMsg({ type: 'error', text: err?.message || 'Failed to auto-fill clearance remarks' });
+    } finally {
+      setAutoFillingRemarks(false);
+    }
+  };
+
   // Excel Export
   const handleExportExcel = () => {
     if (receipts.length === 0) return;
@@ -602,7 +641,9 @@ export default function SalesPortalPage() {
       'CTN': r.quantity || 0,
       'Rate': r.rate || '',
       'Sales Person': r.salesPerson || '',
+      'Clearance Risk %': r.clearanceRiskPct !== undefined ? `${r.clearanceRiskPct}%` : '',
       'Sales Remarks': r.salesRemarks || '',
+      'Remarks Lock': r.salesRemarksLockedBySalesHead ? 'Locked by Sales Head' : 'ML Live Auto',
       'Sales Status': r.salesStatus || 'Normal',
       'Hold Reason': r.holdReason || '',
       'Discrepancy': r.salesDiscrepancy?.hasDiscrepancy ? 'Yes' : 'No',
@@ -1341,6 +1382,18 @@ export default function SalesPortalPage() {
                         </button>
                       )}
 
+                      {isSalesHeadOrDev && (
+                        <button
+                          type="button"
+                          disabled={autoFillingRemarks}
+                          onClick={handleAutoFillAllClearanceRemarks}
+                          className="px-3 py-1.5 rounded-lg text-xs font-black bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white flex items-center space-x-1 shadow-xs transition"
+                          title="Calculate simple-English India-China clearance requirements, BIS rules, Risk % & reasons across all Warehouse & Loaded DB items"
+                        >
+                          <span>{autoFillingRemarks ? '⏳ Filling...' : '✨ Auto-Fill BIS & Risk Remarks'}</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={handleExportExcel}
@@ -1739,6 +1792,18 @@ export default function SalesPortalPage() {
                         </button>
                       )}
 
+                      {isSalesHeadOrDev && (
+                        <button
+                          type="button"
+                          disabled={autoFillingRemarks}
+                          onClick={handleAutoFillAllClearanceRemarks}
+                          className="px-3 py-1.5 rounded-lg text-xs font-black bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white flex items-center space-x-1 shadow-xs transition"
+                          title="Calculate simple-English India-China clearance requirements, BIS rules, Risk % & reasons across all Warehouse & Loaded DB items"
+                        >
+                          <span>{autoFillingRemarks ? '⏳ Filling...' : '✨ Auto-Fill BIS & Risk Remarks'}</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={handleExportExcel}
@@ -1805,6 +1870,18 @@ export default function SalesPortalPage() {
                         <Boxes className="w-3.5 h-3.5" />
                         <span>📋 View Container Directory</span>
                       </button>
+
+                      {isSalesHeadOrDev && (
+                        <button
+                          type="button"
+                          disabled={autoFillingRemarks}
+                          onClick={handleAutoFillAllClearanceRemarks}
+                          className="px-3 py-1.5 rounded-lg text-xs font-black bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white flex items-center space-x-1 shadow-xs transition"
+                          title="Calculate simple-English India-China clearance requirements, BIS rules, Risk % & reasons across all Warehouse & Loaded DB items"
+                        >
+                          <span>{autoFillingRemarks ? '⏳ Filling...' : '✨ Auto-Fill BIS & Risk Remarks'}</span>
+                        </button>
+                      )}
 
                       <button
                         type="button"
@@ -2055,27 +2132,45 @@ export default function SalesPortalPage() {
                           </div>
 
                           {/* Remarks input */}
-                          <div className="flex items-center space-x-2">
-                            <label className="text-[11px] font-bold text-slate-700 w-16 shrink-0">
-                              Remarks 💬:
-                            </label>
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="text-[11px] font-bold text-slate-700 shrink-0">
+                                Remarks 💬:
+                              </label>
+                              <div className="flex items-center gap-1 text-[10px]">
+                                {row.clearanceRiskPct !== undefined && (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 font-mono font-bold">
+                                    Risk {row.clearanceRiskPct}%
+                                  </span>
+                                )}
+                                <span
+                                  className={`px-1.5 py-0.5 rounded font-bold ${
+                                    row.salesRemarksLockedBySalesHead ? 'bg-slate-800 text-white' : 'bg-indigo-50 text-indigo-700'
+                                  }`}
+                                >
+                                  {row.salesRemarksLockedBySalesHead ? '🔒 Locked' : '✨ Auto'}
+                                </span>
+                              </div>
+                            </div>
                             {isSalesHeadOrDev ? (
-                              <div className="flex-1 flex items-center space-x-1">
-                                <input
-                                  type="text"
+                              <div className="flex items-start space-x-1">
+                                <textarea
+                                  rows={2}
                                   value={sheetEdits[row.receipt]?.remarks !== undefined ? sheetEdits[row.receipt].remarks : (row.salesRemarks || '')}
                                   onChange={(e) => handleSheetRemarksChange(row.receipt, row.warehouse, e.target.value)}
                                   onBlur={(e) => {
-                                    handleCellSave(row.receipt, row.warehouse, 'remarks', e.target.value);
+                                    if (sheetEdits[row.receipt]?.remarks !== undefined) {
+                                      handleCellSave(row.receipt, row.warehouse, 'remarks', e.target.value);
+                                    }
                                   }}
-                                  placeholder="Type remark..."
-                                  className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                                  placeholder="Auto-filled India-China BIS & clearance risk remark..."
+                                  className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-[11px] leading-snug focus:ring-2 focus:ring-emerald-500 focus:outline-none resize-y"
                                 />
-                                {savingCells[remarksKey] && <span className="text-amber-600 animate-pulse text-xs">💾</span>}
-                                {savedSuccessCells[remarksKey] && <span className="text-emerald-600 font-bold text-xs">✓</span>}
+                                {savingCells[remarksKey] && <span className="text-amber-600 animate-pulse text-xs mt-1">💾</span>}
+                                {savedSuccessCells[remarksKey] && <span className="text-emerald-600 font-bold text-xs mt-1">✓</span>}
                               </div>
                             ) : (
-                              <span className="text-slate-700">{row.salesRemarks || '—'}</span>
+                              <p className="text-slate-700 text-[11px] leading-snug">{row.salesRemarks || '—'}</p>
                             )}
                           </div>
                         </div>
@@ -2190,8 +2285,8 @@ export default function SalesPortalPage() {
                         <th className="py-2.5 px-3 border-r border-emerald-800 bg-[#0d452b] min-w-[140px]">
                           Sales Person 👤
                         </th>
-                        <th className="py-2.5 px-3 border-r border-emerald-800 bg-[#0d452b] min-w-[150px]">
-                          Remarks (Sales Head) 💬
+                        <th className="py-2.5 px-3 border-r border-emerald-800 bg-[#0d452b] min-w-[340px]">
+                          Remarks (Sales Head • BIS &amp; Risk %) 💬
                         </th>
                         <th className="py-2.5 px-3 border-r border-emerald-800 text-center">Status</th>
                         <th className="py-2.5 px-3 border-r border-emerald-800 text-center">Discrepancy</th>
@@ -2404,34 +2499,73 @@ export default function SalesPortalPage() {
                               )}
                             </td>
 
-                            {/* REMARKS (Strictly blank unless Sales Head typed) */}
-                            <td className="py-1 px-2 border-r border-slate-200 relative">
+                            {/* REMARKS (Auto-filled Simple English Clearance Risk % + Reasons + India-China BIS rules; Locked once edited by Sales Head) */}
+                            <td className="py-1.5 px-2 border-r border-slate-200 relative align-top min-w-[340px]">
                               {isSalesHeadOrDev ? (
-                                <div className="flex items-center space-x-1">
-                                  <input
-                                    type="text"
-                                    value={sheetEdits[row.receipt]?.remarks !== undefined ? sheetEdits[row.receipt].remarks : (row.salesRemarks || '')}
-                                    onChange={(e) => handleSheetRemarksChange(row.receipt, row.warehouse, e.target.value)}
-                                    onBlur={(e) => {
-                                      handleCellSave(row.receipt, row.warehouse, 'remarks', e.target.value);
-                                    }}
-                                    placeholder="Type remark..."
-                                    className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                                  />
-                                  {sheetEdits[row.receipt]?.remarks !== undefined && (
-                                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0" title="Unsaved remark" />
-                                  )}
-                                  {savingCells[remarksKey] && (
-                                    <span className="text-[10px] text-amber-600 animate-pulse">💾</span>
-                                  )}
-                                  {savedSuccessCells[remarksKey] && (
-                                    <span className="text-[10px] text-emerald-600 font-bold" title="Saved & secured in DB">✓</span>
-                                  )}
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between gap-1.5 text-[10px]">
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded font-mono font-black ${
+                                        Number(row.clearanceRiskPct ?? 0) >= 70
+                                          ? 'bg-rose-100 text-rose-800'
+                                          : Number(row.clearanceRiskPct ?? 0) >= 40
+                                          ? 'bg-amber-100 text-amber-800'
+                                          : 'bg-emerald-100 text-emerald-800'
+                                      }`}
+                                    >
+                                      {row.clearanceRiskPct !== undefined ? `Risk ${row.clearanceRiskPct}%` : 'Auto Risk'}
+                                    </span>
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded font-bold ${
+                                        row.salesRemarksLockedBySalesHead
+                                          ? 'bg-slate-800 text-white'
+                                          : 'bg-indigo-50 text-indigo-700'
+                                      }`}
+                                      title={
+                                        row.salesRemarksLockedBySalesHead
+                                          ? 'Manually edited by Sales Head — ML will NEVER overwrite and uses this for predictions'
+                                          : 'ML Auto-generated simple English clearance rule (will lock once you edit)'
+                                      }
+                                    >
+                                      {row.salesRemarksLockedBySalesHead ? '🔒 Sales Head Edited' : '✨ ML Live Auto'}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-start space-x-1">
+                                    <textarea
+                                      rows={2}
+                                      value={sheetEdits[row.receipt]?.remarks !== undefined ? sheetEdits[row.receipt].remarks : (row.salesRemarks || '')}
+                                      onChange={(e) => handleSheetRemarksChange(row.receipt, row.warehouse, e.target.value)}
+                                      onBlur={(e) => {
+                                        if (sheetEdits[row.receipt]?.remarks !== undefined) {
+                                          handleCellSave(row.receipt, row.warehouse, 'remarks', e.target.value);
+                                        }
+                                      }}
+                                      title={sheetEdits[row.receipt]?.remarks !== undefined ? sheetEdits[row.receipt].remarks : (row.salesRemarks || '')}
+                                      placeholder="Auto-filled India-China BIS & clearance risk remark..."
+                                      className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-[11px] leading-snug focus:ring-2 focus:ring-emerald-500 focus:outline-none resize-y"
+                                    />
+                                    {sheetEdits[row.receipt]?.remarks !== undefined && (
+                                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0 mt-1" title="Unsaved remark" />
+                                    )}
+                                    {savingCells[remarksKey] && (
+                                      <span className="text-[10px] text-amber-600 animate-pulse mt-1">💾</span>
+                                    )}
+                                    {savedSuccessCells[remarksKey] && (
+                                      <span className="text-[10px] text-emerald-600 font-bold mt-1" title="Saved, Locked & fed to ML">✓</span>
+                                    )}
+                                  </div>
                                 </div>
                               ) : (
-                                <span className="text-slate-700 text-xs">
-                                  {row.salesRemarks || '-'}
-                                </span>
+                                <div className="space-y-0.5">
+                                  {row.salesRemarksLockedBySalesHead && (
+                                    <span className="inline-block px-1.5 py-0.5 rounded bg-slate-800 text-white text-[9px] font-bold">
+                                      🔒 Sales Head Note
+                                    </span>
+                                  )}
+                                  <p className="text-slate-700 text-[11px] leading-snug whitespace-normal">
+                                    {row.salesRemarks || '-'}
+                                  </p>
+                                </div>
                               )}
                             </td>
 

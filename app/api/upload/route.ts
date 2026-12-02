@@ -12,6 +12,11 @@ import { parse } from 'csv-parse/sync';
 import { formatReceiptDate } from '@/lib/dateUtils';
 import { indexSingleWarehouseReceipt } from '@/lib/typesense';
 import {
+  backfillAllSalesClearanceRemarks,
+  buildSimpleEnglishClearanceRemark,
+  loadRemarkComputationContext,
+} from '@/lib/salesClearanceRemarkEngine';
+import {
   translateCommodity,
   translateToEnglish,
   hasChineseCharacters,
@@ -617,6 +622,20 @@ export async function POST(req: NextRequest) {
       }
 
       if (whBulkOps.length > 0) {
+        const remarkCtx = await loadRemarkComputationContext().catch(() => ({}));
+        const nowAuto = new Date();
+        for (let i = 0; i < savedReceiptDocs.length; i++) {
+          const doc = savedReceiptDocs[i];
+          const comp = buildSimpleEnglishClearanceRemark(doc, {
+            isLoaded: false,
+            receiptDate: doc.date,
+            context: remarkCtx,
+          });
+          doc.salesRemarks = comp.remark;
+          doc.salesRemarksUpdatedAt = nowAuto;
+          doc.salesRemarksUpdatedBy = 'auto_ml_customs';
+          doc.clearanceRiskPct = comp.riskPct;
+        }
         await WarehouseReceipt.bulkWrite(whBulkOps);
         // Async index to Typesense
         savedReceiptDocs.forEach((doc) => {
@@ -1431,6 +1450,10 @@ export async function POST(req: NextRequest) {
       } catch (mlErr: any) {
         console.warn('[Upload Plan Auto-Learn] Non-fatal:', mlErr?.message);
       }
+      // Auto-populate timeframe-aware BIS/Customs risk remarks for all shipments in uploaded containers
+      await backfillAllSalesClearanceRemarks({
+        shipmentFilter: { container: { $in: distinctUploadContainers } },
+      }).catch(() => null);
     }
 
     // JSONCargo API is NOT called during upload to preserve API quota and prevent timeouts.

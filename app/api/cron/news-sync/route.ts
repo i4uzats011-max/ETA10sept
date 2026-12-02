@@ -5,6 +5,7 @@ import { fetchAndStoreTradeNews } from '@/lib/tradeNewsService';
 import { recordDailyEtaTrainingSnapshots } from '@/lib/etaPredictionModel';
 import { detectFeatureDriftAndAutoRetrain } from '@/lib/loadingPlanMlEngine';
 import LoadingPlanModelState from '@/models/LoadingPlanModelState';
+import { backfillAllSalesClearanceRemarks } from '@/lib/salesClearanceRemarkEngine';
 
 export const dynamic = 'force-dynamic';
 
@@ -47,6 +48,9 @@ async function handleNewsSync(req: NextRequest) {
       autoRetrainIfNeeded: true,
       triggerSource: 'live_news_regulation_sync',
     }).catch((e) => ({ error: e?.message || 'Drift check skipped' }));
+    const salesRemarksSync = await backfillAllSalesClearanceRemarks({
+      receiptFilter: { remainingQuantity: { $gt: 0 } },
+    }).catch(() => null);
 
     return NextResponse.json({
       success: true,
@@ -54,6 +58,7 @@ async function handleNewsSync(req: NextRequest) {
       data: result,
       mlSnapshots: mlSnapshotResult,
       loadingPlanDrift: lpDriftResult,
+      salesRemarksSync,
       timestamp: new Date().toISOString(),
     });
   } catch (err: any) {

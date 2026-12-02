@@ -21,6 +21,7 @@ import {
   normalizeCargoType,
   resolveWarehouseGroup,
 } from '@/lib/customsRulesEngine';
+import { parseSalesHeadRemarkSignals } from '@/lib/salesClearanceRemarkEngine';
 
 export interface IPredictLoadingPlanOptions {
   warehouseGroup?: 'ALL' | 'YIWU_GROUP' | 'GUANGZHOU_GROUP' | string;
@@ -1077,6 +1078,8 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
   const catSplitBias = cal.categorySplitBias || {};
   const categoryLoadBias = cal.categoryLoadBias || {};
   const warehouseLoadBias = cal.warehouseLoadBias || {};
+  const shRiskOverrides = cal.salesHeadRiskOverrides || {};
+  const shCategoryRiskShift = cal.salesHeadCategoryRiskShift || {};
   const fifoWeightMult = Math.max(0.6, Math.min(1.4, Number(cal.fifoWeightMultiplier ?? 1.0)));
 
   const enriched: IEnrichedBalanceCandidate[] = [];
@@ -1134,6 +1137,14 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
     const fifoAgeDays = Math.max(0, Math.min(365, Math.round((nowMs - dateInfo.ms) / 86400000)));
 
     const recKey = String(r.receipt || '').trim().toUpperCase();
+    const isSalesHeadManual =
+      Boolean(r.salesRemarksLockedBySalesHead) ||
+      Boolean(r.salesRemarks && r.salesRemarksUpdatedBy && r.salesRemarksUpdatedBy !== 'auto_ml_customs');
+    const shSignal = isSalesHeadManual ? parseSalesHeadRemarkSignals(r.salesRemarks) : null;
+    const explicitRiskOverride =
+      shSignal?.explicitRiskPct ??
+      (shRiskOverrides[recKey] !== undefined ? Number(shRiskOverrides[recKey]) : undefined);
+
     const customs = evaluateItemCustomsRisk(
       {
         ...r,
@@ -1143,11 +1154,28 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
       },
       {
         newsHasCustomsAlert: newsAlertActive,
-        feedbackRiskOverride: undefined,
+        feedbackRiskOverride: explicitRiskOverride,
       }
     );
 
-    // ML probability scoring using trained coefficients + historical rates + party velocity + feedback calibration
+    // Apply historical Sales Head category risk shift if no per-receipt explicit override
+    if (explicitRiskOverride === undefined && shCategoryRiskShift[customs.itemCategory]) {
+      customs.riskScore = Math.max(
+        5,
+        Math.min(95, Math.round(customs.riskScore + Number(shCategoryRiskShift[customs.itemCategory] || 0)))
+      );
+      customs.riskLevel =
+        customs.riskScore >= 80
+          ? 'CRITICAL'
+          : customs.riskScore >= 60
+          ? 'HIGH'
+          : customs.riskScore >= 35
+          ? 'MEDIUM'
+          : 'LOW';
+      customs.isRisky = customs.riskLevel === 'CRITICAL' || customs.riskLevel === 'HIGH' || customs.cargoType !== 'normal';
+    }
+
+    // ML probability scoring using trained coefficients + historical rates + party velocity + feedback calibration + Sales Head remark signals
     const tRate = typeRates[customs.cargoType]?.loadRate ?? 0.65;
     const cRate = catRates[customs.itemCategory]?.loadRate ?? 0.65;
     const mkKey = String(r.mainMarka || 'GENERIC').toUpperCase().trim().slice(0, 24);
@@ -1157,14 +1185,16 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
     const pLoadRate = pRateObj?.loadRate ?? 0.6;
     const pAvgDays = Number(pRateObj?.avgAgeDays ?? 18);
     const salesStatusStr = String(r.salesStatus || 'Normal');
-    const salesBoost = /available to deliver/i.test(salesStatusStr) ? 0.22 : /hold/i.test(salesStatusStr) ? -0.45 : 0;
+    const salesBoost =
+      (/available to deliver/i.test(salesStatusStr) ? 0.22 : /hold/i.test(salesStatusStr) ? -0.45 : 0) +
+      (shSignal?.priorityLoad ? 0.25 : shSignal?.priorityHold ? -0.45 : 0);
     const fastTurnBonus = pAvgDays <= 10 ? 0.14 : pAvgDays <= 20 ? 0.06 : 0;
     const customerVelocityScore = Math.round(
       Math.max(0, Math.min(1, pLoadRate * 0.5 + mRate * 0.25 + (bal.isPartiallyLoaded ? 0.15 : 0) + fastTurnBonus + salesBoost)) * 1000
     ) / 1000;
 
     const itemKey = `${whGroup.groupKey}::${recKey}`;
-    const fbItemBias = Number(itemLoadBias[itemKey] ?? itemLoadBias[recKey] ?? 0);
+    const fbItemBias = Number(itemLoadBias[itemKey] ?? itemLoadBias[recKey] ?? 0) + (shSignal?.loadBias || 0);
     const fbMarkaBias = Number(markaLoadBias[mkKey] ?? 0);
     const fbCatBias = Number(categoryLoadBias[customs.itemCategory] ?? 0);
     const fbWhBias = Number(warehouseLoadBias[rWh.toUpperCase()] ?? warehouseLoadBias[rWh] ?? 0);

@@ -15,6 +15,7 @@ import {
 } from '@/lib/translate';
 import { indexSingleWarehouseReceipt, deleteSingleWarehouseReceipt } from '@/lib/typesense';
 import { calculateReceiptBalance } from '@/lib/metricUtils';
+import { buildSimpleEnglishClearanceRemark, loadRemarkComputationContext } from '@/lib/salesClearanceRemarkEngine';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -701,6 +702,28 @@ export async function POST(req: NextRequest) {
     const initialStatus = isPlanAllocation ? 'Fully Loaded' : 'Received';
     const initialStockStatus = isPlanAllocation ? 'Dispatched' : 'In Stock';
 
+    const remarkCtx = await loadRemarkComputationContext().catch(() => ({}));
+    const compRemark = buildSimpleEnglishClearanceRemark(
+      {
+        receipt: cleanReceipt,
+        warehouse: cleanWarehouse,
+        quantity: effectiveQuantity,
+        commodity: effectiveCommodity,
+        chinese: effectiveChinese,
+        english: effectiveCommodity,
+        mainMarka: finalMainMark,
+        subMarka: finalSubMark,
+        items: processedItems,
+        ...rest,
+      },
+      {
+        isLoaded: isPlanAllocation,
+        loadingDate: isPlanAllocation ? String((rest as any).loadingDate || (rest as any).date || '') : '',
+        receiptDate: String((rest as any).date || ''),
+        context: remarkCtx,
+      }
+    );
+
     const newReceipt = await WarehouseReceipt.create({
       receipt: cleanReceipt,
       warehouse: cleanWarehouse,
@@ -716,6 +739,10 @@ export async function POST(req: NextRequest) {
       items: processedItems,
       status: initialStatus,
       stockstatus: initialStockStatus,
+      salesRemarks: (rest as any).salesRemarks || compRemark.remark,
+      salesRemarksUpdatedAt: new Date(),
+      salesRemarksUpdatedBy: (rest as any).salesRemarks ? 'manual' : 'auto_ml_customs',
+      clearanceRiskPct: compRemark.riskPct,
       uploadedAt: new Date(),
       ...rest,
     });
