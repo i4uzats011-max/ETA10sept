@@ -29,6 +29,12 @@ import {
   X,
   ShieldAlert,
   Check,
+  Brain,
+  Trophy,
+  Package,
+  Eye,
+  Flame,
+  Cpu,
 } from 'lucide-react';
 
 interface SalesExceptionReportProps {
@@ -40,6 +46,12 @@ interface SalesExceptionReportProps {
 }
 
 export default function SalesExceptionReport({ currentUser }: SalesExceptionReportProps) {
+  // Top-level two-part mode:
+  // 'STANDARD' = Existing formula (b = r - l) optimized + click breakdown
+  // 'ML' = Machine Learning UI (Customer Marka Leaderboard + ML Over-Claim & Anomaly Detection, Weekly Sunday tuned)
+  const [activeTab, setActiveTab] = useState<'STANDARD' | 'ML'>('STANDARD');
+  const [mlFilterTrace, setMlFilterTrace] = useState<string>('ALL');
+
   // Filters & State (supports selecting ONE OR MORE parameters simultaneously)
   const [selectedContainer, setSelectedContainer] = useState('ALL');
   const [selectedWarehouse, setSelectedWarehouse] = useState('ALL');
@@ -56,8 +68,12 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
   const [loading, setLoading] = useState(true);
   const [reportData, setReportData] = useState<{
     summary: any;
+    mlSummary?: any;
+    mlModelMeta?: any;
     containerSummaries: any[];
     items: any[];
+    mlItems?: any[];
+    markaRankings?: any[];
     availableContainers: any[];
     availableWarehouses: string[];
   }>({
@@ -84,14 +100,34 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
       shortageWeight: 0,
       categoryCounts: {},
     },
+    mlSummary: {
+      totalMlFlagged: 0,
+      mlInjectedOnlyCount: 0,
+      overclaimSuspectCount: 0,
+      criticalPriorityCount: 0,
+      highRiskMarkasCount: 0,
+      flaggedMarkasTotal: 0,
+    },
+    mlModelMeta: {
+      version: 'ml-exc-v1.0',
+      trainedAt: null,
+      trainedSource: 'sunday_weekly_cron',
+      sampleCount: 0,
+      tuneSchedule: 'Weekly (Every Sunday IST)',
+    },
     containerSummaries: [],
     items: [],
+    mlItems: [],
+    markaRankings: [],
     availableContainers: [],
     availableWarehouses: [],
   });
 
   const [expandedContainerSummary, setExpandedContainerSummary] = useState(true);
   const [exportingExcel, setExportingExcel] = useState(false);
+
+  // Container-wise Loading & Warehouse Balance Breakdown Modal
+  const [breakdownItem, setBreakdownItem] = useState<any | null>(null);
 
   const isSalesHeadOrDev = currentUser?.role === 'sales_head' || currentUser?.role === 'developer';
 
@@ -106,19 +142,25 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
   const [correctionError, setCorrectionError] = useState<string | null>(null);
   const [correctionSuccessMsg, setCorrectionSuccessMsg] = useState<string | null>(null);
 
-  const openCorrectionModal = (item: any, defaultTarget: 'WAREHOUSE' | 'LOADING_PLAN' = 'WAREHOUSE') => {
+  const openCorrectionModal = (item: any, defaultTarget: 'WAREHOUSE' | 'LOADING_PLAN' = 'WAREHOUSE', useMlSuggested = false) => {
     setCorrectModalItem(item);
     setAlterTarget(defaultTarget);
-    if (defaultTarget === 'WAREHOUSE') {
+    if (useMlSuggested && defaultTarget === 'WAREHOUSE' && item.mlInsight?.mlSuggestedWh) {
+      setEditCtn(item.mlInsight.mlSuggestedWh.ctn);
+      setEditCbm(item.mlInsight.mlSuggestedWh.cbm);
+      setEditWeight(item.mlInsight.mlSuggestedWh.weight);
+      setEditNotes(`ML Audit Suggestion applied (${item.mlInsight.mlTraceType})`);
+    } else if (defaultTarget === 'WAREHOUSE') {
       setEditCtn(item.receivedCartons);
       setEditCbm(item.receivedCbm);
       setEditWeight(item.receivedWeight);
+      setEditNotes('');
     } else {
       setEditCtn(item.loadedCartons);
       setEditCbm(item.loadedCbm);
       setEditWeight(item.loadedWeight);
+      setEditNotes('');
     }
-    setEditNotes('');
     setCorrectionError(null);
     setCorrectionSuccessMsg(null);
   };
@@ -219,6 +261,24 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
     fetchReport();
   }, [selectedContainer, selectedWarehouse]);
 
+  // Safe string search matcher (handles numeric fields without crashing)
+  const matchesSafeQuery = (i: any, q: string) => {
+    if (!q) return true;
+    return (
+      String(i.receipt ?? '').toLowerCase().includes(q) ||
+      String(i.container ?? '').toLowerCase().includes(q) ||
+      String(i.containerNumber ?? '').toLowerCase().includes(q) ||
+      String(i.warehouse ?? '').toLowerCase().includes(q) ||
+      String(i.shippingLine ?? '').toLowerCase().includes(q) ||
+      String(i.party ?? '').toLowerCase().includes(q) ||
+      String(i.mainMarka ?? '').toLowerCase().includes(q) ||
+      String(i.subMarka ?? '').toLowerCase().includes(q) ||
+      String(i.commodity ?? '').toLowerCase().includes(q) ||
+      String(i.salesPerson ?? '').toLowerCase().includes(q) ||
+      String(i.categoryLabel ?? '').toLowerCase().includes(q)
+    );
+  };
+
   // Instant in-memory filtering for Category pills and Search query (0ms latency)
   const displayItems = useMemo(() => {
     let items = reportData.items || [];
@@ -232,35 +292,55 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
 
     const q = searchQuery.trim().toLowerCase();
     if (q) {
-      items = items.filter((i: any) => {
-        return (
-          (i.receipt && i.receipt.toLowerCase().includes(q)) ||
-          (i.container && i.container.toLowerCase().includes(q)) ||
-          (i.containerNumber && i.containerNumber.toLowerCase().includes(q)) ||
-          (i.party && i.party.toLowerCase().includes(q)) ||
-          (i.mainMarka && i.mainMarka.toLowerCase().includes(q)) ||
-          (i.subMarka && i.subMarka.toLowerCase().includes(q)) ||
-          (i.commodity && i.commodity.toLowerCase().includes(q)) ||
-          (i.salesPerson && i.salesPerson.toLowerCase().includes(q))
-        );
-      });
+      items = items.filter((i: any) => matchesSafeQuery(i, q));
     }
 
     return items;
   }, [reportData.items, selectedCategories, searchQuery]);
 
+  // Filtered ML Intelligence Feed & Customer Marka Leaderboard
+  const displayMlItems = useMemo(() => {
+    let items = reportData.mlItems || [];
+    if (mlFilterTrace !== 'ALL') {
+      items = items.filter((i: any) => i.mlInsight?.mlTraceType === mlFilterTrace);
+    }
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      items = items.filter((i: any) => matchesSafeQuery(i, q));
+    }
+    return items;
+  }, [reportData.mlItems, mlFilterTrace, searchQuery]);
+
+  const displayMarkaRankings = useMemo(() => {
+    let list = reportData.markaRankings || [];
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      list = list.filter(
+        (m: any) =>
+          String(m.marka ?? '').toLowerCase().includes(q) ||
+          (Array.isArray(m.subMarkas) && m.subMarkas.some((sm: string) => String(sm).toLowerCase().includes(q))) ||
+          (Array.isArray(m.partyNames) && m.partyNames.some((p: string) => String(p).toLowerCase().includes(q))) ||
+          (Array.isArray(m.sampleReceipts) && m.sampleReceipts.some((sr: any) => String(sr.receipt ?? '').toLowerCase().includes(q)))
+      );
+    }
+    return list;
+  }, [reportData.markaRankings, searchQuery]);
+
   const summary = reportData.summary || {};
+  const mlSummary = reportData.mlSummary || {};
+  const mlModelMeta = reportData.mlModelMeta || {};
 
   // Export to Excel Handler
   const handleExportExcel = () => {
-    if (displayItems.length === 0) {
-      alert('No mismatch data available to export.');
+    const activeRows = activeTab === 'ML' ? displayMlItems : displayItems;
+    if (activeRows.length === 0) {
+      alert('No data available to export in current view.');
       return;
     }
 
     setExportingExcel(true);
     try {
-      const exportRows = displayItems.map((item, idx) => ({
+      const exportRows = activeRows.map((item, idx) => ({
         'S.No': idx + 1,
         'Container': item.container,
         'Actual Container No': item.containerNumber || '—',
@@ -284,6 +364,12 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
         'r-weight (Receive Weight)': item.rWeight ?? item.receivedWeight,
         'weight (Load Weight)': item.lWeight ?? item.loadedWeight,
         'b weight (Balance Weight)': item.bWeight ?? item.weightDiff,
+        'WH Remaining CTN': item.whRemaining?.qty ?? 0,
+        'WH Remaining CBM': item.whRemaining?.cbm ?? 0,
+        'WH Remaining Weight': item.whRemaining?.weight ?? 0,
+        'ML Priority': item.mlInsight?.mlPriority || '—',
+        'ML Score': item.mlInsight?.mlSeverityScore || 0,
+        'ML Diagnosis': item.mlInsight?.mlProbableCause || '—',
         // Category
         'Exception Filter Rule': item.categoryLabel,
         'Exception Category Key': item.category,
@@ -308,23 +394,51 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
         { wch: 12 }, // Sub Marka
         { wch: 15 }, // Warehouse
         { wch: 22 }, // Commodity
-        { wch: 16 }, // r-ctn
-        { wch: 14 }, // ctn
-        { wch: 16 }, // b ctn
-        { wch: 16 }, // r-cbm
-        { wch: 14 }, // lcbm
-        { wch: 16 }, // b cbm
-        { wch: 18 }, // r-weight
-        { wch: 16 }, // weight
-        { wch: 18 }, // b weight
-        { wch: 34 }, // Exception Filter Rule
-        { wch: 28 }, // Exception Category Key
-        { wch: 45 }, // Summary
+        { wch: 14 }, // r-ctn
+        { wch: 12 }, // ctn
+        { wch: 14 }, // b ctn
+        { wch: 14 }, // r-cbm
+        { wch: 12 }, // lcbm
+        { wch: 14 }, // b cbm
+        { wch: 14 }, // r-weight
+        { wch: 12 }, // weight
+        { wch: 14 }, // b weight
+        { wch: 14 }, // WH rem ctn
+        { wch: 14 }, // WH rem cbm
+        { wch: 14 }, // WH rem wt
+        { wch: 12 }, // ML Priority
+        { wch: 10 }, // ML Score
+        { wch: 45 }, // ML Diagnosis
+        { wch: 30 }, // Exception Filter Rule
+        { wch: 24 }, // Exception Category Key
+        { wch: 40 }, // Summary
       ];
       ws['!cols'] = colWidths;
 
-      XLSX.utils.book_append_sheet(wb, ws, 'Exception Report');
-      const filename = `SalesHead_Exception_Report_${selectedContainer}_${new Date().toISOString().split('T')[0]}.xlsx`;
+      XLSX.utils.book_append_sheet(wb, ws, activeTab === 'ML' ? 'ML Exception Audit' : 'Exception Report');
+
+      if (activeTab === 'ML' && displayMarkaRankings.length > 0) {
+        const markaRows = displayMarkaRankings.map((m: any, idx: number) => ({
+          'Rank': idx + 1,
+          'Customer Marka': m.marka,
+          'Risk Tier': m.riskTier,
+          'Risk Score': m.riskScore,
+          'Exception Receipts': m.exceptionCount,
+          'Total Receipts': m.totalReceipts,
+          'Anomaly Rate %': m.anomalyRatePct,
+          'Over-Claim Suspects': m.overclaimCount,
+          'Zero Exceptions': m.zeroExceptionCount,
+          'CTN Gap': m.totalCtnGap,
+          'CBM Gap': m.totalCbmGap,
+          'Weight Gap (kg)': m.totalWtGap,
+          'Sub-Markas': (m.subMarkas || []).join(', '),
+          'Party Names': (m.partyNames || []).join(', '),
+        }));
+        const wsMarka = XLSX.utils.json_to_sheet(markaRows);
+        XLSX.utils.book_append_sheet(wb, wsMarka, 'Marka Anomaly Ranking');
+      }
+
+      const filename = `SalesHead_${activeTab === 'ML' ? 'ML_Exception_Audit' : 'Exception_Report'}_${selectedContainer}_${new Date().toISOString().split('T')[0]}.xlsx`;
       XLSX.writeFile(wb, filename);
     } catch (err) {
       console.error('Error exporting excel:', err);
@@ -421,7 +535,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
             </button>
             <button
               onClick={handleExportExcel}
-              disabled={exportingExcel || displayItems.length === 0}
+              disabled={exportingExcel || (activeTab === 'ML' ? displayMlItems.length === 0 : displayItems.length === 0)}
               className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition flex items-center space-x-1.5 shadow-md disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
@@ -430,8 +544,54 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
           </div>
         </div>
 
+        {/* ─── 1B. TWO-PART REPORT MODE SWITCHER (EXISTING FORMULA VS ML INTELLIGENCE) ─── */}
+        <div className="mt-4 pt-3 border-t border-slate-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="inline-flex p-1 bg-slate-950/70 border border-slate-700 rounded-xl gap-1">
+            <button
+              type="button"
+              onClick={() => setActiveTab('STANDARD')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold transition flex items-center space-x-2 ${
+                activeTab === 'STANDARD'
+                  ? 'bg-amber-500 text-slate-950 shadow-sm'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+              }`}
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>1. Standard Exception Report</span>
+              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${activeTab === 'STANDARD' ? 'bg-slate-950/20 text-slate-950' : 'bg-slate-800 text-amber-300'}`}>
+                {summary.totalMismatches || 0}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('ML')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold transition flex items-center space-x-2 ${
+                activeTab === 'ML'
+                  ? 'bg-indigo-500 text-white shadow-sm'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+              }`}
+            >
+              <Brain className="w-3.5 h-3.5" />
+              <span>2. ML Anomaly &amp; Marka Audit</span>
+              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${activeTab === 'ML' ? 'bg-white/25 text-white' : 'bg-indigo-950 text-indigo-300'}`}>
+                {mlSummary.totalMlFlagged || 0}
+              </span>
+            </button>
+          </div>
+
+          <div className="flex items-center space-x-2 text-[11px] text-slate-300 bg-slate-800/70 border border-slate-700 rounded-xl px-3 py-1.5">
+            <Cpu className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span>
+              <strong className="text-emerald-300">{mlModelMeta.version || 'ml-exc-v1.0'}</strong>
+              {' '}• Tuned <strong className="text-white">Weekly (Sunday IST Only)</strong>
+              {mlModelMeta.sampleCount > 0 ? ` • ${mlModelMeta.sampleCount} shipments baseline` : ''}
+            </span>
+          </div>
+        </div>
+
         {/* ─── 2. KPI METRIC SUMMARY CARDS ─── */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-5 pt-4 border-t border-slate-700/80">
+        {activeTab === 'STANDARD' ? (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-4 pt-4 border-t border-slate-700/80">
           {/* Card 1: Total Mismatches */}
           <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-3">
             <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
@@ -513,9 +673,72 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
             </div>
           </div>
         </div>
+        ) : (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-4 pt-4 border-t border-slate-700/80">
+          <div className="bg-slate-800/80 border border-indigo-500/40 rounded-xl p-3">
+            <div className="flex items-center justify-between text-xs text-slate-300 mb-1">
+              <span>Total ML Audited Signals</span>
+              <Brain className="w-4 h-4 text-indigo-400" />
+            </div>
+            <div className="text-xl font-black text-indigo-300">
+              {mlSummary.totalMlFlagged || 0}
+              <span className="text-[11px] font-normal text-slate-400 ml-1.5">
+                (+{mlSummary.mlInjectedOnlyCount || 0} ML injected)
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-400 mt-1">
+              Standard Zero + ML Claim Anomalies
+            </div>
+          </div>
+
+          <div className="bg-slate-800/80 border border-rose-500/40 rounded-xl p-3">
+            <div className="flex items-center justify-between text-xs text-slate-300 mb-1">
+              <span>Customer Over-Claim Alerts</span>
+              <Flame className="w-4 h-4 text-rose-400" />
+            </div>
+            <div className="text-xl font-black text-rose-400">
+              {mlSummary.overclaimSuspectCount || 0}
+            </div>
+            <div className="text-[11px] text-slate-400 mt-1">
+              Claimed vs Loaded + WH Stock &gt;25%
+            </div>
+          </div>
+
+          <div className="bg-slate-800/80 border border-amber-500/40 rounded-xl p-3">
+            <div className="flex items-center justify-between text-xs text-slate-300 mb-1">
+              <span>High-Risk Markas Flagged</span>
+              <Trophy className="w-4 h-4 text-amber-400" />
+            </div>
+            <div className="text-xl font-black text-amber-400">
+              {mlSummary.highRiskMarkasCount || 0}
+              <span className="text-[11px] font-normal text-slate-400 ml-1.5">
+                / {mlSummary.flaggedMarkasTotal || 0} markas
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-400 mt-1">
+              Customer identified by Marka
+            </div>
+          </div>
+
+          <div className="bg-slate-800/80 border border-emerald-500/40 rounded-xl p-3">
+            <div className="flex items-center justify-between text-xs text-slate-300 mb-1">
+              <span>CRITICAL ML Priority</span>
+              <ShieldAlert className="w-4 h-4 text-emerald-400" />
+            </div>
+            <div className="text-xl font-black text-emerald-400">
+              {mlSummary.criticalPriorityCount || 0}
+            </div>
+            <div className="text-[11px] text-slate-400 mt-1 font-mono">
+              Baseline: {Math.round(mlModelMeta.globalMedianKgPerCbm || 280)} kg/m³
+            </div>
+          </div>
+        </div>
+        )}
       </div>
 
-      {/* ─── 2B. METRIC DEFINITIONS & HOW BALANCE EXCEPTION WORKS ─── */}
+      {/* ─── 2B. METRIC DEFINITIONS & HOW BALANCE EXCEPTION WORKS (STANDARD TAB) ─── */}
+      {activeTab === 'STANDARD' && (
+      <>
       <div className="bg-gradient-to-r from-indigo-50/90 via-white to-slate-50 p-4 rounded-2xl border border-indigo-200/80 shadow-xs space-y-2.5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
           <div className="flex items-center space-x-2 text-xs font-extrabold text-indigo-950">
@@ -733,6 +956,8 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
           )}
         </div>
       </div>
+      </>
+      )}
 
       {/* ─── 4. SEARCH & SELECTION CONTROLS ─── */}
       <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs">
@@ -796,12 +1021,20 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                 </button>
               )}
             </div>
+            {activeTab === 'STANDARD' && searchQuery && selectedCategories.length > 0 && (
+              <div className="mt-1 text-[10px] text-amber-700 flex items-center justify-between">
+                <span>Filtered inside {selectedCategories.length} selected category pill(s).</span>
+                <button type="button" onClick={() => setSelectedCategories([])} className="underline font-bold">
+                  Show All Categories
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>
 
-      {/* ─── 5. CONTAINER SUMMARIES COLLAPSIBLE SECTION ─── */}
-      {reportData.containerSummaries.length > 0 && (
+      {/* ─── 5. CONTAINER SUMMARIES COLLAPSIBLE SECTION (STANDARD TAB) ─── */}
+      {activeTab === 'STANDARD' && reportData.containerSummaries.length > 0 && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
           <button
             type="button"
@@ -878,7 +1111,8 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
         </div>
       )}
 
-      {/* ─── 6. MISMATCH DETAILED TABLE ─── */}
+      {/* ─── 6. MISMATCH DETAILED TABLE (STANDARD TAB) ─── */}
+      {activeTab === 'STANDARD' && (
       <div className="bg-white rounded-2xl border border-slate-200 shadow-md overflow-hidden">
         <div className="px-4 py-3 bg-slate-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center space-x-2">
@@ -944,15 +1178,40 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
 
                     {/* Container */}
                     <td className="py-2.5 px-3 font-semibold text-slate-900">
-                      <div className="font-mono font-bold text-indigo-700">{item.container}</div>
-                      <div className="text-[10px] text-slate-500 font-mono">
-                        {item.containerNumber || '—'}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setBreakdownItem(item)}
+                        className="text-left group/btn hover:opacity-85 transition"
+                        title="Click to inspect container-wise loading split & warehouse remaining balance"
+                      >
+                        <div className="font-mono font-bold text-indigo-700 underline decoration-indigo-300 underline-offset-2 flex items-center space-x-1">
+                          <span>{item.container}</span>
+                          <Eye className="w-3 h-3 text-indigo-500 shrink-0" />
+                        </div>
+                        <div className="text-[10px] text-slate-500 font-mono">
+                          {item.containerNumber || '—'}
+                        </div>
+                      </button>
                     </td>
 
                     {/* Receipt */}
                     <td className="py-2.5 px-3 font-mono font-bold text-slate-900 whitespace-nowrap">
-                      {item.receipt}
+                      <button
+                        type="button"
+                        onClick={() => setBreakdownItem(item)}
+                        className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-300 text-slate-900 hover:text-indigo-800 transition flex items-center space-x-1.5"
+                        title="Click to see Container Splits + Warehouse Remaining Balance"
+                      >
+                        <span>{item.receipt}</span>
+                        <span className="text-[9px] px-1 py-0.2 rounded bg-white border border-slate-300 text-slate-600 font-sans">
+                          {item.allocations?.length || 0}C
+                        </span>
+                      </button>
+                      {item.whRemaining?.qty > 0 && (
+                        <div className="text-[9px] text-amber-700 font-sans mt-0.5">
+                          +WH Rem: {item.whRemaining.qty} CTN
+                        </div>
+                      )}
                     </td>
 
                     {/* Party & Marka */}
@@ -1028,27 +1287,38 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
 
                     {/* Action Column */}
                     <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                      {isSalesHeadOrDev ? (
+                      <div className="inline-flex items-center space-x-1.5">
                         <button
-                          onClick={() =>
-                            openCorrectionModal(
-                              item,
-                              item.hasZeroException && item.zeroExceptionDetails?.side === 'LOADING_PLAN'
-                                ? 'LOADING_PLAN'
-                                : 'WAREHOUSE'
-                            )
-                          }
-                          className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition transform active:scale-95"
-                          title="Sales Head: Alter Warehouse or Loading Plan Entry to resolve exception"
+                          type="button"
+                          onClick={() => setBreakdownItem(item)}
+                          className="inline-flex items-center space-x-1 px-2 py-1 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 transition"
+                          title="Inspect container-by-container loading split & warehouse balance"
                         >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          <span>Alter Entry</span>
+                          <Eye className="w-3 h-3" />
+                          <span>Split</span>
                         </button>
-                      ) : (
-                        <span className="text-[10px] text-slate-400 italic font-mono">
-                          Sales Head Only
-                        </span>
-                      )}
+                        {isSalesHeadOrDev ? (
+                          <button
+                            onClick={() =>
+                              openCorrectionModal(
+                                item,
+                                item.hasZeroException && item.zeroExceptionDetails?.side === 'LOADING_PLAN'
+                                  ? 'LOADING_PLAN'
+                                  : 'WAREHOUSE'
+                              )
+                            }
+                            className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition transform active:scale-95"
+                            title="Sales Head: Alter Warehouse or Loading Plan Entry to resolve exception"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>Alter Entry</span>
+                          </button>
+                        ) : (
+                          <span className="text-[10px] text-slate-400 italic font-mono">
+                            Sales Head Only
+                          </span>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1057,6 +1327,413 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
           </div>
         )}
       </div>
+      )}
+
+      {/* ─── 6B. ML INTELLIGENCE & CUSTOMER MARKA AUDIT UI (NEW PART 2 TAB) ─── */}
+      {activeTab === 'ML' && (
+        <div className="space-y-4">
+          {/* A. CUSTOMER DISCREPANCY RANKING BY MARKA */}
+          <div className="bg-white rounded-2xl border border-indigo-200 shadow-md overflow-hidden">
+            <div className="px-4 py-3 bg-gradient-to-r from-indigo-950 via-slate-900 to-rose-950 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center space-x-2">
+                <Trophy className="w-4 h-4 text-amber-400" />
+                <div>
+                  <h2 className="text-xs sm:text-sm font-bold tracking-wide">
+                    High-Discrepancy Customers Ranked by Marka (ML Risk Scoring)
+                  </h2>
+                  <p className="text-[11px] text-slate-300">
+                    Customers are identified &amp; tracked by <strong className="text-amber-300">Marka</strong> — flags repeated over-claims &amp; zero/balance mismatches.
+                  </p>
+                </div>
+              </div>
+              <div className="text-xs font-mono text-amber-300">
+                {displayMarkaRankings.length} Markas Flagged
+              </div>
+            </div>
+
+            {displayMarkaRankings.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500">
+                No Marka anomalies match your current container/warehouse/search filters.
+              </div>
+            ) : (
+              <div className="overflow-x-auto max-h-[360px] overflow-y-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-slate-100 text-slate-700 sticky top-0 z-10 text-[11px] uppercase font-bold border-b border-slate-300">
+                    <tr>
+                      <th className="py-2 px-3">Rank</th>
+                      <th className="py-2 px-3">Customer Marka</th>
+                      <th className="py-2 px-3">Risk Tier &amp; Score</th>
+                      <th className="py-2 px-3">Exceptions / Receipts</th>
+                      <th className="py-2 px-3">Over-Claims</th>
+                      <th className="py-2 px-3">Cumulative Metric Gaps</th>
+                      <th className="py-2 px-3">Sample Receipts</th>
+                      <th className="py-2 px-3 text-right">Audit</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {displayMarkaRankings.map((m: any, idx: number) => (
+                      <tr key={m.marka} className="hover:bg-indigo-50/40 transition">
+                        <td className="py-2 px-3 font-mono font-bold text-slate-500">#{idx + 1}</td>
+                        <td className="py-2 px-3">
+                          <div className="font-black text-slate-900 text-xs">{m.marka}</div>
+                          {m.partyNames?.length > 0 && (
+                            <div className="text-[10px] text-slate-500 truncate max-w-[180px]" title={m.partyNames.join(', ')}>
+                              {m.partyNames.join(', ')}
+                            </div>
+                          )}
+                          {m.subMarkas?.length > 0 && (
+                            <div className="text-[10px] text-indigo-600 font-mono truncate max-w-[180px]">
+                              Sub: {m.subMarkas.join(', ')}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2 px-3">
+                          <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                            m.riskTier === 'HIGH_RISK'
+                              ? 'bg-rose-100 text-rose-800 border-rose-300'
+                              : m.riskTier === 'WATCHLIST'
+                              ? 'bg-amber-100 text-amber-800 border-amber-300'
+                              : 'bg-slate-100 text-slate-700 border-slate-300'
+                          }`}>
+                            {m.riskTier === 'HIGH_RISK' ? 'HIGH RISK' : m.riskTier}
+                          </span>
+                          <div className="text-[10px] text-slate-500 font-mono mt-0.5">
+                            Risk Score: <strong className="text-slate-800">{m.riskScore}</strong>
+                          </div>
+                        </td>
+                        <td className="py-2 px-3 font-mono">
+                          <span className="font-bold text-rose-700">{m.exceptionCount}</span>
+                          <span className="text-slate-400"> / {m.totalReceipts}</span>
+                          <div className="text-[10px] text-slate-500">{m.anomalyRatePct}% rate</div>
+                        </td>
+                        <td className="py-2 px-3 font-mono">
+                          {m.overclaimCount > 0 ? (
+                            <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-bold text-[10px]">
+                              {m.overclaimCount} over-claim
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 text-[10px]">0</span>
+                          )}
+                          <div className="text-[10px] text-slate-500 mt-0.5">
+                            {m.zeroExceptionCount} zero-metric
+                          </div>
+                        </td>
+                        <td className="py-2 px-3 font-mono text-[11px]">
+                          <div>CTN: <strong>{m.totalCtnGap}</strong></div>
+                          <div>CBM: <strong>{Number(m.totalCbmGap || 0).toFixed(2)}</strong> • WT: <strong>{Number(m.totalWtGap || 0).toFixed(0)} kg</strong></div>
+                        </td>
+                        <td className="py-2 px-3">
+                          <div className="flex flex-wrap gap-1 max-w-[200px]">
+                            {(m.sampleReceipts || []).slice(0, 4).map((sr: any) => (
+                              <button
+                                key={sr.receipt}
+                                type="button"
+                                onClick={() => setSearchQuery(sr.receipt)}
+                                className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-indigo-100 text-[10px] font-mono text-indigo-700 border border-slate-300"
+                              >
+                                {sr.receipt}
+                              </button>
+                            ))}
+                          </div>
+                        </td>
+                        <td className="py-2 px-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setSearchQuery(m.marka)}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold transition"
+                          >
+                            Filter Marka
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* B. ML OVER-CLAIM & ANOMALY PRIORITY FEED */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-md overflow-hidden">
+            <div className="px-4 py-3 bg-slate-900 text-white flex flex-col md:flex-row md:items-center justify-between gap-2">
+              <div className="flex items-center space-x-2">
+                <Brain className="w-4 h-4 text-indigo-400" />
+                <div>
+                  <h2 className="text-xs sm:text-sm font-bold tracking-wide">
+                    ML Anomaly Trace Feed (Customer Over-Claims + Balance Exceptions)
+                  </h2>
+                  <p className="text-[11px] text-slate-300">
+                    Prioritized by ML Severity Score — detects discrepancies between WH Entry vs (Loaded + WH Remaining Stock)
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1 text-[10px]">
+                {[
+                  { key: 'ALL', label: 'All Signals' },
+                  { key: 'SUPPLIER_OVERCLAIM_SUSPECT', label: 'Over-Claim Suspects' },
+                  { key: 'ZERO_PARAMETER_EXCEPTION', label: 'Zero Metric' },
+                  { key: 'OVER_ALLOCATED_PARTIAL_LOAD', label: 'Partial Load Drift' },
+                  { key: 'DENSITY_RATIO_ANOMALY', label: 'Density Anomaly' },
+                ].map((f) => (
+                  <button
+                    key={f.key}
+                    type="button"
+                    onClick={() => setMlFilterTrace(f.key)}
+                    className={`px-2.5 py-1 rounded-lg font-bold transition ${
+                      mlFilterTrace === f.key
+                        ? 'bg-indigo-500 text-white'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {loading ? (
+              <div className="p-10 text-center text-slate-500 text-xs">Loading ML analysis...</div>
+            ) : displayMlItems.length === 0 ? (
+              <div className="p-10 text-center text-slate-500 text-xs">No ML alerts match your current filters.</div>
+            ) : (
+              <div className="overflow-x-auto max-h-[560px] overflow-y-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-slate-100 text-slate-700 sticky top-0 z-10 text-[11px] uppercase font-bold border-b border-slate-300">
+                    <tr>
+                      <th className="py-2.5 px-3">ML Score</th>
+                      <th className="py-2.5 px-3">Marka &amp; Receipt</th>
+                      <th className="py-2.5 px-3">Containers</th>
+                      <th className="py-2.5 px-3">Formula (b = r − l) &amp; WH Stock</th>
+                      <th className="py-2.5 px-3">ML Diagnosis</th>
+                      <th className="py-2.5 px-3">ML Suggested Fix</th>
+                      <th className="py-2.5 px-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {displayMlItems.map((item: any, idx: number) => {
+                      const ml = item.mlInsight || {};
+                      return (
+                        <tr key={`ml-${item.id || idx}`} className="hover:bg-indigo-50/30 transition">
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                              ml.mlPriority === 'CRITICAL'
+                                ? 'bg-rose-100 text-rose-800 border-rose-300'
+                                : ml.mlPriority === 'HIGH'
+                                ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                : 'bg-indigo-100 text-indigo-800 border-indigo-300'
+                            }`}>
+                              {ml.mlPriority || 'HIGH'} • {ml.mlSeverityScore || 0}
+                            </span>
+                            <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                              {ml.mlConfidencePct || 85}% conf
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="font-black text-indigo-900">{item.mainMarka || item.party}</div>
+                            <button
+                              type="button"
+                              onClick={() => setBreakdownItem(item)}
+                              className="mt-0.5 px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-100 border border-slate-300 font-mono font-bold text-slate-900 text-[11px] inline-flex items-center space-x-1"
+                            >
+                              <span>{item.receipt}</span>
+                              <Eye className="w-3 h-3 text-indigo-600" />
+                            </button>
+                            <div className="text-[10px] text-slate-500 mt-0.5">{item.warehouse}</div>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-[11px]">
+                            <div className="font-bold text-indigo-700">{item.container}</div>
+                            <div className="text-[10px] text-slate-500">
+                              {item.loadState === 'PARTLY_LOADED' ? 'Partly Loaded' : item.loadState === 'FULLY_LOADED' ? 'Fully Loaded' : 'In WH'}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-[10px] space-y-0.5 min-w-[210px]">
+                            <div>CTN: {item.rCtn} − {item.lCtn} = <strong className={item.bCtn < 0 ? 'text-rose-600' : 'text-amber-700'}>{item.bCtn}</strong></div>
+                            <div>CBM: {Number(item.rCbm).toFixed(2)} − {Number(item.lCbm).toFixed(2)} = <strong className={item.bCbm < 0 ? 'text-rose-600' : 'text-amber-700'}>{Number(item.bCbm).toFixed(2)}</strong></div>
+                            <div>WT: {Number(item.rWeight).toFixed(1)} − {Number(item.lWeight).toFixed(1)} = <strong className={item.bWeight < 0 ? 'text-rose-600' : 'text-amber-700'}>{Number(item.bWeight).toFixed(1)}</strong></div>
+                            {item.whRemaining?.qty > 0 && (
+                              <div className="text-emerald-700 font-sans">
+                                WH Rem: {item.whRemaining.qty} CTN / {Number(item.whRemaining.cbm).toFixed(2)} CBM
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-[11px] text-slate-700 min-w-[230px] max-w-[300px]">
+                            <div className="font-bold text-[10px] text-indigo-700 uppercase mb-0.5">
+                              {ml.mlTraceType?.replace(/_/g, ' ')}
+                            </div>
+                            <div className="leading-relaxed">{ml.mlProbableCause}</div>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-[11px] whitespace-nowrap">
+                            {ml.mlSuggestedWh ? (
+                              <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-2 py-1 text-emerald-900">
+                                <div>CTN: <strong>{ml.mlSuggestedWh.ctn}</strong></div>
+                                <div>CBM: <strong>{ml.mlSuggestedWh.cbm}</strong></div>
+                                <div>WT: <strong>{ml.mlSuggestedWh.weight}</strong></div>
+                              </div>
+                            ) : '—'}
+                          </td>
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            <div className="inline-flex flex-col sm:flex-row gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setBreakdownItem(item)}
+                                className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold border border-slate-300"
+                              >
+                                Split
+                              </button>
+                              {isSalesHeadOrDev && (
+                                <button
+                                  type="button"
+                                  onClick={() => openCorrectionModal(item, 'WAREHOUSE', true)}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition"
+                                >
+                                  Apply ML Fix
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ─── 6C. CONTAINER-WISE LOADING & BALANCE BREAKDOWN MODAL ─── */}
+      {breakdownItem && (
+        <div className="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-auto">
+            <div className="px-5 py-3.5 bg-gradient-to-r from-slate-900 to-indigo-950 text-white flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold">
+                  Receipt Loading &amp; Warehouse Balance Breakdown — #{breakdownItem.receipt}
+                </h3>
+                <p className="text-[11px] text-slate-300">
+                  Marka: <strong className="text-amber-300">{breakdownItem.mainMarka || '—'}</strong> • Warehouse: <strong className="text-white">{breakdownItem.warehouse}</strong> • Party: {breakdownItem.party}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBreakdownItem(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 max-h-[80vh] overflow-y-auto text-xs">
+              {/* Top 3 cards: Warehouse Original | Total Loaded | Warehouse Remaining */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-[10px] font-bold uppercase text-slate-500">1. Warehouse Entry (r)</div>
+                  <div className="mt-1 font-mono space-y-0.5 text-slate-900">
+                    <div>CTN: <strong>{breakdownItem.rCtn}</strong></div>
+                    <div>CBM: <strong>{Number(breakdownItem.rCbm).toFixed(3)} m³</strong></div>
+                    <div>Weight: <strong>{Number(breakdownItem.rWeight).toFixed(2)} kg</strong></div>
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200">
+                  <div className="text-[10px] font-bold uppercase text-indigo-700">2. Total Loaded (l)</div>
+                  <div className="mt-1 font-mono space-y-0.5 text-indigo-950">
+                    <div>CTN: <strong>{breakdownItem.lCtn}</strong></div>
+                    <div>CBM: <strong>{Number(breakdownItem.lCbm).toFixed(3)} m³</strong></div>
+                    <div>Weight: <strong>{Number(breakdownItem.lWeight).toFixed(2)} kg</strong></div>
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200">
+                  <div className="text-[10px] font-bold uppercase text-amber-800">3. Remaining Balance (b = r − l)</div>
+                  <div className="mt-1 font-mono space-y-0.5 text-amber-950">
+                    <div>b ctn: <strong>{breakdownItem.bCtn}</strong> <span className="text-[10px] font-sans">({breakdownItem.whRemaining?.qty ?? 0} WH Rem)</span></div>
+                    <div>b cbm: <strong>{Number(breakdownItem.bCbm).toFixed(3)} m³</strong></div>
+                    <div>b wt: <strong>{Number(breakdownItem.bWeight).toFixed(2)} kg</strong></div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Per-container loading plan table */}
+              <div>
+                <div className="font-bold text-slate-800 mb-2 flex items-center justify-between">
+                  <span>Container-by-Container Loading Split ({breakdownItem.allocations?.length || 0} entries)</span>
+                  <span className="text-[11px] font-mono text-slate-500">Status: {breakdownItem.loadState || '—'}</span>
+                </div>
+                {Array.isArray(breakdownItem.allocations) && breakdownItem.allocations.length > 0 ? (
+                  <div className="border border-slate-200 rounded-xl overflow-hidden">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead className="bg-slate-100 text-slate-700 text-[10px] uppercase">
+                        <tr>
+                          <th className="py-2 px-3">Container</th>
+                          <th className="py-2 px-3">Carrier #</th>
+                          <th className="py-2 px-3">Loading Date</th>
+                          <th className="py-2 px-3">CTN</th>
+                          <th className="py-2 px-3">CBM</th>
+                          <th className="py-2 px-3">Weight (KG)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 font-mono">
+                        {breakdownItem.allocations.map((al: any, i: number) => (
+                          <tr key={i} className="hover:bg-slate-50">
+                            <td className="py-2 px-3 font-bold text-indigo-700">{al.container}</td>
+                            <td className="py-2 px-3 text-slate-600">{al.containerNumber || '—'}</td>
+                            <td className="py-2 px-3 text-slate-600">{al.loadingDate || '—'}</td>
+                            <td className="py-2 px-3 font-bold">{al.qty}</td>
+                            <td className="py-2 px-3">{Number(al.cbm).toFixed(3)}</td>
+                            <td className="py-2 px-3">{Number(al.weight).toFixed(2)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-slate-500">
+                    No container loading plan lines yet — receipt is currently only in Warehouse ({breakdownItem.warehouse}).
+                  </div>
+                )}
+              </div>
+
+              {breakdownItem.mlInsight && (
+                <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-950 space-y-1">
+                  <div className="font-bold flex items-center justify-between text-[11px]">
+                    <span className="flex items-center space-x-1.5">
+                      <Brain className="w-3.5 h-3.5 text-indigo-600" />
+                      <span>ML Audit Formula &amp; Diagnosis</span>
+                    </span>
+                    <span className="font-mono text-indigo-700">{breakdownItem.mlInsight.mlPriority} ({breakdownItem.mlInsight.mlSeverityScore}/100)</span>
+                  </div>
+                  <p className="text-[11px]">{breakdownItem.mlInsight.mlProbableCause}</p>
+                  <div className="text-[10px] font-mono text-indigo-700">{breakdownItem.mlInsight.mlFormulaBreakdown}</div>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => setBreakdownItem(null)}
+                className="px-4 py-1.5 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-200"
+              >
+                Close
+              </button>
+              {isSalesHeadOrDev && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = breakdownItem;
+                    setBreakdownItem(null);
+                    openCorrectionModal(target, 'WAREHOUSE');
+                  }}
+                  className="px-4 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center space-x-1.5"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>Alter Entry</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ─── 7. SALES HEAD CORRECTION MODAL ─── */}
       {correctModalItem && (
@@ -1096,6 +1773,33 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                     <span className="font-bold">Zero-Discrepancy Exception: </span>
                     <span>{correctModalItem.zeroExceptionDetails?.description || correctModalItem.categoryLabel}</span>
                   </div>
+                </div>
+              )}
+
+              {/* ML Suggested Values Shortcut */}
+              {correctModalItem.mlInsight?.mlSuggestedWh && alterTarget === 'WAREHOUSE' && (
+                <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-xl text-indigo-950 text-xs flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-bold flex items-center space-x-1 text-[11px] text-indigo-800">
+                      <Brain className="w-3.5 h-3.5" />
+                      <span>ML Recommended WH Values ({correctModalItem.mlInsight.mlConfidencePct}% confidence):</span>
+                    </div>
+                    <div className="font-mono text-[11px] mt-0.5">
+                      CTN: <strong>{correctModalItem.mlInsight.mlSuggestedWh.ctn}</strong> • CBM: <strong>{correctModalItem.mlInsight.mlSuggestedWh.cbm}</strong> • WT: <strong>{correctModalItem.mlInsight.mlSuggestedWh.weight} kg</strong>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditCtn(correctModalItem.mlInsight.mlSuggestedWh.ctn);
+                      setEditCbm(correctModalItem.mlInsight.mlSuggestedWh.cbm);
+                      setEditWeight(correctModalItem.mlInsight.mlSuggestedWh.weight);
+                      setEditNotes(`Applied ML Suggested Values (${correctModalItem.mlInsight.mlTraceType})`);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] shrink-0"
+                  >
+                    Fill ML Suggestion
+                  </button>
                 </div>
               )}
 

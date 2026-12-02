@@ -1221,7 +1221,8 @@ export async function POST(req: NextRequest) {
     const countInserted = (bulkResult.insertedCount || 0) + (bulkResult.upsertedCount || 0);
     const countModified = bulkResult.modifiedCount || 0;
 
-    // 4. Synchronously update WarehouseReceipt loaded quantities, volume, weight, and remaining stock balances
+    // 4. Batch-update WarehouseReceipt loaded quantities, volume, weight, and remaining stock balances
+    const whBulkOps: any[] = [];
     for (const [key, loadedQty] of fileQtyByKey.entries()) {
       const wh = whReceiptMap.get(key);
       if (wh) {
@@ -1254,28 +1255,33 @@ export async function POST(req: NextRequest) {
 
         const evalM = evaluateMetricsMismatch(wh.quantity, newLoaded, origCbm, newLoadedCbm, origWeight, newLoadedWeight);
 
-        await WarehouseReceipt.updateOne(
-          { _id: wh._id },
-          {
-            $set: {
-              loadedQuantity: newLoaded,
-              remainingQuantity: newRemaining,
-              loadedVolume: newLoadedCbm,
-              remainingVolume: newRemainingCbm,
-              loadedWeight: newLoadedWeight,
-              remainingWeight: newRemainingWeight,
-              balanceItem,
-              status: newStatus,
-              stockstatus: newStockStatus,
-              isDelivered: false,
-              hasMismatch: evalM.hasMismatch,
+        whBulkOps.push({
+          updateOne: {
+            filter: { _id: wh._id },
+            update: {
+              $set: {
+                loadedQuantity: newLoaded,
+                remainingQuantity: newRemaining,
+                loadedVolume: newLoadedCbm,
+                remainingVolume: newRemainingCbm,
+                loadedWeight: newLoadedWeight,
+                remainingWeight: newRemainingWeight,
+                balanceItem,
+                status: newStatus,
+                stockstatus: newStockStatus,
+                isDelivered: false,
+                hasMismatch: evalM.hasMismatch,
+              },
             },
-          }
-        );
+          },
+        });
       }
     }
+    if (whBulkOps.length > 0) {
+      await WarehouseReceipt.bulkWrite(whBulkOps, { ordered: false });
+    }
 
-    // Also ensure distinct uploaded containers exist in Container collection
+    // Also ensure distinct uploaded containers exist in Container collection (parallelized across containers)
     const distinctUploadContainers = Array.from(
       new Set(
         records
@@ -1286,120 +1292,118 @@ export async function POST(req: NextRequest) {
           .filter(Boolean)
       )
     );
-    for (const cAlias of distinctUploadContainers) {
-      const existingC = existingContainerMap.get(cAlias);
-      const actualFromUpload = containerToActualMap.get(cAlias) || '';
-      const finalActualNumber = actualFromUpload || existingC?.containerNumber || '';
-      const finalIsFinalized = Boolean(finalActualNumber && finalActualNumber.trim().length > 0);
-      const containerWh = containerToWarehouseMap.get(cAlias) || defaultWarehouse;
-      const uploadBlNumber = containerToBLMap.get(cAlias) || '';
-      const finalBlNumber = uploadBlNumber || existingC?.blNumber || '';
-      const uploadLoadingDate = containerToLoadingDateMap.get(cAlias) || '';
-      const finalLoadingDate = uploadLoadingDate || existingC?.loadingDate || existingC?.startDate || '';
+    await Promise.all(
+      distinctUploadContainers.map(async (cAlias) => {
+        const existingC = existingContainerMap.get(cAlias);
+        const actualFromUpload = containerToActualMap.get(cAlias) || '';
+        const finalActualNumber = actualFromUpload || existingC?.containerNumber || '';
+        const finalIsFinalized = Boolean(finalActualNumber && finalActualNumber.trim().length > 0);
+        const containerWh = containerToWarehouseMap.get(cAlias) || defaultWarehouse;
+        const uploadBlNumber = containerToBLMap.get(cAlias) || '';
+        const finalBlNumber = uploadBlNumber || existingC?.blNumber || '';
+        const uploadLoadingDate = containerToLoadingDateMap.get(cAlias) || '';
+        const finalLoadingDate = uploadLoadingDate || existingC?.loadingDate || existingC?.startDate || '';
 
-      let resolvedShippingLine = existingC?.shippingLine || mappingMap.get(cAlias)?.shippingLine;
-      if ((!resolvedShippingLine || resolvedShippingLine === 'MSC') && (finalActualNumber || finalBlNumber)) {
-        try {
-          const detected = await detectCarrierWithGemini(finalActualNumber, resolvedShippingLine, finalBlNumber);
-          if (detected.canonicalCode) {
-            resolvedShippingLine = detected.canonicalCode;
-          }
-          await ensureShippingLineExists(detected);
-        } catch {}
-      }
-      if (!resolvedShippingLine) resolvedShippingLine = 'MSC';
+        let resolvedShippingLine = existingC?.shippingLine || mappingMap.get(cAlias)?.shippingLine;
+        if ((!resolvedShippingLine || resolvedShippingLine === 'MSC') && (finalActualNumber || finalBlNumber)) {
+          try {
+            const detected = await detectCarrierWithGemini(finalActualNumber, resolvedShippingLine, finalBlNumber);
+            if (detected.canonicalCode) {
+              resolvedShippingLine = detected.canonicalCode;
+            }
+            await ensureShippingLineExists(detected);
+          } catch {}
+        }
+        if (!resolvedShippingLine) resolvedShippingLine = 'MSC';
 
-      const containerSetFields: any = {
-        container: cAlias,
-        planNumber: cAlias,
-        containerNumber: finalActualNumber,
-        shippingLine: resolvedShippingLine,
-        warehouse: containerWh,
-        planStatus: finalIsFinalized ? 'Finalized' : 'Loaded',
-        isFinalized: finalIsFinalized,
-        status: 'Loaded',
-      };
+        const containerSetFields: any = {
+          container: cAlias,
+          planNumber: cAlias,
+          containerNumber: finalActualNumber,
+          shippingLine: resolvedShippingLine,
+          warehouse: containerWh,
+          planStatus: finalIsFinalized ? 'Finalized' : 'Loaded',
+          isFinalized: finalIsFinalized,
+          status: 'Loaded',
+        };
 
-      if (finalBlNumber) {
-        containerSetFields.blNumber = finalBlNumber;
-      }
-      if (finalLoadingDate) {
-        containerSetFields.loadingDate = finalLoadingDate;
-        containerSetFields.startDate = finalLoadingDate;
-      }
-
-      await Container.findOneAndUpdate(
-        { container: cAlias },
-        {
-          $set: containerSetFields,
-          $setOnInsert: {
-            shippedFrom: `${containerWh}, China`,
-            shippedTo: 'Nhava Sheva / Mundra, India',
-            eta: 'Pending',
-          },
-        },
-        { upsert: true }
-      );
-
-      // Also ensure all shipments under this container have shippingLine, blNumber, and loadingDate
-      const shipmentSetUpdates: any = {};
-      if (resolvedShippingLine && resolvedShippingLine !== 'MSC') {
-        shipmentSetUpdates.shippingLine = resolvedShippingLine;
-      }
-      if (finalBlNumber) {
-        shipmentSetUpdates.blNumber = finalBlNumber;
-      }
-      if (finalLoadingDate) {
-        shipmentSetUpdates.loadingDate = finalLoadingDate;
-        shipmentSetUpdates.startDate = finalLoadingDate;
-      }
-
-      if (Object.keys(shipmentSetUpdates).length > 0) {
-        await Shipment.updateMany(
-          { container: cAlias },
-          { $set: shipmentSetUpdates }
-        );
-      }
-
-      // Sibling synchronization: Link and update any other containers sharing the same BL No. or Container No.
-      if (finalBlNumber || finalActualNumber) {
-        const siblingOrConditions: any[] = [
-          ...(finalActualNumber ? [{ containerNumber: finalActualNumber }] : []),
-          ...(finalBlNumber ? [{ blNumber: finalBlNumber }] : []),
-        ];
-
-        const siblingSyncFields: any = {};
-        if (resolvedShippingLine && resolvedShippingLine !== 'MSC') siblingSyncFields.shippingLine = resolvedShippingLine;
-        if (finalBlNumber) siblingSyncFields.blNumber = finalBlNumber;
+        if (finalBlNumber) {
+          containerSetFields.blNumber = finalBlNumber;
+        }
         if (finalLoadingDate) {
-          siblingSyncFields.loadingDate = finalLoadingDate;
-          siblingSyncFields.startDate = finalLoadingDate;
+          containerSetFields.loadingDate = finalLoadingDate;
+          containerSetFields.startDate = finalLoadingDate;
         }
 
-        if (Object.keys(siblingSyncFields).length > 0) {
-          await Container.updateMany(
-            { container: { $ne: cAlias }, $or: siblingOrConditions },
-            { $set: siblingSyncFields }
-          ).catch(() => {});
-
-          await Shipment.updateMany(
-            { container: { $ne: cAlias }, $or: siblingOrConditions },
-            { $set: siblingSyncFields }
-          ).catch(() => {});
-        }
-      }
-
-      const totalQty = await Shipment.aggregate([
-        { $match: { container: cAlias } },
-        { $group: { _id: null, total: { $sum: { $toDouble: { $ifNull: ['$quantity', '0'] } } }, count: { $sum: 1 } } },
-      ]);
-      if (totalQty.length > 0) {
-        await Container.updateOne(
+        await Container.findOneAndUpdate(
           { container: cAlias },
-          { $set: { totalQuantity: totalQty[0].total, shipmentCount: totalQty[0].count } }
+          {
+            $set: containerSetFields,
+            $setOnInsert: {
+              shippedFrom: `${containerWh}, China`,
+              shippedTo: 'Nhava Sheva / Mundra, India',
+              eta: 'Pending',
+            },
+          },
+          { upsert: true }
         );
-      }
-    }
+
+        // Also ensure all shipments under this container have shippingLine, blNumber, and loadingDate
+        const shipmentSetUpdates: any = {};
+        if (resolvedShippingLine && resolvedShippingLine !== 'MSC') {
+          shipmentSetUpdates.shippingLine = resolvedShippingLine;
+        }
+        if (finalBlNumber) {
+          shipmentSetUpdates.blNumber = finalBlNumber;
+        }
+        if (finalLoadingDate) {
+          shipmentSetUpdates.loadingDate = finalLoadingDate;
+          shipmentSetUpdates.startDate = finalLoadingDate;
+        }
+
+        const parallelContainerOps: Promise<any>[] = [];
+        if (Object.keys(shipmentSetUpdates).length > 0) {
+          parallelContainerOps.push(Shipment.updateMany({ container: cAlias }, { $set: shipmentSetUpdates }));
+        }
+
+        // Sibling synchronization: Link and update any other containers sharing the same BL No. or Container No.
+        if (finalBlNumber || finalActualNumber) {
+          const siblingOrConditions: any[] = [
+            ...(finalActualNumber ? [{ containerNumber: finalActualNumber }] : []),
+            ...(finalBlNumber ? [{ blNumber: finalBlNumber }] : []),
+          ];
+
+          const siblingSyncFields: any = {};
+          if (resolvedShippingLine && resolvedShippingLine !== 'MSC') siblingSyncFields.shippingLine = resolvedShippingLine;
+          if (finalBlNumber) siblingSyncFields.blNumber = finalBlNumber;
+          if (finalLoadingDate) {
+            siblingSyncFields.loadingDate = finalLoadingDate;
+            siblingSyncFields.startDate = finalLoadingDate;
+          }
+
+          if (Object.keys(siblingSyncFields).length > 0) {
+            parallelContainerOps.push(
+              Container.updateMany({ container: { $ne: cAlias }, $or: siblingOrConditions }, { $set: siblingSyncFields }).catch(() => {}),
+              Shipment.updateMany({ container: { $ne: cAlias }, $or: siblingOrConditions }, { $set: siblingSyncFields }).catch(() => {})
+            );
+          }
+        }
+
+        const [, totalQty] = await Promise.all([
+          Promise.all(parallelContainerOps),
+          Shipment.aggregate([
+            { $match: { container: cAlias } },
+            { $group: { _id: null, total: { $sum: { $toDouble: { $ifNull: ['$quantity', '0'] } } }, count: { $sum: 1 } } },
+          ]),
+        ]);
+        if (totalQty.length > 0) {
+          await Container.updateOne(
+            { container: cAlias },
+            { $set: { totalQuantity: totalQty[0].total, shipmentCount: totalQty[0].count } }
+          );
+        }
+      })
+    );
 
     // Record Loading Plan upload into UploadHistory tracking collection
     const uploadedReceiptList = Array.from(fileQtyByKey.values()).map((_, i) => Array.from(fileKeyToMeta.values())[i]?.receipt || '');
@@ -1444,23 +1448,30 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // Continuous Self-Learning: compare uploaded plan vs any active/recent ML Predictions
-    // (Exact Match, Partial Match, or Completely Different) & reinforce historical ML weights
+    // Continuous Self-Learning + Scoped Shipments Clearance Remark Backfill (parallel + time-bounded)
     let mlAutoLearn: any = null;
     if (distinctUploadContainers.length > 0) {
-      try {
-        const { learnFromUploadedOrUpdatedPlans } = await import('@/lib/loadingPlanMlEngine');
-        mlAutoLearn = await learnFromUploadedOrUpdatedPlans({
-          containerAliases: distinctUploadContainers,
-          sourceAction: `excel_plan_upload_${importMode || 'add'}`,
-        });
-      } catch (mlErr: any) {
-        console.warn('[Upload Plan Auto-Learn] Non-fatal:', mlErr?.message);
-      }
-      // Auto-populate timeframe-aware BIS/Customs risk remarks for all shipments in uploaded containers
-      await backfillAllSalesClearanceRemarks({
-        shipmentFilter: { container: { $in: distinctUploadContainers } },
-      }).catch(() => null);
+      const postUploadTasks = Promise.all([
+        (async () => {
+          try {
+            const { learnFromUploadedOrUpdatedPlans } = await import('@/lib/loadingPlanMlEngine');
+            mlAutoLearn = await learnFromUploadedOrUpdatedPlans({
+              containerAliases: distinctUploadContainers,
+              sourceAction: `excel_plan_upload_${importMode || 'add'}`,
+            });
+          } catch (mlErr: any) {
+            console.warn('[Upload Plan Auto-Learn] Non-fatal:', mlErr?.message);
+          }
+        })(),
+        backfillAllSalesClearanceRemarks({
+          scope: 'shipments',
+          shipmentFilter: { container: { $in: distinctUploadContainers } },
+        }).catch(() => null),
+      ]);
+      await Promise.race([
+        postUploadTasks,
+        new Promise((resolve) => setTimeout(resolve, 6000)),
+      ]);
     }
 
     // JSONCargo API is NOT called during upload to preserve API quota and prevent timeouts.

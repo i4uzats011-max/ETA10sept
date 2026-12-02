@@ -112,7 +112,40 @@ export function extractPincode(address?: string, fallback: number = 110006): num
 }
 
 /**
- * Split an address into addr1 and addr2 for NIC portal character limits
+ * Official NIC E-Way Bill Standard UQC Unit Codes & Custom Unit -> 'OTH' Normalizer
+ */
+export const NIC_STANDARD_UQCS = new Set([
+  'BAG', 'BAL', 'BDL', 'BKL', 'BOU', 'BOX', 'BTL', 'BUN', 'CAN', 'CBM',
+  'CCM', 'CMS', 'CTN', 'DOZ', 'DRM', 'GGK', 'GMS', 'GRS', 'GYD', 'KGS',
+  'KLR', 'KME', 'LTR', 'MLT', 'MTR', 'MTS', 'NOS', 'OTH', 'PAC', 'PCS',
+  'PKT', 'PRS', 'QTL', 'ROL', 'SET', 'SQF', 'SQM', 'SQY', 'TBS', 'TGM',
+  'THD', 'TON', 'TUB', 'UGS', 'UNT', 'YDS',
+]);
+
+export function normalizeNicUqcUnit(rawUnit?: string, mappedUqc?: string): string {
+  const override = String(mappedUqc || '').trim().toUpperCase();
+  if (override && NIC_STANDARD_UQCS.has(override)) {
+    return override;
+  }
+  const u = String(rawUnit || '').trim().toUpperCase();
+  if (!u) return 'PCS';
+  if (u === 'KG' || u.includes('KILO')) return 'KGS';
+  if (u.includes('CARTON') || u === 'CTN' || u === 'CTNS') return 'CTN';
+  if (u === 'PC' || u.includes('PIECE')) return 'PCS';
+  if (u === 'PKT' || u.includes('PACKET')) return 'PKT';
+  if (u === 'ROL' || u.includes('ROLL')) return 'ROL';
+  if (u === 'BDL' || u.includes('BUNDLE')) return 'BDL';
+  if (u === 'BOX' || u === 'BOXES') return 'BOX';
+  if (u === 'BAG' || u === 'BAGS') return 'BAG';
+  if (u === 'SET' || u === 'SETS') return 'SET';
+  if (u === 'PAIR' || u === 'PAIRS') return 'PRS';
+  if (u === 'NO' || u === 'NOS' || u === 'NUMBER') return 'NOS';
+  if (NIC_STANDARD_UQCS.has(u)) return u;
+  return 'OTH';
+}
+
+/**
+ * Splits full invoice number cleanly
  */
 export function splitAddress(fullAddress?: string): { addr1: string; addr2: string; place: string } {
   if (!fullAddress || !fullAddress.trim()) {
@@ -211,17 +244,13 @@ export function convertBillToEWayEntry(bill: any): EWayBillEntryPayload {
       const desc = String(it.description || bill.commodity || 'COMMERCIAL GOODS').trim().slice(0, 100);
 
       const itUnit = String(it.unit || bill.billingUnit || 'CTN').trim().toUpperCase();
-      let qtyUnit = 'PCS';
-      if (itUnit.includes('KG')) qtyUnit = 'KGS';
-      else if (itUnit.includes('CTN') || itUnit.includes('CARTON')) qtyUnit = 'CTN';
-      else if (itUnit.includes('BOX')) qtyUnit = 'BOX';
-      else if (itUnit.includes('BAG')) qtyUnit = 'BAG';
-      else qtyUnit = 'PCS';
+      const qtyUnit = normalizeNicUqcUnit(itUnit, it.ewayUnit || bill.ewayUnit);
+      const customNote = !NIC_STANDARD_UQCS.has(itUnit) && itUnit !== qtyUnit ? `${desc} (${itUnit})` : 'Other';
 
       return {
         itemNo: it.itemNo || idx + 1,
         productName: desc,
-        productDesc: 'Other',
+        productDesc: String(customNote).slice(0, 100),
         hsnCode: rawHsn,
         quantity: itQty,
         qtyUnit,
@@ -240,18 +269,13 @@ export function convertBillToEWayEntry(bill: any): EWayBillEntryPayload {
     const desc = String(bill.commodity || 'COMMERCIAL GOODS').trim().slice(0, 100);
 
     const bUnit = String(bill.billingUnit || 'CTN').trim().toUpperCase();
-    let qtyUnit = 'PCS';
-    if (bUnit.includes('KG')) qtyUnit = 'KGS';
-    else if (bUnit.includes('CTN') || bUnit.includes('CARTON')) qtyUnit = 'CTN';
-    else if (bUnit.includes('BOX')) qtyUnit = 'BOX';
-    else if (bUnit.includes('BAG')) qtyUnit = 'BAG';
-    else qtyUnit = 'PCS';
+    const qtyUnit = normalizeNicUqcUnit(bUnit, bill.ewayUnit);
 
     itemList = [
       {
         itemNo: 1,
         productName: desc,
-        productDesc: 'Other',
+        productDesc: !NIC_STANDARD_UQCS.has(bUnit) && bUnit !== qtyUnit ? `${desc} (${bUnit})` : 'Other',
         hsnCode: rawHsn,
         quantity: itQty,
         qtyUnit,

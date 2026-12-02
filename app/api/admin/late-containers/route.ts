@@ -7,30 +7,40 @@ import { calculateDaysToDeliver, parseReceiptDate } from "@/lib/dateUtils";
 
 export const dynamic = "force-dynamic";
 
+let lateContainersCache: { data: any; cachedAt: number } | null = null;
+const LATE_CACHE_TTL_MS = 60_000;
+
 export async function GET(req: NextRequest) {
   if (!isStaffOrAdminAuthenticated(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   try {
+    const forceRefresh = new URL(req.url).searchParams.get('refresh') === '1';
+    if (!forceRefresh && lateContainersCache && Date.now() - lateContainersCache.cachedAt < LATE_CACHE_TTL_MS) {
+      return NextResponse.json(lateContainersCache.data);
+    }
+
     await connectToDatabase();
     const now = new Date();
 
-    // Fetch delivered container aliases/numbers to strictly exclude delivered cargo
-    const deliveredContainerDocs = await Container.find({ isDelivered: true })
-      .select('container containerNumber')
-      .lean();
+    // Fetch delivered containers & active shipments in parallel, projecting only lightweight fields
+    const [deliveredContainerDocs, allShipments] = await Promise.all([
+      Container.find({ isDelivered: true })
+        .select('container containerNumber')
+        .lean(),
+      Shipment.find({
+        isDelivered: { $ne: true },
+        status: { $nin: ['Delivered', 'delivered'] },
+      })
+        .select('receipt container containerNumber shippingLine commodity english date uploadedAt lastApiSync eta status mainMarka subMarka isDelivered')
+        .lean(),
+    ]);
     const deliveredSet = new Set<string>();
     deliveredContainerDocs.forEach((c: any) => {
       if (c.container) deliveredSet.add(c.container.trim().toLowerCase());
       if (c.containerNumber) deliveredSet.add(c.containerNumber.trim().toLowerCase());
     });
-
-    // Query strictly active, UNDELIVERED shipments (Zero data modification, read-only query)
-    const allShipments = await Shipment.find({
-      isDelivered: { $ne: true },
-      status: { $nin: ['Delivered', 'delivered'] },
-    }).lean();
 
     // LATE CONTAINER DETECTION (UNDELIVERED ONLY)
     // An active container/shipment is "late" if turnaround from receipt date to ETA > 45 days, or elapsed from receipt date > 45 days
@@ -77,14 +87,16 @@ export async function GET(req: NextRequest) {
     // API tracking is permanently stopped — needsSyncContainers is strictly empty
     const needsSyncContainers: any[] = [];
 
-    return NextResponse.json({
+    const responsePayload = {
       success: true,
       timestamp: now.toISOString(),
       lateContainers,
       lateCount: lateContainers.length,
       needsSyncContainers: [],
       needsSyncCount: 0,
-    });
+    };
+    lateContainersCache = { data: responsePayload, cachedAt: Date.now() };
+    return NextResponse.json(responsePayload);
   } catch (err: any) {
     return NextResponse.json({ error: err?.message || "Failed to compute late containers" }, { status: 500 });
   }

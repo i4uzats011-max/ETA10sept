@@ -5,7 +5,9 @@ import Shipment from '@/models/Shipment';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
 import { isSalesPersonOrHeadAuthenticated, isAdminAuthenticated } from '@/lib/auth';
 import { evaluateBalanceException, IBalanceExceptionEvaluation } from '@/lib/exceptionReport';
+import { getExceptionMlModelState, evaluateExceptionWithMl } from '@/lib/exceptionReportMl';
 import { parseMetricNumber } from '@/lib/metricUtils';
+import { toCanonicalWarehouse } from '@/lib/chinaWarehouseClient';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -16,13 +18,35 @@ let exceptionBaseCache: {
   cachedAt: number;
   base: {
     summary: any;
+    mlSummary: any;
+    mlModelMeta: any;
     containerSummaries: any[];
     allEvaluatedItems: any[];
+    allMlItems: any[];
+    markaRankings: any[];
     availableContainers: any[];
     availableWarehouses: string[];
   };
 } | null = null;
 const EXCEPTION_CACHE_TTL_MS = 45_000;
+
+function normalizeWarehouseLabel(rawWh: string): string {
+  const clean = String(rawWh || '').trim();
+  if (!clean) return 'RS-21';
+  const upper = clean.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (
+    upper === 'RS21' ||
+    upper === 'GZ' ||
+    upper === 'GUANGZHOU' ||
+    upper === 'AS14' ||
+    upper === 'YW' ||
+    upper === 'YIWU' ||
+    upper === 'YW55'
+  ) {
+    return toCanonicalWarehouse(clean);
+  }
+  return clean;
+}
 
 function sumReceiptItemsMetric(wh: any, field: 'quantity' | 'volume' | 'weight'): number {
   if (!wh || !Array.isArray(wh.items) || wh.items.length === 0) return 0;
@@ -72,17 +96,18 @@ export async function GET(req: NextRequest) {
         whQuery.warehouse = whRegex;
       }
 
-      const [containerDocs, shipments, whReceipts] = await Promise.all([
+      const [containerDocs, shipments, whReceipts, mlModelState] = await Promise.all([
         Container.find({})
           .select('container containerNumber shippingLine loadingDate eta destinationDate status planStatus isFinalized warehouse isDelivered')
           .sort({ loadingDate: -1, container: 1 })
           .lean(),
         Shipment.find(shipmentQuery)
-          .select('receipt receiptId container containerNumber warehouse date loadingDate quantity volume weight party mainMarka subMarka commodity english rate remarks')
+          .select('receipt receiptId container containerNumber warehouse date loadingDate quantity volume weight party mainMarka subMarka commodity english rate remarks status')
           .lean(),
         WarehouseReceipt.find(whQuery)
-          .select('receipt warehouse date quantity weight volume items party mainMarka subMarka commodity english salesPerson salesRate salesRemarks')
+          .select('receipt warehouse date quantity weight volume remainingQuantity remainingWeight remainingVolume status items party mainMarka subMarka commodity english salesPerson salesRate salesRemarks')
           .lean(),
+        getExceptionMlModelState(),
       ]);
 
     const containerMap = new Map<string, any>();
@@ -104,7 +129,18 @@ export async function GET(req: NextRequest) {
       }
     });
 
-    // 4. Aggregate ALL Shipments by (warehouse, receipt) so Load = total loaded across all containers
+    // 4. Aggregate ALL Shipments by (canonical warehouse, receipt) so Load = total loaded across all containers
+    interface IReceiptAllocation {
+      container: string;
+      containerNumber: string;
+      shippingLine: string;
+      loadingDate: string;
+      qty: number;
+      cbm: number;
+      weight: number;
+      status: string;
+    }
+
     interface IGroupedReceiptLoad {
       groupKey: string;
       receipt: string;
@@ -122,6 +158,7 @@ export async function GET(req: NextRequest) {
       shippingLines: string[];
       rates: string[];
       remarks: string[];
+      allocations: IReceiptAllocation[];
       whDoc?: any;
     }
 
@@ -139,12 +176,23 @@ export async function GET(req: NextRequest) {
         whMap.get(`${String(s.warehouse || '').toLowerCase().trim()}___${cleanR}`) ||
         whMap.get(cleanR);
 
-      const effectiveWarehouse = (whMatch?.warehouse || s.warehouse || cDoc?.warehouse || 'China Warehouse').trim();
+      const effectiveWarehouse = normalizeWarehouseLabel(whMatch?.warehouse || s.warehouse || cDoc?.warehouse || 'RS-21');
       const groupKey = `${effectiveWarehouse.toLowerCase()}___${cleanR}`;
 
       const sQty = Math.round(parseMetricNumber(s.quantity));
       const sCbm = parseMetricNumber(s.volume);
       const sWeight = parseMetricNumber(s.weight);
+
+      const allocEntry: IReceiptAllocation = {
+        container: cAlias,
+        containerNumber: cDoc?.containerNumber || s.containerNumber || '',
+        shippingLine: cDoc?.shippingLine || s.shippingLine || 'MSC',
+        loadingDate: s.loadingDate || cDoc?.loadingDate || s.date || '',
+        qty: sQty,
+        cbm: Number(sCbm.toFixed(3)),
+        weight: Number(sWeight.toFixed(2)),
+        status: s.status || cDoc?.status || 'Loaded',
+      };
 
       if (!groupedMap.has(groupKey)) {
         groupedMap.set(groupKey, {
@@ -164,6 +212,7 @@ export async function GET(req: NextRequest) {
           shippingLines: [cDoc?.shippingLine || s.shippingLine || 'MSC'],
           rates: s.rate ? [s.rate] : [],
           remarks: s.remarks ? [s.remarks] : [],
+          allocations: [allocEntry],
           whDoc: whMatch,
         });
       } else {
@@ -171,6 +220,7 @@ export async function GET(req: NextRequest) {
         existing.loadedQty += sQty;
         existing.loadedCbm = Number((existing.loadedCbm + sCbm).toFixed(3));
         existing.loadedWeight = Number((existing.loadedWeight + sWeight).toFixed(2));
+        existing.allocations.push(allocEntry);
         if (cAlias !== 'UNASSIGNED' && !existing.containers.includes(cAlias)) {
           existing.containers.push(cAlias);
         }
@@ -192,7 +242,7 @@ export async function GET(req: NextRequest) {
         const rNum = (wh.receipt || '').trim();
         if (!rNum) continue;
         const cleanR = rNum.toUpperCase();
-        const effectiveWarehouse = (wh.warehouse || 'China Warehouse').trim();
+        const effectiveWarehouse = normalizeWarehouseLabel(wh.warehouse || 'RS-21');
         const groupKey = `${effectiveWarehouse.toLowerCase()}___${cleanR}`;
         if (!groupedMap.has(groupKey)) {
           groupedMap.set(groupKey, {
@@ -212,6 +262,7 @@ export async function GET(req: NextRequest) {
             shippingLines: [],
             rates: [],
             remarks: [],
+            allocations: [],
             whDoc: wh,
           });
         }
@@ -223,6 +274,24 @@ export async function GET(req: NextRequest) {
     //    r-ctn - ctn = b ctn
     //    r-weight - weight = b weight
     const allEvaluatedItems: any[] = [];
+    const allMlItems: any[] = [];
+    const markaStatsMap = new Map<string, {
+      marka: string;
+      subMarkas: Set<string>;
+      partyNames: Set<string>;
+      warehouses: Set<string>;
+      totalReceipts: number;
+      exceptionCount: number;
+      zeroExceptionCount: number;
+      overclaimCount: number;
+      densityAnomalyCount: number;
+      criticalCount: number;
+      totalCtnGap: number;
+      totalCbmGap: number;
+      totalWtGap: number;
+      maxSeverityScore: number;
+      sampleReceipts: Array<{ receipt: string; container: string; mlTraceType: string; mlSeverityScore: number; bCtn: number; bCbm: number; bWeight: number }>;
+    }>();
     const containerStatsMap = new Map<string, {
       totalItems: number;
       mismatchCount: number;
@@ -329,13 +398,106 @@ export async function GET(req: NextRequest) {
       overallLoadedWeight = Number((overallLoadedWeight + evalResult.weight.loaded).toFixed(2));
       overallBalanceWeight = Number((overallBalanceWeight + evalResult.weight.balance).toFixed(2));
 
-      if (!evalResult.hasException) {
-        continue;
+      const whRemQty = wh
+        ? (wh.remainingQuantity !== undefined && wh.remainingQuantity !== null && wh.remainingQuantity !== ''
+            ? Math.max(0, Math.round(parseMetricNumber(wh.remainingQuantity)))
+            : Math.max(0, evalResult.ctn.balance))
+        : 0;
+      const whRemCbm = wh
+        ? (wh.remainingVolume !== undefined && wh.remainingVolume !== null && wh.remainingVolume !== ''
+            ? Math.max(0, Number(parseMetricNumber(wh.remainingVolume).toFixed(3)))
+            : Math.max(0, evalResult.cbm.balance))
+        : 0;
+      const whRemWeight = wh
+        ? (wh.remainingWeight !== undefined && wh.remainingWeight !== null && wh.remainingWeight !== ''
+            ? Math.max(0, Number(parseMetricNumber(wh.remainingWeight).toFixed(2)))
+            : Math.max(0, evalResult.weight.balance))
+        : 0;
+
+      const isFullyLoaded =
+        item.loadedQty > 0 &&
+        ((evalResult.ctn.received > 0 && item.loadedQty >= evalResult.ctn.received) || whRemQty === 0);
+      const isPartiallyLoaded = item.loadedQty > 0 && !isFullyLoaded;
+      const loadState = isFullyLoaded ? 'FULLY_LOADED' : isPartiallyLoaded ? 'PARTLY_LOADED' : 'UNLOADED';
+
+      const whRemaining = {
+        qty: whRemQty,
+        cbm: whRemCbm,
+        weight: whRemWeight,
+        status: wh?.status || (whRemQty > 0 ? 'In Stock' : 'Loaded Out'),
+      };
+
+      const accountedTotal = {
+        ctn: item.loadedQty + whRemQty,
+        cbm: Number((item.loadedCbm + whRemCbm).toFixed(3)),
+        weight: Number((item.loadedWeight + whRemWeight).toFixed(2)),
+      };
+
+      const mlInsight = evaluateExceptionWithMl({
+        evalResult,
+        warehouse: item.warehouse || wh?.warehouse || 'RS-21',
+        isFullyLoaded,
+        isPartiallyLoaded,
+        whRemaining,
+        modelState: mlModelState,
+      });
+
+      // Track customer statistics by Marka (Customer identity = Marka)
+      const rawMarka = String(item.mainMarka || wh?.mainMarka || '').trim();
+      const rawSubMarka = String(item.subMarka || wh?.subMarka || '').trim();
+      const markaDisplay = rawMarka && rawMarka !== '—' && rawMarka !== '-' ? rawMarka : (item.party || wh?.party || 'UNMARKED').trim() || 'UNMARKED';
+      const markaKey = markaDisplay.toUpperCase();
+      if (!markaStatsMap.has(markaKey)) {
+        markaStatsMap.set(markaKey, {
+          marka: markaDisplay,
+          subMarkas: new Set<string>(),
+          partyNames: new Set<string>(),
+          warehouses: new Set<string>(),
+          totalReceipts: 0,
+          exceptionCount: 0,
+          zeroExceptionCount: 0,
+          overclaimCount: 0,
+          densityAnomalyCount: 0,
+          criticalCount: 0,
+          totalCtnGap: 0,
+          totalCbmGap: 0,
+          totalWtGap: 0,
+          maxSeverityScore: 0,
+          sampleReceipts: [],
+        });
+      }
+      const mStat = markaStatsMap.get(markaKey)!;
+      mStat.totalReceipts += 1;
+      if (rawSubMarka && rawSubMarka !== '—' && rawSubMarka !== '-') mStat.subMarkas.add(rawSubMarka);
+      if (item.party || wh?.party) mStat.partyNames.add(String(item.party || wh?.party).trim());
+      if (item.warehouse) mStat.warehouses.add(item.warehouse);
+
+      if (evalResult.hasException || mlInsight.mlInjectedAnomaly) {
+        mStat.exceptionCount += 1;
+        if (evalResult.hasException) mStat.zeroExceptionCount += 1;
+        if (mlInsight.mlTraceType === 'SUPPLIER_OVERCLAIM_SUSPECT') mStat.overclaimCount += 1;
+        if (mlInsight.mlTraceType === 'DENSITY_RATIO_ANOMALY') mStat.densityAnomalyCount += 1;
+        if (mlInsight.mlPriority === 'CRITICAL') mStat.criticalCount += 1;
+        mStat.totalCtnGap += Math.abs(evalResult.ctn.balance);
+        mStat.totalCbmGap = Number((mStat.totalCbmGap + Math.abs(evalResult.cbm.balance)).toFixed(3));
+        mStat.totalWtGap = Number((mStat.totalWtGap + Math.abs(evalResult.weight.balance)).toFixed(2));
+        if (mlInsight.mlSeverityScore > mStat.maxSeverityScore) mStat.maxSeverityScore = mlInsight.mlSeverityScore;
+        if (mStat.sampleReceipts.length < 5) {
+          mStat.sampleReceipts.push({
+            receipt: item.receipt,
+            container: item.containers.length > 0 ? item.containers.join(', ') : 'IN WAREHOUSE',
+            mlTraceType: mlInsight.mlTraceType,
+            mlSeverityScore: mlInsight.mlSeverityScore,
+            bCtn: evalResult.ctn.balance,
+            bCbm: evalResult.cbm.balance,
+            bWeight: evalResult.weight.balance,
+          });
+        }
       }
 
-      // Count category globally for matched filter scope
-      globalCategoryCounts[evalResult.category] = (globalCategoryCounts[evalResult.category] || 0) + 1;
-      globalCategoryCounts[evalResult.categoryGroup] = (globalCategoryCounts[evalResult.categoryGroup] || 0) + 1;
+      if (!evalResult.hasException && !mlInsight.mlInjectedAnomaly) {
+        continue;
+      }
 
       const primaryContainer =
         selectedContainerUpper && itemContainers.includes(selectedContainerUpper)
@@ -343,7 +505,7 @@ export async function GET(req: NextRequest) {
           : itemContainers[0];
       const cDoc = containerMap.get(primaryContainer);
 
-      allEvaluatedItems.push({
+      const builtItem = {
         id: groupKey,
         container: item.containers.length > 0 ? item.containers.join(', ') : 'IN WAREHOUSE',
         primaryContainer,
@@ -353,7 +515,7 @@ export async function GET(req: NextRequest) {
         isFinalized: Boolean(cDoc?.isFinalized),
         planStatus: cDoc?.planStatus || (cDoc?.containerNumber ? 'Finalized' : 'Planning'),
         receipt: item.receipt,
-        warehouse: item.warehouse || wh?.warehouse || 'China Warehouse',
+        warehouse: item.warehouse || wh?.warehouse || 'RS-21',
         loadingDate: item.loadingDate || cDoc?.loadingDate || wh?.date || '',
         party: item.party || wh?.party || 'General Party',
         mainMarka: item.mainMarka || wh?.mainMarka || '—',
@@ -362,6 +524,11 @@ export async function GET(req: NextRequest) {
         salesPerson: wh?.salesPerson || '',
         salesRate: wh?.salesRate || (item.rates.length > 0 ? item.rates[0] : ''),
         salesRemarks: wh?.salesRemarks || (item.remarks.length > 0 ? item.remarks[0] : ''),
+        loadState,
+        allocations: item.allocations,
+        whRemaining,
+        accountedTotal,
+        mlInsight,
         // CTN (r-ctn - ctn = b ctn)
         rCtn: evalResult.ctn.received,
         lCtn: evalResult.ctn.loaded,
@@ -387,13 +554,32 @@ export async function GET(req: NextRequest) {
         weightDiff: evalResult.weight.balance,
         isWeightZero: evalResult.weight.isZero,
         // Exception details
-        hasZeroException: true,
-        category: evalResult.category,
-        categoryLabel: evalResult.categoryLabel,
-        categoryGroup: evalResult.categoryGroup,
-        summary: evalResult.summary,
+        hasZeroException: evalResult.hasException,
+        hasMlInjectedAnomaly: mlInsight.mlInjectedAnomaly,
+        category: evalResult.hasException ? evalResult.category : mlInsight.mlTraceType,
+        categoryLabel: evalResult.hasException
+          ? evalResult.categoryLabel
+          : mlInsight.mlTraceType === 'SUPPLIER_OVERCLAIM_SUSPECT'
+          ? 'ML: Customer Over-Claim Suspect'
+          : 'ML: Volumetric Density Drift',
+        categoryGroup: evalResult.hasException ? evalResult.categoryGroup : 'ML_ANOMALY',
+        summary: evalResult.hasException ? evalResult.summary : mlInsight.mlProbableCause,
         hasDiscrepancy: true,
-      });
+      };
+
+      // Inject ALL ML-flagged + Standard exceptions into the new ML Anomaly tab
+      allMlItems.push(builtItem);
+
+      // Keep the Existing Exception Report strictly on the existing balance formula (evalResult.hasException)
+      if (!evalResult.hasException) {
+        continue;
+      }
+
+      // Count category globally for matched filter scope
+      globalCategoryCounts[evalResult.category] = (globalCategoryCounts[evalResult.category] || 0) + 1;
+      globalCategoryCounts[evalResult.categoryGroup] = (globalCategoryCounts[evalResult.categoryGroup] || 0) + 1;
+
+      allEvaluatedItems.push(builtItem);
     }
 
       // Build container summary list
@@ -445,12 +631,74 @@ export async function GET(req: NextRequest) {
       const availableWarehouses = Array.from(
         new Set(
           [
-            ...containerDocs.map((c) => c.warehouse).filter(Boolean),
-            ...shipments.map((s) => s.warehouse).filter(Boolean),
-            ...whReceipts.map((w) => w.warehouse).filter(Boolean),
+            ...containerDocs.map((c) => normalizeWarehouseLabel(c.warehouse)).filter(Boolean),
+            ...shipments.map((s) => normalizeWarehouseLabel(s.warehouse)).filter(Boolean),
+            ...whReceipts.map((w) => normalizeWarehouseLabel(w.warehouse)).filter(Boolean),
           ]
         )
       );
+
+      // Sort ML anomalies by Severity Score (CRITICAL -> HIGH -> MEDIUM)
+      allMlItems.sort((a, b) => (b.mlInsight?.mlSeverityScore || 0) - (a.mlInsight?.mlSeverityScore || 0));
+
+      // Build Customer Marka Anomaly Ranking (Customer identified by Marka)
+      const markaRankings = Array.from(markaStatsMap.values())
+        .filter((m) => m.exceptionCount > 0)
+        .map((m) => {
+          const anomalyRatePct = m.totalReceipts > 0 ? Math.round((m.exceptionCount / m.totalReceipts) * 100) : 0;
+          const riskScore =
+            m.exceptionCount * 16 +
+            m.overclaimCount * 28 +
+            m.criticalCount * 20 +
+            m.densityAnomalyCount * 12;
+          const riskTier =
+            riskScore >= 100 || m.overclaimCount >= 2 || m.exceptionCount >= 6
+              ? 'HIGH_RISK'
+              : riskScore >= 45 || m.exceptionCount >= 3
+              ? 'WATCHLIST'
+              : 'MONITOR';
+          return {
+            marka: m.marka,
+            subMarkas: Array.from(m.subMarkas).slice(0, 6),
+            partyNames: Array.from(m.partyNames).slice(0, 4),
+            warehouses: Array.from(m.warehouses),
+            totalReceipts: m.totalReceipts,
+            exceptionCount: m.exceptionCount,
+            zeroExceptionCount: m.zeroExceptionCount,
+            overclaimCount: m.overclaimCount,
+            densityAnomalyCount: m.densityAnomalyCount,
+            criticalCount: m.criticalCount,
+            anomalyRatePct,
+            totalCtnGap: m.totalCtnGap,
+            totalCbmGap: m.totalCbmGap,
+            totalWtGap: m.totalWtGap,
+            maxSeverityScore: m.maxSeverityScore,
+            riskScore,
+            riskTier,
+            sampleReceipts: m.sampleReceipts,
+          };
+        })
+        .sort((a, b) => b.riskScore - a.riskScore || b.exceptionCount - a.exceptionCount)
+        .slice(0, 120);
+
+      const mlSummary = {
+        totalMlFlagged: allMlItems.length,
+        mlInjectedOnlyCount: allMlItems.filter((i) => i.hasMlInjectedAnomaly && !i.hasZeroException).length,
+        overclaimSuspectCount: allMlItems.filter((i) => i.mlInsight?.mlTraceType === 'SUPPLIER_OVERCLAIM_SUSPECT').length,
+        criticalPriorityCount: allMlItems.filter((i) => i.mlInsight?.mlPriority === 'CRITICAL').length,
+        highRiskMarkasCount: markaRankings.filter((m) => m.riskTier === 'HIGH_RISK').length,
+        flaggedMarkasTotal: markaRankings.length,
+      };
+
+      const mlModelMeta = {
+        version: mlModelState?.version || 'ml-exc-v1.0',
+        trainedAt: mlModelState?.trainedAt || null,
+        trainedSource: mlModelState?.trainedSource || 'sunday_weekly_cron',
+        sampleCount: mlModelState?.sampleCount || 0,
+        globalMedianKgPerCbm: mlModelState?.globalMedianKgPerCbm || 280,
+        globalMedianCbmPerCtn: mlModelState?.globalMedianCbmPerCtn || 0.09,
+        tuneSchedule: 'Weekly (Every Sunday IST)',
+      };
 
       const matchedTotal = Math.max(0, groupedMap.size - allEvaluatedItems.length);
 
@@ -473,8 +721,12 @@ export async function GET(req: NextRequest) {
           netWeightDiff: overallBalanceWeight,
           categoryCounts: globalCategoryCounts,
         },
+        mlSummary,
+        mlModelMeta,
         containerSummaries,
         allEvaluatedItems,
+        allMlItems,
+        markaRankings,
         availableContainers,
         availableWarehouses,
       };
@@ -485,11 +737,14 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({
         success: true,
         summary: baseData.summary,
+        mlSummary: baseData.mlSummary,
       });
     }
 
     // Filter mismatch items by Category & Search Query cleanly from cached/computed base
     let filteredItems = baseData.allEvaluatedItems;
+    let filteredMlItems = baseData.allMlItems;
+    let filteredMarkaRankings = baseData.markaRankings;
 
     if (selectedCategory !== 'ALL') {
       const selectedList = selectedCategory
@@ -506,18 +761,28 @@ export async function GET(req: NextRequest) {
     }
 
     if (searchQuery) {
-      filteredItems = filteredItems.filter((i) => {
-        return (
-          (i.receipt && i.receipt.toLowerCase().includes(searchQuery)) ||
-          (i.container && i.container.toLowerCase().includes(searchQuery)) ||
-          (i.containerNumber && i.containerNumber.toLowerCase().includes(searchQuery)) ||
-          (i.party && i.party.toLowerCase().includes(searchQuery)) ||
-          (i.mainMarka && i.mainMarka.toLowerCase().includes(searchQuery)) ||
-          (i.subMarka && i.subMarka.toLowerCase().includes(searchQuery)) ||
-          (i.commodity && i.commodity.toLowerCase().includes(searchQuery)) ||
-          (i.salesPerson && i.salesPerson.toLowerCase().includes(searchQuery))
-        );
-      });
+      const matchesSearch = (i: any) =>
+        String(i.receipt || '').toLowerCase().includes(searchQuery) ||
+        String(i.container || '').toLowerCase().includes(searchQuery) ||
+        String(i.containerNumber || '').toLowerCase().includes(searchQuery) ||
+        String(i.warehouse || '').toLowerCase().includes(searchQuery) ||
+        String(i.shippingLine || '').toLowerCase().includes(searchQuery) ||
+        String(i.party || '').toLowerCase().includes(searchQuery) ||
+        String(i.mainMarka || '').toLowerCase().includes(searchQuery) ||
+        String(i.subMarka || '').toLowerCase().includes(searchQuery) ||
+        String(i.commodity || '').toLowerCase().includes(searchQuery) ||
+        String(i.salesPerson || '').toLowerCase().includes(searchQuery) ||
+        String(i.categoryLabel || '').toLowerCase().includes(searchQuery);
+
+      filteredItems = filteredItems.filter(matchesSearch);
+      filteredMlItems = filteredMlItems.filter(matchesSearch);
+      filteredMarkaRankings = filteredMarkaRankings.filter(
+        (m) =>
+          String(m.marka || '').toLowerCase().includes(searchQuery) ||
+          m.subMarkas.some((sm: string) => String(sm).toLowerCase().includes(searchQuery)) ||
+          m.partyNames.some((p: string) => String(p).toLowerCase().includes(searchQuery)) ||
+          m.sampleReceipts.some((sr: any) => String(sr.receipt || '').toLowerCase().includes(searchQuery))
+      );
     }
 
     return NextResponse.json({
@@ -526,8 +791,12 @@ export async function GET(req: NextRequest) {
         ...baseData.summary,
         filteredMismatches: filteredItems.length,
       },
+      mlSummary: baseData.mlSummary,
+      mlModelMeta: baseData.mlModelMeta,
       containerSummaries: baseData.containerSummaries,
       items: filteredItems,
+      mlItems: filteredMlItems,
+      markaRankings: filteredMarkaRankings,
       availableContainers: baseData.availableContainers,
       availableWarehouses: baseData.availableWarehouses,
     });

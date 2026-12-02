@@ -73,6 +73,7 @@ export interface FormLineItem {
   hsnCode: string;
   quantity: number;
   unit: string;
+  ewayUnit?: string;
   rate: number;
   amount: number;
 }
@@ -399,6 +400,9 @@ export default function BillerPortalPage() {
   const [lineHsn, setLineHsn] = useState('39269099');
   const [lineQuantity, setLineQuantity] = useState('');
   const [lineUnit, setLineUnit] = useState('PCS');
+  const [isCustomUnit, setIsCustomUnit] = useState(false);
+  const [customUnitName, setCustomUnitName] = useState('');
+  const [ewayUnitMap, setEwayUnitMap] = useState('OTH');
   const [lineRate, setLineRate] = useState('');
   const [lineAmount, setLineAmount] = useState<string>('');
   const [shipmentTotalCbm, setShipmentTotalCbm] = useState<number>(0);
@@ -1217,8 +1221,17 @@ export default function BillerPortalPage() {
 
   // Unit Selection Handler: Auto-fills quantity and keeps it alterable/editable
   const handleSelectUnit = (unit: string) => {
-    setLineUnit(unit);
     const u = unit.toUpperCase();
+    if (u === 'CUSTOM') {
+      setIsCustomUnit(true);
+      const customVal = customUnitName.trim().toUpperCase();
+      setLineUnit(customVal || 'OTH');
+      if (!ewayUnitMap) setEwayUnitMap('OTH');
+      return;
+    }
+    setIsCustomUnit(false);
+    setLineUnit(unit);
+    setEwayUnitMap(u.includes('KG') ? 'KGS' : u.includes('CTN') ? 'CTN' : 'PCS');
     if (u === 'PCS') {
       const q = currentBasePcs > 0 ? String(currentBasePcs) : (parseFloat(totalCartons) ? String(parseFloat(totalCartons) * 10) : lineQuantity);
       setLineQuantity(q);
@@ -2358,13 +2371,19 @@ export default function BillerPortalPage() {
       return;
     }
 
+    const effectiveUnit = (isCustomUnit ? (customUnitName.trim().toUpperCase() || 'OTH') : lineUnit.trim().toUpperCase()) || 'PCS';
+    const effectiveEwayUnit = isCustomUnit
+      ? (ewayUnitMap || 'OTH')
+      : (effectiveUnit === 'KGS' || effectiveUnit === 'KG' ? 'KGS' : effectiveUnit === 'CTN' ? 'CTN' : 'PCS');
+
     const amt = Number((qty * r).toFixed(2));
     const newItem: FormLineItem = {
       itemNo: invoiceItems.length + 1,
       description: lineDescription.trim(),
       hsnCode: finalHsn,
       quantity: qty,
-      unit: lineUnit.trim().toUpperCase() || 'PCS',
+      unit: effectiveUnit,
+      ewayUnit: effectiveEwayUnit,
       rate: r,
       amount: amt,
     };
@@ -3519,7 +3538,8 @@ export default function BillerPortalPage() {
         receipt: finalReceiptNo,
         hsnCode: (finalItems[0]?.hsnCode || lineHsn || hsnCode || '39269099').trim(),
         igst: finalIgstRate,
-        billingUnit: finalItems[0]?.unit || lineUnit || billingUnit || 'PCS',
+        billingUnit: finalItems[0]?.unit || (isCustomUnit ? (customUnitName.trim().toUpperCase() || 'OTH') : lineUnit) || billingUnit || 'PCS',
+        ewayUnit: finalItems[0]?.ewayUnit || (isCustomUnit ? (ewayUnitMap || 'OTH') : undefined),
         totalCartons: parseFloat(totalCartons) || (finalItems.find((i) => i.unit.includes('CTN'))?.quantity || 0),
         quantityPcs: parseFloat(quantityPcs) || finalItems.filter((i) => i.unit.includes('PC')).reduce((s, i) => s + i.quantity, 0),
         quantityKg: parseFloat(quantityKg) || finalItems.filter((i) => i.unit.includes('KG')).reduce((s, i) => s + i.quantity, 0),
@@ -4017,6 +4037,7 @@ export default function BillerPortalPage() {
   // Open E-Way Bill Modal with current active form or selected bill data
   const openEWayBillModalWithCurrentData = (tab?: 'json_upload' | 'manage_ewb' | React.MouseEvent) => {
     const effectiveTab = typeof tab === 'string' ? tab : 'json_upload';
+    const effectiveUnit = (isCustomUnit ? (customUnitName.trim().toUpperCase() || 'OTH') : lineUnit.trim().toUpperCase()) || 'PCS';
     setEWayModalTab(effectiveTab);
     setEWayGeneratorTargetBill({
       billNumber: formBillNumber || receiptNo || 'INV-001',
@@ -4037,7 +4058,13 @@ export default function BillerPortalPage() {
       cgstAmount: isDeliveryInDelhi ? (calculatedTotalAmt - invoiceTaxableTotal) / 2 : 0,
       sgstAmount: isDeliveryInDelhi ? (calculatedTotalAmt - invoiceTaxableTotal) / 2 : 0,
       igstAmount: !isDeliveryInDelhi ? (calculatedTotalAmt - invoiceTaxableTotal) : 0,
+      billingUnit: invoiceItems[0]?.unit || effectiveUnit,
+      ewayUnit: invoiceItems[0]?.ewayUnit || (isCustomUnit ? (ewayUnitMap || 'OTH') : undefined),
       totalCartons: Number(totalCartons) || 1,
+      quantityPcs: Number(quantityPcs) || 0,
+      quantityKg: Number(quantityKg) || 0,
+      rate: parseFloat(lineRate) || 0,
+      igst: igstRate,
       commodity: commodity || lineDescription,
       hsnCode: hsnCode || lineHsn,
       vehicleNumber: formVehicleNumber,
@@ -5695,20 +5722,22 @@ export default function BillerPortalPage() {
                       />
                     </div>
 
-                    {/* Unit Selector Pills (PCS / KG / CTN) */}
+                    {/* Unit Selector Pills (PCS / KG / CTN / CUSTOM) */}
                     <div className="sm:col-span-2">
                       <label className="text-[11px] font-bold text-slate-300 flex items-center justify-between mb-1">
                         <span>Unit *</span>
-                        <span className="text-[10px] text-cyan-400">Unit Type</span>
+                        <span className="text-[10px] text-cyan-400">
+                          {isCustomUnit ? `E-Way UQC: ${ewayUnitMap}` : 'Unit Type'}
+                        </span>
                       </label>
-                      <div className="grid grid-cols-3 gap-1">
+                      <div className="grid grid-cols-4 gap-1">
                         {(['PCS', 'KGS', 'CTN'] as const).map((u) => (
                           <button
                             key={u}
                             type="button"
                             onClick={() => handleSelectUnit(u)}
-                            className={`py-2 px-1 rounded-xl text-xs font-black transition flex items-center justify-center ${
-                              lineUnit.toUpperCase() === u
+                            className={`py-2 px-1 rounded-xl text-[11px] font-black transition flex items-center justify-center ${
+                              !isCustomUnit && lineUnit.toUpperCase() === u
                                 ? 'bg-cyan-500 text-slate-950 shadow-md shadow-cyan-500/20'
                                 : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
                             }`}
@@ -5716,7 +5745,55 @@ export default function BillerPortalPage() {
                             {u === 'PCS' ? 'PCS' : u === 'KGS' ? 'KG' : 'CTN'}
                           </button>
                         ))}
+                        <button
+                          type="button"
+                          onClick={() => handleSelectUnit('CUSTOM')}
+                          className={`py-2 px-1 rounded-xl text-[10px] font-black transition flex items-center justify-center ${
+                            isCustomUnit
+                              ? 'bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
+                              : 'bg-slate-900 text-amber-300 hover:text-white border border-amber-500/40'
+                          }`}
+                          title="Enter custom unit (maps cleanly to NIC OTH/selected UQC)"
+                        >
+                          +CUST
+                        </button>
                       </div>
+
+                      {isCustomUnit && (
+                        <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                          <input
+                            type="text"
+                            maxLength={12}
+                            value={customUnitName}
+                            onChange={(e) => {
+                              const val = e.target.value.toUpperCase();
+                              setCustomUnitName(val);
+                              setLineUnit(val.trim() || 'OTH');
+                            }}
+                            placeholder="Unit e.g. ROLL, BAG"
+                            className="px-2 py-1.5 bg-slate-900 border border-amber-500/60 rounded-lg text-[11px] text-amber-200 font-bold uppercase focus:outline-none focus:ring-1 focus:ring-amber-400"
+                          />
+                          <select
+                            value={ewayUnitMap}
+                            onChange={(e) => setEwayUnitMap(e.target.value)}
+                            title="NIC E-Way Bill Standard UQC (defaults to OTH - Others)"
+                            className="px-1.5 py-1.5 bg-slate-900 border border-cyan-500/50 rounded-lg text-[10px] text-cyan-200 font-bold focus:outline-none"
+                          >
+                            <option value="OTH">E-Way: OTH (Others)</option>
+                            <option value="PCS">E-Way: PCS</option>
+                            <option value="KGS">E-Way: KGS</option>
+                            <option value="CTN">E-Way: CTN</option>
+                            <option value="NOS">E-Way: NOS</option>
+                            <option value="BOX">E-Way: BOX</option>
+                            <option value="BAG">E-Way: BAG</option>
+                            <option value="SET">E-Way: SET</option>
+                            <option value="PKT">E-Way: PKT</option>
+                            <option value="MTR">E-Way: MTR</option>
+                            <option value="LTR">E-Way: LTR</option>
+                            <option value="ROL">E-Way: ROL</option>
+                          </select>
+                        </div>
+                      )}
                     </div>
 
                     {/* Quantity (Auto-filled on unit select, completely alterable) */}
@@ -7413,6 +7490,26 @@ export default function BillerPortalPage() {
                         </span>
                       </button>
                     )}
+
+                    {/* Official NIC E-Way Bill API Studio (Mobile) */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setEWayGeneratorTargetBill(b);
+                        setShowEWayGeneratorModal(true);
+                      }}
+                      className={`py-2 px-2.5 rounded-xl border text-xs font-black transition flex items-center justify-center space-x-1 touch-manipulation active:scale-95 ${
+                        b.eWayBillNo
+                          ? 'bg-cyan-950/80 border-cyan-500/60 text-cyan-300 hover:bg-cyan-900'
+                          : 'bg-amber-500/20 border-amber-500/50 text-amber-300 hover:bg-amber-500/30'
+                      }`}
+                      title={b.eWayBillNo ? 'Manage E-Way Bill via Official NIC API' : 'Generate E-Way Bill via Official NIC API'}
+                    >
+                      <Zap className="w-3.5 h-3.5 fill-current" />
+                      <span>{b.eWayBillNo ? 'API Manage' : 'API E-Way'}</span>
+                    </button>
 
                     {/* Generate / Manage E-Way Bill */}
                     <button

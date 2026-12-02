@@ -559,8 +559,12 @@ export default function EWayBillGeneratorModal({
         const data = await res.json();
         if (data.credentials && data.credentials.length > 0) {
           setSavedProfiles(data.credentials);
-          const def = data.credentials.find((c: any) => c.isDefault) || data.credentials[0];
-          if (def && !selectedProfileId) {
+          const sellerGstinUpper = String(billData?.sellerGstin || '').trim().toUpperCase();
+          const sellerMatch = sellerGstinUpper
+            ? data.credentials.find((c: any) => String(c.gstin || '').trim().toUpperCase() === sellerGstinUpper)
+            : null;
+          const def = sellerMatch || data.credentials.find((c: any) => c.isDefault) || data.credentials[0];
+          if (def && (!selectedProfileId || sellerMatch)) {
             applyProfile(def);
           }
         }
@@ -1143,8 +1147,8 @@ export default function EWayBillGeneratorModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-2.5 sm:p-5 bg-black/85 backdrop-blur-md animate-in fade-in duration-200 overflow-y-auto">
-      <div className="bg-slate-900 border-2 border-amber-500/60 rounded-3xl max-w-3xl w-full shadow-2xl overflow-hidden flex flex-col my-auto max-h-[94vh]">
+    <div className="fixed inset-0 z-[100] flex items-center justify-center p-2 sm:p-5 bg-black/85 backdrop-blur-md animate-in fade-in duration-200 overflow-y-auto overscroll-contain">
+      <div className="bg-slate-900 border-2 border-amber-500/60 rounded-2xl sm:rounded-3xl max-w-3xl w-full shadow-2xl overflow-hidden flex flex-col my-auto max-h-[92dvh]">
         {/* Sticky Header */}
         <div className="p-4 sm:p-5 border-b border-slate-800 bg-slate-950/90 flex items-center justify-between flex-shrink-0">
           <div className="flex items-center space-x-3">
@@ -1490,7 +1494,7 @@ export default function EWayBillGeneratorModal({
                   type="button"
                   disabled={isValidating || !parsedJsonPayload}
                   onClick={() => handlePreValidate(parsedJsonPayload)}
-                  className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 text-slate-200 text-xs font-bold transition flex items-center justify-center space-x-1.5"
+                  className="w-full sm:w-auto min-h-[42px] px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 text-slate-200 text-xs font-bold transition touch-manipulation flex items-center justify-center space-x-1.5"
                 >
                   <ShieldCheck className="w-4 h-4 text-emerald-400" />
                   <span>{isValidating ? 'Checking Schema...' : '🔍 Pre-Validate JSON (0 Credits Free)'}</span>
@@ -1500,7 +1504,7 @@ export default function EWayBillGeneratorModal({
                   type="button"
                   disabled={isGenerating || !parsedJsonPayload}
                   onClick={() => handleGenerateOfficialEwb(parsedJsonPayload)}
-                  className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 disabled:opacity-40 text-slate-950 text-xs font-black transition shadow-lg shadow-amber-500/20 flex items-center justify-center space-x-2"
+                  className="w-full sm:w-auto min-h-[42px] px-6 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 disabled:opacity-40 text-slate-950 text-xs font-black transition touch-manipulation shadow-lg shadow-amber-500/20 flex items-center justify-center space-x-2"
                 >
                   <Zap className="w-4 h-4 fill-current text-slate-950" />
                   <span>{isGenerating ? 'Generating E-Way Bill...' : '⚡ Generate E-Way Bill from JSON'}</span>

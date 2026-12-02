@@ -6,6 +6,7 @@ import { fetchAndStoreTradeNews } from '@/lib/tradeNewsService';
 import { recordDailyEtaTrainingSnapshots } from '@/lib/etaPredictionModel';
 import { detectFeatureDriftAndAutoRetrain } from '@/lib/loadingPlanMlEngine';
 import { checkSundayCustomsSchedule } from '@/lib/schedulePolicy';
+import { tuneExceptionReportMlModel } from '@/lib/exceptionReportMl';
 import LoadingPlanModelState from '@/models/LoadingPlanModelState';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
 import Shipment from '@/models/Shipment';
@@ -158,6 +159,17 @@ async function handleNewsSync(req: NextRequest) {
           )
         : { skipped: true, reason: 'Elapsed time guard' };
 
+    const exceptionMlResult =
+      Date.now() - startedAt < 46000
+        ? await withTimeout(
+            tuneExceptionReportMlModel({ trainedSource: 'sunday_weekly_cron' }).catch((e) => ({
+              error: e?.message || 'Exception ML calibration skipped',
+            })),
+            8000,
+            { error: 'Exception ML step skipped (time guard)' }
+          )
+        : { skipped: true, reason: 'Elapsed time guard' };
+
     const durationMs = Date.now() - startedAt;
     const processedTotal = (warehouseSync.warehouseProcessed || 0) + (oneTimeShipmentSync.shipmentProcessed || 0);
     const updatedTotal = (warehouseSync.warehouseUpdated || 0) + (oneTimeShipmentSync.shipmentUpdated || 0);
@@ -199,6 +211,7 @@ async function handleNewsSync(req: NextRequest) {
       oneTimeShipmentSync,
       mlSnapshots: mlSnapshotResult,
       loadingPlanDrift: lpDriftResult,
+      exceptionMlResult,
       durationMs,
       timestamp: new Date().toISOString(),
     });

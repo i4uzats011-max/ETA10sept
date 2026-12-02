@@ -20,6 +20,7 @@ import {
 import { ensureAutomationTimerRunning } from '@/lib/ewayBillAutomationAgent';
 import { recordEditLog } from '@/lib/auditLog';
 import { getStateCode } from '@/lib/states';
+import { normalizeNicUqcUnit } from '@/lib/ewayBillJson';
 
 export const dynamic = 'force-dynamic';
 
@@ -292,7 +293,7 @@ export async function POST(req: NextRequest) {
               productDesc: it.description || 'Commercial Goods',
               hsnCode: Number(String(it.hsnCode || billDoc.hsnCode || '9997').replace(/\D/g, '')) || 9997,
               quantity: Number(it.quantity || billDoc.quantityPcs || 1),
-              qtyUnit: it.unit || 'PCS',
+              qtyUnit: normalizeNicUqcUnit(it.unit || billDoc.billingUnit, it.ewayUnit || billDoc.ewayUnit),
               taxableAmount: Number(it.amount || taxableVal),
               cgstRate: isIntraState ? Number(billDoc.cgst || 9) : 0,
               sgstRate: isIntraState ? Number(billDoc.sgst || 9) : 0,
@@ -305,7 +306,7 @@ export async function POST(req: NextRequest) {
                 productDesc: billDoc.commodity || 'Commercial Cargo',
                 hsnCode: Number(String(billDoc.hsnCode || '9997').replace(/\D/g, '')) || 9997,
                 quantity: Number(billDoc.quantityPcs || billDoc.totalCartons || 1),
-                qtyUnit: billDoc.billingUnit || 'PCS',
+                qtyUnit: normalizeNicUqcUnit(billDoc.billingUnit, billDoc.ewayUnit),
                 taxableAmount: taxableVal,
                 cgstRate: isIntraState ? Number(billDoc.cgst || 9) : 0,
                 sgstRate: isIntraState ? Number(billDoc.sgst || 9) : 0,
