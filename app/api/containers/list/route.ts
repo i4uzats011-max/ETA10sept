@@ -7,6 +7,7 @@ import { parseReceiptDate, getEtaBucket, formatGlobalDate } from '@/lib/dateUtil
 import { computeContainerStatus } from '@/lib/containerStatus';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 function calculateDaysRemaining(dateStr?: string | null): number | null {
   if (!dateStr || dateStr === 'N/A' || dateStr === 'Pending' || dateStr === '—') {
@@ -28,60 +29,59 @@ export async function GET(req: NextRequest) {
 
     const isStaffOrAdmin = isStaffOrAdminAuthenticated(req);
 
-    // 1. Fetch saved records from dedicated Container collection
+    // 1. Fetch saved records from dedicated Container collection & shipment metrics in parallel
     const projection: any = {
       jsonCargoData: 0,
+      apiCallHistory: 0,
       __v: 0,
     };
     if (!isStaffOrAdmin) {
       projection.containerNumber = 0; // Strictly mask for public visitors
     }
 
-    const storedContainers = await Container.find({}, projection)
-      .sort({ container: 1 })
-      .lean();
+    const [storedContainers, distinctShipmentContainers] = await Promise.all([
+      Container.find({}, projection).sort({ container: 1 }).lean(),
+      Shipment.aggregate([
+        {
+          $match: {
+            container: { $exists: true, $nin: ['', 'Default', null] },
+          },
+        },
+        {
+          $group: {
+            _id: '$container',
+            items: {
+              $push: {
+                quantity: '$quantity',
+                weight: '$weight',
+                volume: '$volume',
+              },
+            },
+            shippedFrom: { $first: '$shippedFrom' },
+            shippedTo: { $first: '$shippedTo' },
+            currentLocation: { $first: '$currentLocation' },
+            startDate: { $first: '$startDate' },
+            destinationDate: { $first: '$destinationDate' },
+            eta: { $first: '$eta' },
+            rawEta: { $first: '$rawEta' },
+            status: { $first: '$status' },
+            vesselName: { $first: '$vesselName' },
+            voyageNumber: { $first: '$voyageNumber' },
+            lastApiSync: { $first: '$lastApiSync' },
+            etaUpdatedAt: { $first: '$etaUpdatedAt' },
+            updatedAt: { $first: '$updatedAt' },
+            shipmentCount: { $sum: 1 },
+          },
+        },
+        { $sort: { _id: 1 } },
+      ]),
+    ]);
 
     // Map by alias for quick lookup/merge
     const containerMap = new Map<string, any>();
     for (const c of storedContainers) {
       containerMap.set(c.container.toUpperCase(), c);
     }
-
-    // 2. Aggregate live cargo metrics (CTN cartons, weight KGS, volume CBM, item count) per container from Shipment
-    const distinctShipmentContainers = await Shipment.aggregate([
-      {
-        $match: {
-          container: { $exists: true, $nin: ['', 'Default', null] },
-        },
-      },
-      {
-        $group: {
-          _id: '$container',
-          items: {
-            $push: {
-              quantity: '$quantity',
-              weight: '$weight',
-              volume: '$volume',
-            },
-          },
-          shippedFrom: { $first: '$shippedFrom' },
-          shippedTo: { $first: '$shippedTo' },
-          currentLocation: { $first: '$currentLocation' },
-          startDate: { $first: '$startDate' },
-          destinationDate: { $first: '$destinationDate' },
-          eta: { $first: '$eta' },
-          rawEta: { $first: '$rawEta' },
-          status: { $first: '$status' },
-          vesselName: { $first: '$vesselName' },
-          voyageNumber: { $first: '$voyageNumber' },
-          lastApiSync: { $first: '$lastApiSync' },
-          etaUpdatedAt: { $first: '$etaUpdatedAt' },
-          updatedAt: { $first: '$updatedAt' },
-          shipmentCount: { $sum: 1 },
-        },
-      },
-      { $sort: { _id: 1 } },
-    ]);
 
     for (const sc of distinctShipmentContainers) {
       let cartons = 0;

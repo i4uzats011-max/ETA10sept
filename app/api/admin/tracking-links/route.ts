@@ -9,6 +9,7 @@ import { isStaffOrAdminAuthenticated, isAdminAuthenticated, isOperationsHeadAuth
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
+export const maxDuration = 60;
 
 // GET tracking links summary for admin (FAST on-demand loading)
 // If ?token=... or ?id=... is passed, resolves live receipts ONLY for that specific link!

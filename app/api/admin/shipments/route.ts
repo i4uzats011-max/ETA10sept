@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import mongoose from 'mongoose';
 import { connectToDatabase } from '@/lib/mongodb';
 import Shipment from '@/models/Shipment';
 import Container from '@/models/Container';
@@ -9,21 +10,126 @@ import { translateToEnglish, hasChineseCharacters } from '@/lib/translate';
 import { computeContainerStatus } from '@/lib/containerStatus';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
-async function enrichShipmentsWithContainerStatus(shipments: any[]) {
-  if (!Array.isArray(shipments) || shipments.length === 0) return shipments;
-  const aliases = Array.from(
-    new Set(shipments.map((s) => String(s.container || '').trim()).filter(Boolean))
-  );
-  const containers = aliases.length
-    ? await Container.find({ container: { $in: aliases } })
-        .select('container containerNumber isDelivered deliveryDate status destinationDate eta rawEta portDate shippedTo remarks')
-        .lean()
-    : [];
+// Lean field projection for fast admin/staff list views (excludes large nested payloads like jsonCargoData)
+const SHIPMENT_LIST_PROJECTION = {
+  receipt: 1,
+  container: 1,
+  containerNumber: 1,
+  blNumber: 1,
+  shippingLine: 1,
+  stockstatus: 1,
+  warehouse: 1,
+  date: 1,
+  warehouseEntry: 1,
+  quantity: 1,
+  weight: 1,
+  volume: 1,
+  commodity: 1,
+  chinese: 1,
+  english: 1,
+  packaging: 1,
+  subMarka: 1,
+  mainMarka: 1,
+  eta: 1,
+  previousEta: 1,
+  etaChangeMessage: 1,
+  status: 1,
+  shippedFrom: 1,
+  shippedTo: 1,
+  currentLocation: 1,
+  startDate: 1,
+  destinationDate: 1,
+  vesselName: 1,
+  voyageNumber: 1,
+  lastApiSync: 1,
+  etaUpdatedAt: 1,
+  deliveryDate: 1,
+  daysToDeliver: 1,
+  isDelivered: 1,
+  party: 1,
+  loadingDate: 1,
+  receiptId: 1,
+  originalTotalQuantity: 1,
+  isSplit: 1,
+  splitIndex: 1,
+  rawEta: 1,
+  portDate: 1,
+  etaBufferDays: 1,
+  lastModifiedBy: 1,
+  lastModifiedByRole: 1,
+  rate: 1,
+  'Overall / Receipt Freight Rate': 1,
+  rateFixed: 1,
+  remarks: 1,
+  messageSent: 1,
+  messageSentAt: 1,
+  messageSentDate: 1,
+  uploadBatchId: 1,
+  uploadedAt: 1,
+  createdAt: 1,
+};
+
+// Minimal projection specifically for /admin/view Cargo Master Table
+const COMPACT_VIEW_PROJECTION = {
+  receipt: 1,
+  container: 1,
+  containerNumber: 1,
+  blNumber: 1,
+  shippingLine: 1,
+  stockstatus: 1,
+  warehouse: 1,
+  date: 1,
+  warehouseEntry: 1,
+  quantity: 1,
+  weight: 1,
+  volume: 1,
+  commodity: 1,
+  english: 1,
+  subMarka: 1,
+  mainMarka: 1,
+  eta: 1,
+  status: 1,
+  shippedFrom: 1,
+  shippedTo: 1,
+  startDate: 1,
+  destinationDate: 1,
+  deliveryDate: 1,
+  isDelivered: 1,
+  party: 1,
+  receiptId: 1,
+  rawEta: 1,
+  portDate: 1,
+  uploadedAt: 1,
+};
+
+// Short-TTL in-memory cache for Container lookup (avoids re-reading 181 containers on every chunk)
+let cachedContainers: { data: any[]; expiresAt: number } | null = null;
+const CONTAINER_CACHE_TTL_MS = 30_000;
+
+async function getContainersForEnrichment(bypassCache = false): Promise<any[]> {
+  const now = Date.now();
+  if (!bypassCache && cachedContainers && cachedContainers.expiresAt > now) {
+    return cachedContainers.data;
+  }
+  const data = await Container.find({})
+    .select('container containerNumber isDelivered deliveryDate status destinationDate eta rawEta portDate shippedTo remarks')
+    .lean();
+  cachedContainers = { data, expiresAt: now + CONTAINER_CACHE_TTL_MS };
+  return data;
+}
+
+function buildContainerMap(containers: any[]) {
   const cMap = new Map<string, any>();
   for (const c of containers as any[]) {
     cMap.set(String(c.container || '').toUpperCase().trim(), c);
   }
+  return cMap;
+}
+
+function applyContainerEnrichment(shipments: any[], cMap: Map<string, any>) {
+  if (!Array.isArray(shipments) || shipments.length === 0) return shipments;
   return shipments.map((s: any) => {
     const obj = typeof s.toObject === 'function' ? s.toObject() : { ...s };
     const cDoc = cMap.get(String(obj.container || '').toUpperCase().trim());
@@ -45,6 +151,22 @@ async function enrichShipmentsWithContainerStatus(shipments: any[]) {
   });
 }
 
+async function enrichShipmentsWithContainerStatus(shipments: any[], preloadedContainers?: any[]) {
+  if (!Array.isArray(shipments) || shipments.length === 0) return shipments;
+  if (preloadedContainers) {
+    return applyContainerEnrichment(shipments, buildContainerMap(preloadedContainers));
+  }
+  const aliases = Array.from(
+    new Set(shipments.map((s) => String(s.container || '').trim()).filter(Boolean))
+  );
+  const containers = aliases.length
+    ? await Container.find({ container: { $in: aliases } })
+        .select('container containerNumber isDelivered deliveryDate status destinationDate eta rawEta portDate shippedTo remarks')
+        .lean()
+    : [];
+  return applyContainerEnrichment(shipments, buildContainerMap(containers));
+}
+
 // GET: Returns data for Admin 1 and Admin 2 (Staff)
 export async function GET(req: NextRequest) {
   if (!isStaffOrAdminAuthenticated(req)) {
@@ -55,15 +177,86 @@ export async function GET(req: NextRequest) {
   const searchQuery = searchParams.get('search')?.trim();
   const fetchAll = searchParams.get('all') === 'true';
   const limitParam = searchParams.get('limit');
+  const pageParam = searchParams.get('page');
+  const skipParam = searchParams.get('skip');
+  const beforeIdParam = searchParams.get('beforeId')?.trim();
+  const skipCount = searchParams.get('skipCount') === '1';
+  const fresh = searchParams.get('fresh') === '1';
+  const isCompact = searchParams.get('compact') === 'true';
+  const includeFull = searchParams.get('full') === 'true';
+
+  const projection = includeFull
+    ? undefined
+    : isCompact
+    ? COMPACT_VIEW_PROJECTION
+    : SHIPMENT_LIST_PROJECTION;
 
   try {
     await connectToDatabase();
 
     if (fetchAll) {
-      const limit = limitParam ? Math.min(parseInt(limitParam, 10), 100000) : 25000;
-      const rawShipments = await Shipment.find({}).sort({ uploadedAt: -1 }).limit(limit).lean();
-      const shipments = await enrichShipmentsWithContainerStatus(rawShipments);
-      return NextResponse.json({ shipments, count: shipments.length });
+      const parsedLimit = limitParam ? parseInt(limitParam, 10) : 25000;
+      const limit = Math.max(1, Math.min(Number.isFinite(parsedLimit) ? parsedLimit : 25000, 100000));
+      const parsedPage = pageParam ? parseInt(pageParam, 10) : null;
+      const parsedSkip = skipParam ? parseInt(skipParam, 10) : null;
+      const validBeforeId =
+        beforeIdParam && mongoose.Types.ObjectId.isValid(beforeIdParam)
+          ? new mongoose.Types.ObjectId(beforeIdParam)
+          : null;
+
+      const hasPagination = Boolean(
+        validBeforeId ||
+        (parsedPage && Number.isFinite(parsedPage) && parsedPage >= 1) ||
+        (parsedSkip !== null && Number.isFinite(parsedSkip) && parsedSkip >= 0)
+      );
+      const skip = validBeforeId
+        ? 0
+        : parsedSkip !== null && Number.isFinite(parsedSkip) && parsedSkip >= 0
+        ? parsedSkip
+        : parsedPage && Number.isFinite(parsedPage) && parsedPage >= 1
+        ? (parsedPage - 1) * limit
+        : 0;
+      const page = parsedPage && Number.isFinite(parsedPage) && parsedPage >= 1
+        ? parsedPage
+        : Math.floor(skip / limit) + 1;
+
+      const filter: Record<string, any> = validBeforeId ? { _id: { $lt: validBeforeId } } : {};
+
+      // Run shipments fetch, optional total count, and container status lookup in parallel
+      const shipmentQuery = Shipment.find(filter, projection)
+        .sort({ _id: -1 })
+        .skip(skip)
+        .limit(limit)
+        .batchSize(Math.min(limit, 5000))
+        .lean();
+
+      const [rawShipments, total, allContainers] = await Promise.all([
+        shipmentQuery,
+        hasPagination && !skipCount ? Shipment.countDocuments({}) : Promise.resolve(null),
+        getContainersForEnrichment(fresh),
+      ]);
+
+      const shipments = await enrichShipmentsWithContainerStatus(rawShipments, allContainers);
+      const effectiveTotal = total ?? shipments.length;
+      const nextBeforeId =
+        shipments.length > 0 ? String(shipments[shipments.length - 1]._id) : null;
+      const hasMore = hasPagination
+        ? validBeforeId
+          ? shipments.length === limit
+          : skip + shipments.length < effectiveTotal
+        : false;
+
+      return NextResponse.json({
+        shipments,
+        count: shipments.length,
+        total: total ?? undefined,
+        page,
+        skip,
+        limit,
+        nextBeforeId,
+        totalPages: total !== null ? Math.max(1, Math.ceil(total / limit)) : undefined,
+        hasMore,
+      });
     }
 
     // If search query is missing and not fetching all, return empty array for search-first admin mode
@@ -72,27 +265,39 @@ export async function GET(req: NextRequest) {
     }
 
     const regex = new RegExp(searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const searchLimit = limitParam ? Math.min(parseInt(limitParam, 10), 100000) : 5000;
 
-    const rawShipments = await Shipment.find({
-      $or: [
-        { receipt: regex },
-        { container: regex },
-        { containerNumber: regex },
-        { blNumber: regex },
-        { shippingLine: regex },
-        { commodity: regex },
-        { english: regex },
-        { status: regex },
-        { warehouseEntry: regex },
-        { stockstatus: regex },
-        { warehouse: regex },
-        { mainMarka: regex },
-        { subMarka: regex },
-        { date: regex },
-      ],
-    }).sort({ uploadedAt: -1 }).limit(limitParam ? Math.min(parseInt(limitParam, 10), 100000) : 5000).lean();
+    const [rawShipments, allContainers] = await Promise.all([
+      Shipment.find(
+        {
+          $or: [
+            { receipt: regex },
+            { container: regex },
+            { containerNumber: regex },
+            { blNumber: regex },
+            { shippingLine: regex },
+            { commodity: regex },
+            { english: regex },
+            { status: regex },
+            { warehouseEntry: regex },
+            { stockstatus: regex },
+            { warehouse: regex },
+            { mainMarka: regex },
+            { subMarka: regex },
+            { date: regex },
+          ],
+        },
+        projection
+      )
+        .sort({ _id: -1 })
+        .limit(searchLimit)
+        .lean(),
+      Container.find({})
+        .select('container containerNumber isDelivered deliveryDate status destinationDate eta rawEta portDate shippedTo remarks')
+        .lean(),
+    ]);
 
-    const shipments = await enrichShipmentsWithContainerStatus(rawShipments);
+    const shipments = await enrichShipmentsWithContainerStatus(rawShipments, allContainers);
     return NextResponse.json({ shipments, count: shipments.length });
   } catch (error: any) {
     return NextResponse.json({ error: error?.message || 'Failed to fetch shipments' }, { status: 500 });

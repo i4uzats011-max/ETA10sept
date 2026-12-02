@@ -38,6 +38,105 @@ import { ReduxProvider } from '@/store/ReduxProvider';
 // Mark types for row marking
 type MarkType = 'none' | 'bold' | 'sub';
 
+// Memoized translation & date-diff caches to avoid repeating 1600+ dict checks / date parses across 2,700+ rows
+const translationMemo = new Map<string, string>();
+function translateCached(text?: string | null): string {
+  const key = text || '';
+  if (!key) return '';
+  const hit = translationMemo.get(key);
+  if (hit !== undefined) return hit;
+  const val = translateToEnglish(key);
+  if (translationMemo.size < 10000) translationMemo.set(key, val);
+  return val;
+}
+
+const daysRemainingMemo = new Map<string, number | null>();
+let daysRemainingMemoDay = '';
+function getDaysRemainingCached(targetDateStr?: string | null): number | null {
+  if (!targetDateStr || targetDateStr === 'N/A' || targetDateStr === 'Pending' || targetDateStr === '—') {
+    return null;
+  }
+  const todayKey = new Date().toISOString().slice(0, 10);
+  if (daysRemainingMemoDay !== todayKey) {
+    daysRemainingMemo.clear();
+    daysRemainingMemoDay = todayKey;
+  }
+  const hit = daysRemainingMemo.get(targetDateStr);
+  if (hit !== undefined) return hit;
+  let daysRemaining: number | null = null;
+  const targetDate = parseReceiptDate(targetDateStr) || new Date(targetDateStr);
+  if (targetDate && !isNaN(targetDate.getTime())) {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    targetDate.setHours(0, 0, 0, 0);
+    daysRemaining = Math.ceil((targetDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+  }
+  if (daysRemainingMemo.size < 2000) daysRemainingMemo.set(targetDateStr, daysRemaining);
+  return daysRemaining;
+}
+
+// Lightweight IndexedDB stale-while-revalidate cache for instant repeat loads of all shipments
+const VIEW_CACHE_DB = 'usi_admin_view_cache_v1';
+const VIEW_CACHE_STORE = 'snapshots';
+const VIEW_CACHE_KEY = 'shipments_compact';
+
+function openViewCacheDb(): Promise<IDBDatabase | null> {
+  if (typeof window === 'undefined' || !('indexedDB' in window)) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = window.indexedDB.open(VIEW_CACHE_DB, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(VIEW_CACHE_STORE)) {
+          db.createObjectStore(VIEW_CACHE_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function readShipmentsIdbCache(): Promise<{ shipments: any[]; total: number; savedAt: number } | null> {
+  try {
+    const db = await openViewCacheDb();
+    if (!db) return null;
+    return await new Promise((resolve) => {
+      try {
+        const tx = db.transaction(VIEW_CACHE_STORE, 'readonly');
+        const req = tx.objectStore(VIEW_CACHE_STORE).get(VIEW_CACHE_KEY);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function writeShipmentsIdbCache(shipments: any[], total: number): Promise<void> {
+  try {
+    const db = await openViewCacheDb();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(VIEW_CACHE_STORE, 'readwrite');
+        tx.objectStore(VIEW_CACHE_STORE).put({ shipments, total, savedAt: Date.now() }, VIEW_CACHE_KEY);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  } catch {
+    // ignore quota/private-mode errors
+  }
+}
+
 // Generic Excel-style multi-select column dropdown
 interface MultiSelectProps {
   label: string;
@@ -280,8 +379,13 @@ export default function InternalEmployeeViewPage() {
 
   const [shipments, setShipments] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [loadingProgress, setLoadingProgress] = useState<{ loaded: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isExportingJpg, setIsExportingJpg] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState<number>(100);
+  const fetchAbortRef = useRef<AbortController | null>(null);
 
   // Column Visibility: User can hide ANY column per requirement
   const [showMarks, setShowMarks] = useState(true);
@@ -674,7 +778,7 @@ export default function InternalEmployeeViewPage() {
       });
 
       fetchContainerFleet();
-      fetchAllShipments();
+      fetchAllShipments(false, true);
     } catch (err: any) {
       setSetDatesFeedback({ type: 'error', message: err.message || 'Date update failed' });
     } finally {
@@ -682,46 +786,160 @@ export default function InternalEmployeeViewPage() {
     }
   };
 
+  const safeReadJson = async (res: Response) => {
+    const rawText = await res.text();
+    try {
+      return JSON.parse(rawText);
+    } catch {
+      throw new Error(
+        res.ok
+          ? 'Invalid server response format'
+          : `Server timeout or error (HTTP ${res.status}). Please click Refresh.`
+      );
+    }
+  };
+
+  const fetchAllShipments = useCallback(async (alsoLoadAuxiliary = false, forceFresh = false) => {
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+
+    setError(null);
+
+    // 1. Instant Stale-While-Revalidate from IndexedDB (<50ms) unless user explicitly clicked Refresh
+    let hadCachedSnapshot = false;
+    if (!forceFresh) {
+      const cached = await readShipmentsIdbCache();
+      if (!controller.signal.aborted && cached && Array.isArray(cached.shipments) && cached.shipments.length > 0) {
+        hadCachedSnapshot = true;
+        setShipments(cached.shipments);
+        setLoadingProgress({ loaded: cached.shipments.length, total: cached.total || cached.shipments.length });
+        setIsLoading(false);
+        setIsLoadingMore(true);
+        if (alsoLoadAuxiliary) {
+          fetchTrackingLinks();
+          fetchContainerFleet();
+        }
+      }
+    }
+
+    if (!hadCachedSnapshot) {
+      setIsLoading(true);
+      setIsLoadingMore(false);
+      setLoadingProgress(null);
+    }
+
+    try {
+      const freshParam = forceFresh ? '&fresh=1' : '';
+      // Chunk 1: small fast compact page (200 rows) so first-visit table renders in ~1.5s
+      const firstLimit = hadCachedSnapshot ? 600 : 200;
+      const firstRes = await fetch(
+        `/api/admin/shipments?all=true&compact=true&page=1&limit=${firstLimit}${freshParam}`,
+        { signal: controller.signal }
+      );
+      const firstData = await safeReadJson(firstRes);
+      if (!firstRes.ok) throw new Error(firstData.error || 'Failed to load shipments data');
+
+      const firstBatch: any[] = firstData.shipments || [];
+      const totalCount: number = firstData.total ?? firstBatch.length;
+      const accumulator: any[] = [...firstBatch];
+
+      if (!hadCachedSnapshot) {
+        setShipments(firstBatch);
+        setLoadingProgress({ loaded: firstBatch.length, total: totalCount });
+        setIsLoading(false);
+        if (alsoLoadAuxiliary) {
+          fetchTrackingLinks();
+          fetchContainerFleet();
+        }
+      }
+
+      // Stream remaining records using keyset cursor (beforeId) + skipCount=1 + compact=true
+      let nextBeforeId: string | null = firstData.nextBeforeId || null;
+      let hasMore = Boolean(firstData.hasMore && nextBeforeId);
+      const chunkLimit = 600;
+
+      if (hasMore) {
+        setIsLoadingMore(true);
+      }
+
+      while (hasMore && nextBeforeId && !controller.signal.aborted) {
+        const res = await fetch(
+          `/api/admin/shipments?all=true&compact=true&skipCount=1&beforeId=${encodeURIComponent(nextBeforeId)}&limit=${chunkLimit}`,
+          { signal: controller.signal }
+        );
+        const data = await safeReadJson(res);
+        if (!res.ok) throw new Error(data.error || 'Failed while loading remaining shipments');
+
+        const batch: any[] = data.shipments || [];
+        if (batch.length === 0) break;
+
+        const seen = new Set(accumulator.map((item) => item._id));
+        for (const item of batch) {
+          if (!seen.has(item._id)) {
+            seen.add(item._id);
+            accumulator.push(item);
+          }
+        }
+
+        if (!hadCachedSnapshot) {
+          setShipments([...accumulator]);
+          setLoadingProgress({ loaded: Math.min(accumulator.length, totalCount), total: totalCount });
+        }
+
+        nextBeforeId = data.nextBeforeId || null;
+        hasMore = Boolean(data.hasMore && nextBeforeId && batch.length === chunkLimit);
+      }
+
+      if (!controller.signal.aborted) {
+        if (hadCachedSnapshot) {
+          setShipments(accumulator);
+        }
+        setLoadingProgress({ loaded: accumulator.length, total: Math.max(totalCount, accumulator.length) });
+        writeShipmentsIdbCache(accumulator, Math.max(totalCount, accumulator.length));
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
+      if (!hadCachedSnapshot) {
+        setError(err.message || 'Error connecting to database');
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setIsLoading(false);
+        setIsLoadingMore(false);
+      }
+    }
+  }, []);
+
   // Auth verification
   useEffect(() => {
+    let active = true;
     fetch('/api/auth/me')
       .then((res) => {
         if (!res.ok) router.push('/admin/login');
         else return res.json();
       })
       .then((data) => {
-        if (data) {
+        if (data && active) {
           setIsAuthenticated(true);
           setUserRole(data.role || 'staff');
-          fetchAllShipments();
-          fetchContainerFleet();
-          fetchTrackingLinks();
+          fetchAllShipments(true);
         }
       })
       .catch(() => router.push('/admin/login'));
-  }, [router]);
 
-  const fetchAllShipments = async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const res = await fetch('/api/admin/shipments?all=true&limit=25000');
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to load shipments data');
-      setShipments(data.shipments || []);
-    } catch (err: any) {
-      setError(err.message || 'Error connecting to database');
-    } finally {
-      setIsLoading(false);
-    }
-  };
+    return () => {
+      active = false;
+      fetchAbortRef.current?.abort();
+    };
+  }, [router, fetchAllShipments]);
 
   // Derive counts & unique values for Excel dropdowns
   const uniqueReceipts = useMemo(() => [...new Set(shipments.map((s) => s.receipt).filter(Boolean))].sort(), [shipments]);
   const uniqueContainers = useMemo(() => [...new Set(shipments.map((s) => s.container).filter(Boolean))].sort(), [shipments]);
   const uniqueActualContainers = useMemo(() => [...new Set(shipments.map((s) => s.containerNumber).filter(Boolean))].sort(), [shipments]);
   const uniqueCarriers = useMemo(() => [...new Set(shipments.map((s) => s.shippingLine).filter(Boolean))].sort(), [shipments]);
-  const uniqueCommodities = useMemo(() => [...new Set(shipments.map((s) => translateToEnglish(s.english || s.commodity)).filter(Boolean))].sort(), [shipments]);
+  const uniqueCommodities = useMemo(() => [...new Set(shipments.map((s) => translateCached(s.english || s.commodity)).filter(Boolean))].sort(), [shipments]);
   const uniqueMainMarks = useMemo(() => [...new Set(shipments.map((s) => s.mainMarka).filter(Boolean))].sort(), [shipments]);
   const uniqueSubMarks = useMemo(() => [...new Set(shipments.map((s) => s.subMarka).filter(Boolean))].sort(), [shipments]);
   const uniqueStatuses = useMemo(() => [...new Set(shipments.map((s) => s.status).filter(Boolean))].sort(), [shipments]);
@@ -764,16 +982,7 @@ export default function InternalEmployeeViewPage() {
       );
 
       const targetDateStr = item.eta || cFleet?.eta || item.destinationDate || cFleet?.destinationDate;
-      let daysRemaining: number | null = null;
-      if (targetDateStr && targetDateStr !== 'N/A' && targetDateStr !== 'Pending' && targetDateStr !== '—') {
-        const targetDate = parseReceiptDate(targetDateStr) || new Date(targetDateStr);
-        if (targetDate && !isNaN(targetDate.getTime())) {
-          const today = new Date();
-          today.setHours(0, 0, 0, 0);
-          targetDate.setHours(0, 0, 0, 0);
-          daysRemaining = Math.ceil((targetDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-        }
-      }
+      const daysRemaining = getDaysRemainingCached(targetDateStr);
 
       if (isDelivered) {
         return {
@@ -961,7 +1170,7 @@ export default function InternalEmployeeViewPage() {
       if (selectedCarriers.size > 0 && !selectedCarriers.has(item.shippingLine)) return false;
 
       // 6. Commodity Filter
-      const commodityName = translateToEnglish(item.english || item.commodity || '');
+      const commodityName = translateCached(item.english || item.commodity || '');
       if (selectedCommodities.size > 0 && !selectedCommodities.has(commodityName)) return false;
 
       // 7. Main Mark Filter (dedicated selectable list)
@@ -1072,6 +1281,42 @@ export default function InternalEmployeeViewPage() {
     getDeliveryInfo,
   ]);
 
+  const totalTablePages = useMemo(() => {
+    if (pageSize <= 0) return 1;
+    return Math.max(1, Math.ceil(filteredShipments.length / pageSize));
+  }, [filteredShipments.length, pageSize]);
+
+  const paginatedShipments = useMemo(() => {
+    if (pageSize <= 0) return filteredShipments;
+    const safePage = Math.min(currentPage, totalTablePages);
+    const start = (safePage - 1) * pageSize;
+    return filteredShipments.slice(start, start + pageSize);
+  }, [filteredShipments, currentPage, pageSize, totalTablePages]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [
+    viewMode,
+    globalSearch,
+    selectedReceipts,
+    selectedContainers,
+    selectedActualContainers,
+    selectedCarriers,
+    selectedCommodities,
+    selectedMainMarks,
+    selectedSubMarks,
+    selectedStatuses,
+    selectedWarehouseEntries,
+    selectedTrackingFilters,
+    selectedRowMarks,
+    selectedTurnaroundStatuses,
+    receiptDateFrom,
+    receiptDateTo,
+    etaFrom,
+    etaTo,
+    pageSize,
+  ]);
+
   // Mark row helper
   const cycleRowMark = useCallback((id: string) => {
     setRowMarks((prev) => {
@@ -1167,7 +1412,7 @@ export default function InternalEmployeeViewPage() {
       }
       if (showShippingLine) row['Shipping Line'] = s.shippingLine || '';
       if (showCommodity) {
-        row['Commodity (English)'] = translateToEnglish(s.english || s.commodity || '');
+        row['Commodity (English)'] = translateCached(s.english || s.commodity || '');
         row['Commodity (Chinese)'] = s.commodity || '';
       }
       if (showCargoMetrics) {
@@ -1284,7 +1529,7 @@ export default function InternalEmployeeViewPage() {
         if (showContainer) row.push(s.container || '');
         if (showActualContainer) row.push(s.containerNumber || '-');
         if (showShippingLine) row.push(s.shippingLine || '-');
-        if (showCommodity) row.push(translateToEnglish(s.english || s.commodity || ''));
+        if (showCommodity) row.push(translateCached(s.english || s.commodity || ''));
         if (showCargoMetrics) {
           row.push(
             s.quantity ? `${s.quantity} CTN` : '-',
@@ -1792,12 +2037,12 @@ export default function InternalEmployeeViewPage() {
               </button>
 
               <button
-                onClick={fetchAllShipments}
+                onClick={() => fetchAllShipments(false, true)}
                 disabled={isLoading}
                 className="p-2 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-600 transition"
                 title="Refresh Records"
               >
-                <RefreshCcw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+                <RefreshCcw className={`w-4 h-4 ${isLoading || isLoadingMore ? 'animate-spin' : ''}`} />
               </button>
             </div>
           </div>
@@ -2182,6 +2427,14 @@ export default function InternalEmployeeViewPage() {
               <span className="bg-red-50 text-red-700 px-2.5 py-0.5 rounded-full font-black border border-red-200">
                 {filteredShipments.length} records displayed
               </span>
+              {isLoadingMore && loadingProgress && (
+                <span className="inline-flex items-center space-x-1.5 bg-blue-50 text-blue-700 px-2.5 py-0.5 rounded-full font-bold border border-blue-200 text-[11px]">
+                  <span className="w-2.5 h-2.5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin inline-block" />
+                  <span>
+                    Syncing {loadingProgress.loaded} / {loadingProgress.total}
+                  </span>
+                </span>
+              )}
             </div>
 
             <div className="flex items-center space-x-2">
@@ -2472,7 +2725,7 @@ export default function InternalEmployeeViewPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredShipments.map((item, idx) => {
+                  {paginatedShipments.map((item, idx) => {
                     const mark = rowMarks[item._id] || 'none';
                     const deliveryInfo = getDeliveryInfo(item);
                     const isArrived =
@@ -2738,7 +2991,7 @@ export default function InternalEmployeeViewPage() {
                         {showCommodity && (
                           <td className="py-2.5 px-4 max-w-[220px]">
                             <div className="font-bold text-slate-900 truncate">
-                              {translateToEnglish(item.english || item.commodity)}
+                              {translateCached(item.english || item.commodity)}
                             </div>
                             {item.commodity && item.commodity !== item.english && (
                               <div className="text-[10px] text-slate-400 truncate">{item.commodity}</div>
@@ -2823,6 +3076,82 @@ export default function InternalEmployeeViewPage() {
                   })}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {/* Table Pagination Controls */}
+          {!isLoading && filteredShipments.length > 0 && (
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+              <div className="flex items-center space-x-2 font-medium">
+                <span>
+                  Showing{' '}
+                  <strong className="text-slate-900">
+                    {pageSize === 0 ? 1 : (Math.min(currentPage, totalTablePages) - 1) * pageSize + 1}
+                  </strong>
+                  –
+                  <strong className="text-slate-900">
+                    {pageSize === 0
+                      ? filteredShipments.length
+                      : Math.min(Math.min(currentPage, totalTablePages) * pageSize, filteredShipments.length)}
+                  </strong>{' '}
+                  of <strong className="text-slate-900">{filteredShipments.length}</strong> records
+                </span>
+                <span className="text-slate-300">|</span>
+                <label className="inline-flex items-center space-x-1.5">
+                  <span className="text-slate-500">Rows:</span>
+                  <select
+                    value={pageSize}
+                    onChange={(e) => setPageSize(Number(e.target.value))}
+                    className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:outline-none focus:border-blue-500"
+                  >
+                    <option value={50}>50</option>
+                    <option value={100}>100</option>
+                    <option value={250}>250</option>
+                    <option value={500}>500</option>
+                    <option value={0}>All</option>
+                  </select>
+                </label>
+              </div>
+
+              {pageSize > 0 && totalTablePages > 1 && (
+                <div className="flex items-center space-x-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setCurrentPage(1)}
+                    disabled={currentPage <= 1}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 font-bold disabled:opacity-40 cursor-pointer"
+                  >
+                    First
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    disabled={currentPage <= 1}
+                    className="px-3 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 font-bold disabled:opacity-40 cursor-pointer"
+                  >
+                    Prev
+                  </button>
+                  <span className="px-2.5 py-1 font-bold text-slate-800">
+                    Page {Math.min(currentPage, totalTablePages)} of {totalTablePages}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCurrentPage((p) => Math.min(totalTablePages, p + 1))}
+                    disabled={currentPage >= totalTablePages}
+                    className="px-3 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 font-bold disabled:opacity-40 cursor-pointer"
+                  >
+                    Next
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCurrentPage(totalTablePages)}
+                    disabled={currentPage >= totalTablePages}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 font-bold disabled:opacity-40 cursor-pointer"
+                  >
+                    Last
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
