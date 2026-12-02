@@ -529,7 +529,7 @@ export async function buildFullLoadingAnalytics(modelState: any) {
       .limit(90)
       .select('container containerNumber shippingLine warehouse loadingDate startDate eta actualDeliveryDate deliveryDate daysToDeliver isDelivered isFinalized planStatus status shipmentCount totalQuantity totalVolume totalWeight')
       .lean(),
-    LoadingPlanPrediction.find({ status: { $ne: 'Confirmed' } }).sort({ createdAt: -1 }).limit(15).lean(),
+    LoadingPlanPrediction.find({ status: { $nin: ['Confirmed', 'Archived'] } }).sort({ createdAt: -1 }).limit(36).lean(),
     LoadingPlanPrediction.find({
       $or: [{ status: { $in: ['Applied', 'Matched', 'Confirmed'] } }, { feedbackMatch: { $ne: null } }],
     })
@@ -1159,13 +1159,18 @@ export async function buildFullLoadingAnalytics(modelState: any) {
     const weightAccuracyPct =
       predWt > 0 && actWt > 0 ? Math.max(0, Math.round((1 - Math.abs(predWt - actWt) / Math.max(predWt, actWt)) * 1000) / 10) : 0;
 
+    const failureRatePct = Math.round(Math.max(0, 100 - Number(fm?.overallAccuracyPct ?? cbmAccuracyPct ?? 0)) * 10) / 10;
+
     lpMatchHistory.push({
       date: (fm?.matchedAt ? new Date(fm.matchedAt) : new Date(p.createdAt || Date.now())).toISOString().slice(0, 10),
-      label: `${p.suggestedPlanAlias} → ${actualContKey || 'Applied'}`,
+      label: `${p.containerSlotLabel ? `${p.containerSlotLabel}-` : ''}${p.optionKey || p.suggestedPlanAlias} → ${actualContKey || 'Applied'}`,
       predictedAlias: p.suggestedPlanAlias,
       actualContainer: actualContKey || 'Applied',
+      containerSlotLabel: p.containerSlotLabel || 'C1',
+      winningOption: p.optionKey || 'P1',
       warehouseGroup: p.warehouseGroup,
       overallAccuracyPct: Number(fm?.overallAccuracyPct ?? cbmAccuracyPct ?? 0),
+      failureRatePct,
       f1Pct: Number(fm?.receiptF1 ?? 0),
       quantityMatchPct: Number(fm?.quantityMatchPct ?? 0),
       predictedCbm: Math.round(predCbm * 100) / 100,
@@ -1272,19 +1277,24 @@ export async function buildFullLoadingAnalytics(modelState: any) {
         predictedCount: predCountByDate.get(dateStr) || 0,
         matchedCount: dayMatches.length,
         avgSuccessRatePct: avgSuccess,
+        avgFailureRatePct: avgSuccess !== null ? Math.round((100 - avgSuccess) * 10) / 10 : null,
         avgF1Pct: avgF1,
         avgCbmAccuracyPct: avgCbm,
         avgQtyMatchPct: avgQty,
       };
     });
 
+  const dec2AvgSuccess = dec2Events.length
+    ? Math.round((dec2Events.reduce((s, e) => s + Number(e.overallAccuracyPct || 0), 0) / dec2Events.length) * 10) / 10
+    : 0;
+  const frozenPendingCount = ((predictedPlansList as any[]) || []).filter((p) => p.status === 'Frozen').length;
   const dec2SuccessTracking = {
     startDate: TRACKING_START_DATE,
     predictedCount: uniqueDec2PredIds.size,
+    frozenPendingCount,
     matchedCount: dec2Events.length,
-    avgSuccessRatePct: dec2Events.length
-      ? Math.round((dec2Events.reduce((s, e) => s + Number(e.overallAccuracyPct || 0), 0) / dec2Events.length) * 10) / 10
-      : 0,
+    avgSuccessRatePct: dec2AvgSuccess,
+    avgFailureRatePct: dec2Events.length ? Math.round((100 - dec2AvgSuccess) * 10) / 10 : 0,
     avgF1Pct: dec2Events.length
       ? Math.round((dec2Events.reduce((s, e) => s + Number(e.f1Pct || 0), 0) / dec2Events.length) * 10) / 10
       : 0,

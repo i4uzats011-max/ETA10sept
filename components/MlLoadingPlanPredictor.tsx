@@ -369,6 +369,9 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
   const [maxRiskyCbmRatio, setMaxRiskyCbmRatio] = useState<number>(0.30);
   const [showAdvancedControls, setShowAdvancedControls] = useState<boolean>(false);
   const [batchApplying, setBatchApplying] = useState<boolean>(false);
+  const [freezing, setFreezing] = useState<boolean>(false);
+  const [calibratingFrozen, setCalibratingFrozen] = useState<boolean>(false);
+  const [calibrationResult, setCalibrationResult] = useState<any | null>(null);
   const [historicalBenchmarks, setHistoricalBenchmarks] = useState<any>(null);
   const [activeHelpParam, setActiveHelpParam] = useState<
     'spaceWeight' | 'fifo' | 'riskCap' | 'fastCustomer' | 'spaceUtil' | 'weightUtil' | 'weightDensity' | null
@@ -621,10 +624,99 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
   const planTagById = useMemo(() => {
     const map = new Map<string, string>();
     activeBatchPlans.forEach((p, idx) => {
-      map.set(p._id, `P${idx + 1}`);
+      if (p.containerSlotLabel && p.optionKey) {
+        map.set(p._id, `${p.containerSlotLabel}-${p.optionKey}`);
+      } else {
+        map.set(p._id, `P${idx + 1}`);
+      }
     });
     return map;
   }, [activeBatchPlans]);
+
+  const frozenPlans = useMemo(
+    () => predictions.filter((p) => p.status === 'Frozen'),
+    [predictions]
+  );
+
+  const activeSlotsGrouped = useMemo(() => {
+    const slotMap = new Map<string, any[]>();
+    for (const p of activeBatchPlans) {
+      const slotKey = `${p.warehouseGroup}::${p.containerSlotLabel || `C${p.containerSlot || 1}`}`;
+      if (!slotMap.has(slotKey)) slotMap.set(slotKey, []);
+      slotMap.get(slotKey)!.push(p);
+    }
+    return Array.from(slotMap.entries()).map(([slotKey, items]) => ({
+      slotKey,
+      slotLabel: items[0]?.containerSlotLabel || `C${items[0]?.containerSlot || 1}`,
+      warehouseGroup: items[0]?.warehouseGroup || '',
+      containerSlot: items[0]?.containerSlot || 1,
+      items,
+    }));
+  }, [activeBatchPlans]);
+
+  const handleFreezePlans = async (predictionIds: string[], label: string) => {
+    if (predictionIds.length === 0 || freezing) return;
+    setFreezing(true);
+    setBannerMsg(null);
+    try {
+      const res = await fetch('/api/ml/loading-plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'freeze-plans', predictionIds }),
+      });
+      const data = await safeParseJson(res);
+      if (!res.ok) throw new Error(data.error || 'Freeze failed');
+      if (Array.isArray(data.predictions)) {
+        setPredictions(data.predictions);
+      } else {
+        await fetchStatus(false);
+      }
+      setBannerMsg({
+        type: 'success',
+        text: `❄️ Frozen ${label} (${predictionIds.length} option${predictionIds.length > 1 ? 's' : ''})! Now download .xlsx, upload your actual loading sheet, and click "Calibrate & Tune" to score & clear.`,
+      });
+      notifyAnalyticsUpdated();
+    } catch (err: any) {
+      setBannerMsg({ type: 'error', text: err?.message || 'Failed to freeze plans' });
+    } finally {
+      setFreezing(false);
+    }
+  };
+
+  const handleCalibrateFrozenAndClear = async (predictionIds?: string[]) => {
+    if (calibratingFrozen) return;
+    setCalibratingFrozen(true);
+    setBannerMsg(null);
+    try {
+      const res = await fetch('/api/ml/loading-plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'calibrate-frozen',
+          ...(predictionIds && predictionIds.length > 0 ? { predictionIds } : {}),
+        }),
+      });
+      const data = await safeParseJson(res);
+      if (!res.ok) throw new Error(data.error || 'Calibration failed');
+      setCalibrationResult(data);
+      if (data.modelState) setModelState(data.modelState);
+      if (Array.isArray(data.predictions)) {
+        setPredictions(data.predictions);
+        setSelectedPredictionId(data.predictions[0]?._id || null);
+      } else {
+        await fetchStatus(false);
+      }
+      setBannerMsg({
+        type: data.calibratedCount > 0 ? 'success' : 'error',
+        text: data.message,
+      });
+      notifyAnalyticsUpdated();
+    } catch (err: any) {
+      setBannerMsg({ type: 'error', text: err?.message || 'Calibration failed' });
+    } finally {
+      setCalibratingFrozen(false);
+    }
+  };
 
   const buildNextSequentialAliases = (count: number) => {
     let maxNum = 0;
@@ -3039,6 +3131,22 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                   <Download className="w-4 h-4" />
                   <span>Download Predicted Plan (.xlsx — Sorted by Date)</span>
                 </button>
+                {activeBatchPlans.some((p) => p.status === 'Predicted') && (
+                  <button
+                    type="button"
+                    disabled={freezing}
+                    onClick={() =>
+                      handleFreezePlans(
+                        activeBatchPlans.filter((p) => p.status === 'Predicted').map((p) => p._id),
+                        `All Options (${activeSlotsGrouped.map((s) => `${s.slotLabel} P1-P3`).join(', ')})`
+                      )
+                    }
+                    className="flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50 text-white text-xs font-black shadow transition"
+                  >
+                    <Lock className="w-4 h-4" />
+                    <span>{freezing ? 'Freezing...' : `Freeze All (${activeBatchPlans.filter((p) => p.status === 'Predicted').length} Plans)`}</span>
+                  </button>
+                )}
                 {!readOnly && activeBatchPlans.some((p) => p.status !== 'Confirmed') && (
                   <button
                     type="button"
@@ -3055,6 +3163,134 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                   </button>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* Per-Container Slot Selector Pills (C1 -> P1, P2, P3 | C2 -> P1, P2, P3 ...) */}
+          {activeSlotsGrouped.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {activeSlotsGrouped.map((slot) => {
+                const unfrozenSlotIds = slot.items.filter((x) => x.status === 'Predicted').map((x) => x._id);
+                const allFrozen = slot.items.every((x) => x.status === 'Frozen');
+                return (
+                  <div
+                    key={slot.slotKey}
+                    className={`rounded-xl border p-2.5 space-y-2 ${
+                      allFrozen ? 'bg-cyan-50/70 border-cyan-300' : 'bg-white border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-[11px] font-black text-slate-900 flex items-center gap-1.5">
+                        <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-mono">{slot.slotLabel}</span>
+                        <span>{slot.warehouseGroup === 'YIWU_GROUP' ? 'Yiwu' : 'GZ RS-21'}</span>
+                        <span className="text-[10px] font-normal text-slate-500">({slot.items.length} options)</span>
+                      </div>
+                      {unfrozenSlotIds.length > 0 ? (
+                        <button
+                          type="button"
+                          disabled={freezing}
+                          onClick={() => handleFreezePlans(unfrozenSlotIds, `${slot.slotLabel} (P1, P2, P3)`)}
+                          className="px-2 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50 text-white text-[10px] font-black"
+                        >
+                          Freeze {slot.slotLabel} (All 3)
+                        </button>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded bg-cyan-700 text-white text-[10px] font-black">
+                          ❄️ {slot.slotLabel} Frozen
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {slot.items.map((optP) => {
+                        const isSel = activePrediction?._id === optP._id;
+                        return (
+                          <button
+                            key={optP._id}
+                            type="button"
+                            onClick={() => setSelectedPredictionId(optP._id)}
+                            className={`flex-1 min-w-[84px] px-2 py-1.5 rounded-lg border text-left transition ${
+                              isSel
+                                ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                                : optP.status === 'Frozen'
+                                ? 'bg-cyan-100/80 text-cyan-950 border-cyan-300'
+                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between text-[11px] font-black font-mono">
+                              <span>{optP.optionKey || 'P1'}</span>
+                              <span>{optP.status === 'Frozen' ? '❄️' : `${optP.predictedTotals?.totalCbm}m³`}</span>
+                            </div>
+                            <div className={`text-[9px] truncate ${isSel ? 'text-indigo-100' : 'text-slate-500'}`}>
+                              {optP.optionStrategyLabel || 'Balanced ML'}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Frozen P1/P2/P3 Queue & Actual Sheet Calibration Bar */}
+          {(frozenPlans.length > 0 || calibrationResult) && (
+            <div className="rounded-2xl border-2 border-cyan-400 bg-gradient-to-r from-cyan-50 via-sky-50 to-emerald-50 p-4 space-y-3 shadow-sm">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <h4 className="text-xs font-black text-cyan-950 uppercase tracking-wider flex items-center gap-2">
+                    <span>❄️ Frozen Plans Queue ({frozenPlans.length} P1/P2/P3 Option{frozenPlans.length === 1 ? '' : 's'} Saved)</span>
+                  </h4>
+                  <p className="text-[11px] text-cyan-900 mt-0.5">
+                    {frozenPlans.length > 0
+                      ? 'After uploading your actual loading sheet, click below to score P1/P2/P3 (Success & Failure %), tune ML weights, and clear these frozen plans for next prediction.'
+                      : 'Calibration completed and previous frozen P1/P2/P3 options have been cleared cleanly. Click "Generate ML Prediction" for fresh P1, P2, P3.'}
+                  </p>
+                </div>
+                {frozenPlans.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={calibratingFrozen}
+                    onClick={() => handleCalibrateFrozenAndClear()}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-black shadow transition whitespace-nowrap"
+                  >
+                    {calibratingFrozen
+                      ? 'Calibrating P1/P2/P3 & Tuning...'
+                      : 'Actual Uploaded — Calculate Success/Failure, Tune & Clear'}
+                  </button>
+                )}
+              </div>
+
+              {calibrationResult?.winnerSummaries?.length > 0 && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
+                  {calibrationResult.winnerSummaries.map((w: any, idx: number) => (
+                    <div key={idx} className="bg-white rounded-xl border border-emerald-300 p-3 space-y-1.5 text-[11px]">
+                      <div className="flex items-center justify-between font-black text-slate-900">
+                        <span>
+                          🏆 {w.containerSlotLabel} Best Match: <span className="text-emerald-700">{w.winningOption}</span> → {w.matchedContainer}
+                        </span>
+                        <span className="font-mono text-emerald-700">
+                          Success {w.successRatePct}% • Failure {w.failureRatePct}%
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                        {(w.optionsCompared || []).map((oc: any) => (
+                          <span
+                            key={oc.optionKey}
+                            className={`px-2 py-0.5 rounded border ${
+                              oc.isWinner
+                                ? 'bg-emerald-100 border-emerald-400 text-emerald-950 font-bold'
+                                : 'bg-slate-50 border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            {oc.optionKey}: {oc.overallAccuracyPct}% (F1 {oc.receiptF1}%)
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -3137,6 +3373,24 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                   </div>
 
                   <div className="flex items-center flex-wrap gap-2">
+                    {activePrediction.status === 'Predicted' && (
+                      <button
+                        type="button"
+                        disabled={freezing}
+                        onClick={() =>
+                          handleFreezePlans(
+                            [activePrediction._id],
+                            planTagById.get(activePrediction._id) || activePrediction.suggestedPlanAlias
+                          )
+                        }
+                        className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50 text-white text-xs font-bold shadow-sm transition"
+                        title="Freeze ONLY this selected plan option (P1, P2, or P3)"
+                      >
+                        <Lock className="w-3.5 h-3.5" />
+                        <span>Freeze Only {planTagById.get(activePrediction._id) || 'Plan'}</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       disabled={reviewingId === activePrediction._id}

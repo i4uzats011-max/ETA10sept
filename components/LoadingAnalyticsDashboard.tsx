@@ -2133,12 +2133,22 @@ export default function LoadingAnalyticsDashboard({
                   <span className="px-2 py-0.5 rounded bg-white border border-emerald-300 text-emerald-900 font-bold">
                     Predicted (Dec 2+): {dec2.predictedCount}
                   </span>
+                  {(dec2.frozenPendingCount ?? 0) > 0 && (
+                    <span className="px-2 py-0.5 rounded bg-cyan-600 text-white font-bold">
+                      ❄️ Frozen Pending: {dec2.frozenPendingCount}
+                    </span>
+                  )}
                   <span className="px-2 py-0.5 rounded bg-white border border-indigo-300 text-indigo-900 font-bold">
                     Actual Matched: {dec2.matchedCount}
                   </span>
                   <span className="px-2 py-0.5 rounded bg-emerald-600 text-white font-bold">
-                    Avg Success: {dec2.matchedCount ? `${dec2.avgSuccessRatePct}%` : 'Awaiting 1st Actual Upload'}
+                    Avg Success: {dec2.matchedCount ? `${dec2.avgSuccessRatePct}%` : 'Awaiting 1st Upload'}
                   </span>
+                  {dec2.matchedCount > 0 && (
+                    <span className="px-2 py-0.5 rounded bg-rose-600 text-white font-bold">
+                      Failure: {dec2.avgFailureRatePct ?? Math.round((100 - dec2.avgSuccessRatePct) * 10) / 10}%
+                    </span>
+                  )}
                   <button
                     type="button"
                     disabled={Boolean(tuningBusy)}
@@ -2213,6 +2223,17 @@ export default function LoadingAnalyticsDashboard({
                         fill: true,
                         spanGaps: false,
                         pointRadius: 5,
+                        tension: 0.25,
+                      },
+                      {
+                        label: 'Failure Rate (%)',
+                        data: useEvents
+                          ? events.map((e: any) => e.failureRatePct ?? Math.round((100 - Number(e.overallAccuracyPct || 0)) * 10) / 10)
+                          : daily.map((d: any) => d.avgFailureRatePct ?? null),
+                        borderColor: 'rgba(225, 29, 72, 0.94)',
+                        backgroundColor: 'rgba(225, 29, 72, 0.08)',
+                        spanGaps: false,
+                        pointRadius: 4,
                         tension: 0.25,
                       },
                       {

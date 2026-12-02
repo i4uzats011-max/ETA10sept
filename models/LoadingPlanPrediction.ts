@@ -61,7 +61,24 @@ export interface ILoadingPlanPrediction extends Document {
   warehouses: string[];
   suggestedPlanAlias: string;
   planSequence: number;
-  status: 'Predicted' | 'Applied' | 'Matched' | 'Confirmed' | 'Archived';
+  containerSlot?: number;
+  containerSlotLabel?: string;
+  optionKey?: string;
+  optionStrategyLabel?: string;
+  status: 'Predicted' | 'Frozen' | 'Applied' | 'Matched' | 'Confirmed' | 'Archived';
+  frozenAt?: Date | null;
+  archivedAt?: Date | null;
+  calibratedAt?: Date | null;
+  optionComparisonSummary?: Array<{
+    optionKey: string;
+    suggestedPlanAlias: string;
+    overallAccuracyPct: number;
+    failureRatePct: number;
+    receiptF1: number;
+    quantityMatchPct: number;
+    cbmDiff: number;
+    isWinner: boolean;
+  }>;
   appliedContainer?: string;
   appliedAt?: Date | null;
   createdBy?: string;
@@ -200,12 +217,20 @@ const LoadingPlanPredictionSchema = new Schema<ILoadingPlanPrediction>(
     warehouses: { type: [String], default: [] },
     suggestedPlanAlias: { type: String, required: true, trim: true },
     planSequence: { type: Number, default: 1 },
+    containerSlot: { type: Number, default: 1, index: true },
+    containerSlotLabel: { type: String, default: 'C1', trim: true },
+    optionKey: { type: String, default: 'P1', trim: true },
+    optionStrategyLabel: { type: String, default: 'FIFO + Balanced ML', trim: true },
     status: {
       type: String,
-      enum: ['Predicted', 'Applied', 'Matched', 'Confirmed', 'Archived'],
+      enum: ['Predicted', 'Frozen', 'Applied', 'Matched', 'Confirmed', 'Archived'],
       default: 'Predicted',
       index: true,
     },
+    frozenAt: { type: Date, default: null },
+    archivedAt: { type: Date, default: null },
+    calibratedAt: { type: Date, default: null },
+    optionComparisonSummary: { type: Schema.Types.Mixed, default: [] },
     appliedContainer: { type: String, default: '', index: true, trim: true },
     appliedAt: { type: Date, default: null },
     createdBy: { type: String, default: 'admin', trim: true },

@@ -16,6 +16,7 @@ import { getLatestTradeNewsForContext } from '@/lib/tradeNewsService';
 import { getNotionApiKey, searchNotionResources } from '@/lib/notion';
 import {
   buildEnrichedUnloadedStock,
+  calibrateFrozenPlansAgainstActual,
   detectFeatureDriftAndAutoRetrain,
   getOrInitModelState,
   matchAndLearnFromActualPlans,
@@ -300,7 +301,7 @@ export async function GET(req: NextRequest) {
     const [predictions, recentContainers] = stockOnly
       ? [[], []]
       : await Promise.all([
-          LoadingPlanPrediction.find({}).sort({ createdAt: -1 }).limit(30).lean(),
+          LoadingPlanPrediction.find({ status: { $ne: 'Archived' } }).sort({ createdAt: -1 }).limit(36).lean(),
           Container.find({})
             .sort({ loadingDate: -1, createdAt: -1 })
             .limit(25)
@@ -624,7 +625,79 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // 4b. Live Success Rate Matching + Manual Parameter Tuning with Before/After Learning Improvement Telemetry
+    // 4a. Freeze selected P1/P2/P3 plan(s) or full C1/C2/C3 slot before user uploads actual sheet
+    if (action === 'freeze-plans') {
+      const { predictionIds, batchId, containerSlot } = body || {};
+      const filter: any = { status: { $in: ['Predicted', 'Frozen'] } };
+      if (Array.isArray(predictionIds) && predictionIds.length > 0) {
+        filter._id = { $in: predictionIds };
+      } else if (batchId) {
+        filter.predictionBatchId = batchId;
+        if (containerSlot !== undefined) filter.containerSlot = Number(containerSlot);
+      } else {
+        return NextResponse.json({ error: 'predictionIds or batchId required to freeze plans.' }, { status: 400 });
+      }
+
+      const now = new Date();
+      const upd = await LoadingPlanPrediction.updateMany(filter, {
+        $set: { status: 'Frozen', frozenAt: now },
+      });
+      const updatedPlans = await LoadingPlanPrediction.find({ status: { $ne: 'Archived' } })
+        .sort({ createdAt: -1 })
+        .limit(36)
+        .lean();
+
+      return NextResponse.json({
+        success: true,
+        frozenCount: upd.modifiedCount || 0,
+        predictions: updatedPlans,
+        message: `Frozen ${upd.modifiedCount || 0} loading plan option(s) cleanly. Download & upload your actual loading sheet, then click Calibrate & Tune.`,
+      });
+    }
+
+    // 4b. Calibrate Frozen P1/P2/P3 Plans vs Uploaded Actual Sheet, Tune Model, and Clear Old Frozen Plans
+    if (action === 'calibrate-frozen') {
+      const beforeState: any = await getOrInitModelState();
+      const beforeAcc = Number(beforeState?.metrics?.selectionAccuracy || 0);
+      const beforeAuc = Number(beforeState?.metrics?.selectionRocAuc || 0);
+
+      const calRes = await calibrateFrozenPlansAgainstActual({
+        predictionIds: Array.isArray(body.predictionIds) ? body.predictionIds : undefined,
+        containerSlot: body.containerSlot !== undefined ? Number(body.containerSlot) : undefined,
+        targetContainerAliases: Array.isArray(body.targetContainerAliases) ? body.targetContainerAliases : undefined,
+      });
+
+      const afterState: any = calRes.modelState || (await getOrInitModelState());
+      const afterAcc = Number(afterState?.metrics?.selectionAccuracy || beforeAcc);
+      const afterAuc = Number(afterState?.metrics?.selectionRocAuc || beforeAuc);
+      const remainingPredictions = await LoadingPlanPrediction.find({ status: { $ne: 'Archived' } })
+        .sort({ createdAt: -1 })
+        .limit(36)
+        .lean();
+
+      return NextResponse.json({
+        success: true,
+        ...calRes,
+        predictions: remainingPredictions,
+        improvementSummary: {
+          beforeSelectionAccPct: Math.round(beforeAcc * 1000) / 10,
+          afterSelectionAccPct: Math.round(afterAcc * 1000) / 10,
+          selectionAccGainPct: Math.round((afterAcc - beforeAcc) * 10000) / 100,
+          beforeRocAucPct: Math.round(beforeAuc * 1000) / 10,
+          afterRocAucPct: Math.round(afterAuc * 1000) / 10,
+          rocAucGainPct: Math.round((afterAuc - beforeAuc) * 10000) / 100,
+          afterMatchedSuccessPct: calRes.avgSuccessRatePct,
+          afterMatchedFailurePct: calRes.avgFailureRatePct,
+        },
+        modelState: sanitizeModelStateForClient(afterState),
+        message:
+          calRes.calibratedCount > 0
+            ? `Calibrated ${calRes.calibratedCount} frozen container slot(s) (${calRes.clearedCount} P1/P2/P3 plans cleared)! Avg Success: ${calRes.avgSuccessRatePct}% | Failure: ${calRes.avgFailureRatePct}%.`
+            : 'No frozen plans matched newly uploaded containers yet — upload your actual loading sheet first or freeze P1/P2/P3 plans.',
+      });
+    }
+
+    // 4c. Live Success Rate Matching + Manual Parameter Tuning with Before/After Learning Improvement Telemetry
     if (action === 'tune-and-measure') {
       const { fetchAndStoreTradeNews } = await import('@/lib/tradeNewsService');
       const beforeState: any = await getOrInitModelState();
@@ -634,16 +707,19 @@ export async function POST(req: NextRequest) {
       const beforeAvgMatchedAcc = Number(beforeState?.metrics?.avgMatchedAccuracyPct || 0);
       const beforeAvgF1 = Number(beforeState?.metrics?.avgMatchedF1Pct || 0);
 
+      const frozenRes = await calibrateFrozenPlansAgainstActual().catch(() => null);
       const [newsRes, matchRes] = await Promise.all([
         Promise.race([
           fetchAndStoreTradeNews().catch(() => null),
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
         ]),
-        matchAndLearnFromActualPlans({ allowDivergentGroupMatch: true }).catch(() => ({
-          matchedCount: 0,
-          results: [],
-          modelState: beforeState,
-        })),
+        frozenRes && frozenRes.calibratedCount > 0
+          ? Promise.resolve({ matchedCount: frozenRes.calibratedCount, results: frozenRes.winnerSummaries, modelState: frozenRes.modelState })
+          : matchAndLearnFromActualPlans({ allowDivergentGroupMatch: true }).catch(() => ({
+              matchedCount: 0,
+              results: [],
+              modelState: beforeState,
+            })),
       ]);
       if (newsRes?.liveRegulationSummary && Object.keys(newsRes.liveRegulationSummary).length > 0) {
         await LoadingPlanModelState.updateOne(

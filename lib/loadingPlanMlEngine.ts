@@ -1484,26 +1484,72 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
     const groupContainersCount = Math.max(1, Math.min(10, groupCountRaw > 0 ? groupCountRaw : containersPerGroup));
 
     const existingSeqCount = await LoadingPlanPrediction.countDocuments({ warehouseGroup: groupKey });
+    const stratPrefs = cal?.strategyPreferenceWeights || { P1: 0, P2: 0, P3: 0 };
+    const optionProfiles = [
+      {
+        optionKey: 'P1',
+        optionStrategyLabel: 'FIFO + Balanced ML Optimal',
+        fifoMult: 1.0,
+        densityMult: 1.0,
+        gnnMult: 1.0,
+        safetyMult: 1.0,
+        velocityMult: 1.0,
+        spaceGainMult: 1.0,
+        prefBonus: Number(stratPrefs.P1 || 0),
+      },
+      {
+        optionKey: 'P2',
+        optionStrategyLabel: '3D Space & Density Co-Load Fit',
+        fifoMult: 0.72,
+        densityMult: 2.1,
+        gnnMult: 2.2,
+        safetyMult: 0.9,
+        velocityMult: 0.9,
+        spaceGainMult: 1.55,
+        prefBonus: Number(stratPrefs.P2 || 0),
+      },
+      {
+        optionKey: 'P3',
+        optionStrategyLabel: 'Low-Risk & Party Consolidation',
+        fifoMult: 0.85,
+        densityMult: 0.9,
+        gnnMult: 1.1,
+        safetyMult: 2.2,
+        velocityMult: 1.9,
+        spaceGainMult: 0.95,
+        prefBonus: Number(stratPrefs.P3 || 0),
+      },
+    ];
 
     for (let seq = 1; seq <= groupContainersCount; seq++) {
-      const remainingPool = pool.filter((p) => p.availableQty > 0 && p.availableCbm > 0.005);
-      if (remainingPool.length === 0) break;
+      const slotPoolSnapshot = pool.filter((p) => p.availableQty > 0 && p.availableCbm > 0.005);
+      if (slotPoolSnapshot.length === 0) break;
 
-      let curCbm = 0;
-      let curPayloadKg = 0;
-      let curNormalCbm = 0;
-      let curRiskyCbm = 0;
-      let curCustomCount = 0;
-      let curCopyCount = 0;
-      let curBatteryCount = 0;
-      const bayWeights: [number, number, number, number] = [0, 0, 0, 0];
-      const bayCbms: [number, number, number, number] = [0, 0, 0, 0];
-      let rlBonusSum = 0;
-      let gnnAffinitySum = 0;
-      const chosenItems: IPredictedLoadingItem[] = [];
-      const chosenMeta: Array<{ gnnNodeKey: string; stackingZone: string }> = [];
-      const chosenReceiptSet = new Set<string>();
-      const skipReasons = new Map<string, string>();
+      let primaryChosenItemsForSlot: IPredictedLoadingItem[] = [];
+
+      for (let optIdx = 0; optIdx < optionProfiles.length; optIdx++) {
+        const optProf = optionProfiles[optIdx];
+        const remainingPool = slotPoolSnapshot.map((p) => ({ ...p }));
+        const prevChosenReceiptBoost =
+          optIdx > 0 && primaryChosenItemsForSlot.length > 0
+            ? new Set(primaryChosenItemsForSlot.slice(0, 4).map((x) => x.receiptId))
+            : null;
+
+        let curCbm = 0;
+        let curPayloadKg = 0;
+        let curNormalCbm = 0;
+        let curRiskyCbm = 0;
+        let curCustomCount = 0;
+        let curCopyCount = 0;
+        let curBatteryCount = 0;
+        const bayWeights: [number, number, number, number] = [0, 0, 0, 0];
+        const bayCbms: [number, number, number, number] = [0, 0, 0, 0];
+        let rlBonusSum = 0;
+        let gnnAffinitySum = 0;
+        const chosenItems: IPredictedLoadingItem[] = [];
+        const chosenMeta: Array<{ gnnNodeKey: string; stackingZone: string }> = [];
+        const chosenReceiptSet = new Set<string>();
+        const skipReasons = new Map<string, string>();
 
       // Multi-pass greedy + density-balanced optimizer
       // Pass 1: Strict FIFO + Risk-capped + Density-balanced filling
@@ -1689,25 +1735,33 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
             const anomalyPenalty = cand.anomalyScore >= 50 ? -0.22 : cand.anomalyDetected ? -0.06 : 0;
 
             const mandatoryCustomerBonus = isMandatoryReceipt ? 60.0 : isMandatoryCustomer ? 50.0 : 0;
+            const diversityPenalty =
+              optProf.optionKey === 'P2' && prevChosenReceiptBoost?.has(cand.receiptId)
+                ? -0.22
+                : optProf.optionKey === 'P3' && prevChosenReceiptBoost?.has(cand.receiptId)
+                ? -0.32
+                : 0;
 
             const score =
               mandatoryCustomerBonus +
-              fifoNorm * fifoWeight +
+              fifoNorm * fifoWeight * optProf.fifoMult +
               cand.mlPredictedLoadProb * (1 - fifoWeight * 0.5) * 0.65 +
               cand.tfLoadScore * 0.25 +
               rlBonus * 0.35 +
-              (gnnAff - 0.5) * 0.25 +
-              densityScore * 0.28 +
-              dualSpaceWeightScore +
-              clearanceSafetyBonus +
-              customerVelocityBonus +
+              (gnnAff - 0.5) * 0.25 * optProf.gnnMult +
+              densityScore * 0.28 * optProf.densityMult +
+              dualSpaceWeightScore * optProf.spaceGainMult +
+              clearanceSafetyBonus * optProf.safetyMult +
+              customerVelocityBonus * optProf.velocityMult +
               zonePhaseBonus +
               partialCarryBonus +
               safeFillerBonus +
               cbmBonus +
               heavyPenalty +
               recentRepeatPenalty +
-              anomalyPenalty;
+              anomalyPenalty +
+              diversityPenalty +
+              optProf.prefBonus * 0.15;
 
             if (score > bestScore) {
               bestScore = score;
@@ -1829,7 +1883,7 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
           if (bestItem.cargoType === 'copy') curCopyCount++;
           if (bestItem.cargoType === 'battery') curBatteryCount++;
 
-          // Subtract from pool for next sequential container
+          // Subtract from option clone pool during this option pass
           bestItem.availableQty = Math.max(0, bestItem.availableQty - bestQty);
           bestItem.availableCbm = Math.max(0, Math.round((bestItem.availableCbm - bestCbm) * 1000) / 1000);
           bestItem.availableWeightKg = Math.max(0, Math.round((bestItem.availableWeightKg - bestWt) * 100) / 100);
@@ -1838,7 +1892,11 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
         }
       }
 
-      if (chosenItems.length === 0) break;
+      if (chosenItems.length === 0) continue;
+
+      if (optIdx === 0) {
+        primaryChosenItemsForSlot = chosenItems.slice();
+      }
 
       const totalCartons = chosenItems.reduce((s, it) => s + it.plannedQty, 0);
       const totalGrossWeightKg = Math.round((tareWeightKg + curPayloadKg) * 100) / 100;
@@ -1915,7 +1973,7 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
         }));
 
       const prefix = groupKey === 'YIWU_GROUP' ? 'ML-YW' : groupKey === 'GUANGZHOU_GROUP' ? 'ML-GZ' : 'ML-CN';
-      const suggestedPlanAlias = `${prefix}-${String(existingSeqCount + seq).padStart(2, '0')}`;
+      const suggestedPlanAlias = `${prefix}-${String(existingSeqCount + seq).padStart(2, '0')}-${optProf.optionKey}`;
 
       // Anomaly, RL Policy, and 3D Stacking / GNN Spatial Summaries
       const flaggedItems = chosenItems
@@ -1955,7 +2013,11 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
         warehouseGroup: groupKey,
         warehouses: Array.from(new Set(chosenItems.map((i) => i.warehouse))),
         suggestedPlanAlias,
-        planSequence: seq,
+        planSequence: (seq - 1) * optionProfiles.length + optIdx + 1,
+        containerSlot: seq,
+        containerSlotLabel: `C${seq}`,
+        optionKey: optProf.optionKey,
+        optionStrategyLabel: optProf.optionStrategyLabel,
         status: 'Predicted',
         createdBy: options.createdBy || 'admin',
         modelVersion: modelState.modelVersion || 'lp-sklearn-rl-nlp-cluster-v3.0',
@@ -2029,7 +2091,31 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
         },
       });
 
-      generatedPlans.push(savedDoc.toObject());
+        generatedPlans.push(savedDoc.toObject());
+      }
+
+      // Subtract primary P1 items from group pool before planning the next container slot (C2, C3, ...)
+      if (primaryChosenItemsForSlot.length > 0) {
+        const consumedByRecId = new Map<string, { qty: number; cbm: number; wt: number }>();
+        for (const ci of primaryChosenItemsForSlot) {
+          const prev = consumedByRecId.get(ci.receiptId);
+          if (prev) {
+            prev.qty += ci.plannedQty;
+            prev.cbm += ci.plannedCbm;
+            prev.wt += ci.plannedWeightKg;
+          } else {
+            consumedByRecId.set(ci.receiptId, { qty: ci.plannedQty, cbm: ci.plannedCbm, wt: ci.plannedWeightKg });
+          }
+        }
+        for (const p of pool) {
+          const used = consumedByRecId.get(p.receiptId);
+          if (used) {
+            p.availableQty = Math.max(0, p.availableQty - used.qty);
+            p.availableCbm = Math.max(0, Math.round((p.availableCbm - used.cbm) * 1000) / 1000);
+            p.availableWeightKg = Math.max(0, Math.round((p.availableWeightKg - used.wt) * 100) / 100);
+          }
+        }
+      }
     }
   }
 
@@ -2578,6 +2664,299 @@ export async function matchAndLearnFromActualPlans(options?: {
 
   const updatedState = await LoadingPlanModelState.findOne({ modelKey: 'primary_loading_plan_model' }).lean();
   return { matchedCount: results.length, results, modelState: updatedState };
+}
+
+/**
+ * Compares all Frozen prediction options (P1, P2, P3) for each container slot (C1, C2, C3...)
+ * against uploaded actual loading sheets, picks the winning option, calibrates strategy weights & ML biases,
+ * saves the winner feedback for Dec 2+ live success/failure tracking, and archives/clears old P1/P2/P3.
+ */
+export async function calibrateFrozenPlansAgainstActual(options?: {
+  predictionIds?: string[];
+  containerSlot?: number;
+  targetContainerAliases?: string[];
+}) {
+  const query: any = { status: 'Frozen' };
+  if (Array.isArray(options?.predictionIds) && options.predictionIds.length > 0) {
+    query._id = { $in: options.predictionIds };
+  }
+  if (options?.containerSlot !== undefined) {
+    query.containerSlot = options.containerSlot;
+  }
+
+  const frozenPreds: any[] = await LoadingPlanPrediction.find(query)
+    .sort({ createdAt: 1, containerSlot: 1, planSequence: 1 })
+    .lean();
+
+  if (frozenPreds.length === 0) {
+    const curState = await getOrInitModelState();
+    return {
+      calibratedCount: 0,
+      clearedCount: 0,
+      winnerSummaries: [],
+      avgSuccessRatePct: 0,
+      avgFailureRatePct: 0,
+      modelState: curState,
+    };
+  }
+
+  const recentContainers: any[] = await Container.find({})
+    .sort({ updatedAt: -1, createdAt: -1 })
+    .limit(20)
+    .select('container warehouse loadingDate createdAt updatedAt')
+    .lean();
+
+  const aliasFilter = Array.isArray(options?.targetContainerAliases) && options.targetContainerAliases.length > 0
+    ? new Set(options.targetContainerAliases.map((a) => String(a || '').trim().toUpperCase()).filter(Boolean))
+    : null;
+
+  const candidateContainers = aliasFilter
+    ? recentContainers.filter((c) => aliasFilter.has(String(c.container || '').trim().toUpperCase()))
+    : recentContainers;
+
+  const contNames = candidateContainers.map((c) => String(c.container || '').trim().toUpperCase()).filter(Boolean);
+  const allShips: any[] = contNames.length > 0
+    ? await Shipment.find({ container: { $in: contNames } })
+        .select('container receipt warehouse quantity weight volume commodity english type')
+        .lean()
+    : [];
+
+  const shipsByCont = new Map<string, any[]>();
+  for (const s of allShips) {
+    const k = String(s.container || '').trim().toUpperCase();
+    if (!shipsByCont.has(k)) shipsByCont.set(k, []);
+    shipsByCont.get(k)!.push(s);
+  }
+
+  const scoreOptionAgainstContainer = (pred: any, contShips: any[]) => {
+    const predMap = new Map<string, { qty: number; cbm: number; wt: number }>();
+    for (const it of pred.items || []) {
+      const k = String(it.receipt || '').trim().toUpperCase();
+      if (!k) continue;
+      const cur = predMap.get(k);
+      if (cur) {
+        cur.qty += Number(it.plannedQty || 0);
+        cur.cbm += Number(it.plannedCbm || 0);
+        cur.wt += Number(it.plannedWeightKg || 0);
+      } else {
+        predMap.set(k, { qty: Number(it.plannedQty || 0), cbm: Number(it.plannedCbm || 0), wt: Number(it.plannedWeightKg || 0) });
+      }
+    }
+
+    const actMap = new Map<string, { qty: number; cbm: number; wt: number }>();
+    let actCbm = 0;
+    let actWt = 0;
+    for (const s of contShips) {
+      const k = String(s.receipt || '').trim().toUpperCase();
+      if (!k) continue;
+      const q = parseInt(String(s.quantity || '0'), 10) || 0;
+      const v = parseMetricNumber(s.volume);
+      const w = parseMetricNumber(s.weight);
+      actCbm += v;
+      actWt += w;
+      const cur = actMap.get(k);
+      if (cur) {
+        cur.qty += q;
+        cur.cbm += v;
+        cur.wt += w;
+      } else {
+        actMap.set(k, { qty: q, cbm: v, wt: w });
+      }
+    }
+
+    let tp = 0;
+    const qScores: number[] = [];
+    for (const [k, pVal] of predMap.entries()) {
+      const aVal = actMap.get(k);
+      if (aVal) {
+        tp++;
+        const mq = Math.max(1, pVal.qty, aVal.qty);
+        qScores.push(Math.max(0, 1 - Math.abs(pVal.qty - aVal.qty) / mq));
+      }
+    }
+
+    const precision = predMap.size > 0 ? Math.round((tp / predMap.size) * 1000) / 10 : 0;
+    const recall = actMap.size > 0 ? Math.round((tp / actMap.size) * 1000) / 10 : 0;
+    const f1 = precision + recall > 0 ? Math.round(((2 * precision * recall) / (precision + recall)) * 10) / 10 : 0;
+    const qtyPct = qScores.length > 0 ? Math.round((qScores.reduce((a, b) => a + b, 0) / qScores.length) * 1000) / 10 : 0;
+    const cbmDiff = Math.round((actCbm - Number(pred.predictedTotals?.totalCbm || 67.7)) * 100) / 100;
+    const wtDiff = Math.round((actWt - Number(pred.predictedTotals?.totalPayloadKg || 0)) * 10) / 10;
+    const cbmAcc = Math.max(0, 100 - Math.abs(cbmDiff) * 5);
+    const wtAcc = Math.max(0, 100 - (Math.abs(wtDiff) / 1000) * 8);
+    const overallAccuracyPct = Math.round((f1 * 0.4 + qtyPct * 0.3 + cbmAcc * 0.15 + wtAcc * 0.15) * 10) / 10;
+    return {
+      tp,
+      receiptF1: f1,
+      quantityMatchPct: qtyPct,
+      cbmDiff,
+      overallAccuracyPct,
+      failureRatePct: Math.round((100 - overallAccuracyPct) * 10) / 10,
+    };
+  };
+
+  // Group frozen predictions by batch + containerSlot (e.g. C1: [P1,P2,P3], C2: [P1,P2,P3])
+  const slotGroups = new Map<string, any[]>();
+  for (const fp of frozenPreds) {
+    const gk = `${fp.predictionBatchId || 'BATCH'}::${fp.warehouseGroup || ''}::C${fp.containerSlot || 1}`;
+    if (!slotGroups.has(gk)) slotGroups.set(gk, []);
+    slotGroups.get(gk)!.push(fp);
+  }
+
+  const usedContainerAliases = new Set<string>();
+  const winnerSummaries: any[] = [];
+  const strategyDelta: Record<string, number> = { P1: 0, P2: 0, P3: 0 };
+  const now = new Date();
+  let clearedCount = 0;
+
+  for (const [, slotPlans] of slotGroups.entries()) {
+    const firstPlan = slotPlans[0];
+    const frozenMs = firstPlan.frozenAt ? new Date(firstPlan.frozenAt).getTime() : new Date(firstPlan.createdAt).getTime();
+
+    // Prioritize containers created/updated since freeze (or most recent matching group containers)
+    const eligible = candidateContainers.filter((c) => {
+      const ca = String(c.container || '').trim().toUpperCase();
+      return !usedContainerAliases.has(ca) && (shipsByCont.get(ca)?.length || 0) > 0;
+    });
+
+    if (eligible.length === 0) {
+      // Nothing uploaded yet; leave frozen plans or skip
+      continue;
+    }
+
+    const recentSinceFreeze = eligible.filter((c) => {
+      const uMs = new Date(c.updatedAt || c.createdAt || 0).getTime();
+      const sameGrp = resolveWarehouseGroup(c.warehouse || '').groupKey === firstPlan.warehouseGroup;
+      return uMs >= frozenMs - 30 * 60 * 1000 && sameGrp;
+    });
+    const sameGroupPool = eligible.filter((c) => resolveWarehouseGroup(c.warehouse || '').groupKey === firstPlan.warehouseGroup);
+    const searchConts = recentSinceFreeze.length > 0 ? recentSinceFreeze : sameGroupPool.length > 0 ? sameGroupPool : eligible.slice(0, 5);
+
+    let bestSlotScore = -1;
+    let bestContAlias = '';
+    let bestWinnerPlan: any = slotPlans[0];
+    let bestComparisonRows: any[] = [];
+
+    for (const c of searchConts) {
+      const cAlias = String(c.container || '').trim().toUpperCase();
+      const cShips = shipsByCont.get(cAlias) || [];
+      const rows = slotPlans.map((sp) => {
+        const sc = scoreOptionAgainstContainer(sp, cShips);
+        return {
+          plan: sp,
+          optionKey: sp.optionKey || 'P1',
+          suggestedPlanAlias: sp.suggestedPlanAlias,
+          ...sc,
+        };
+      });
+      const topRow = rows.slice().sort((a, b) => b.overallAccuracyPct - a.overallAccuracyPct)[0];
+      if (topRow && topRow.overallAccuracyPct > bestSlotScore) {
+        bestSlotScore = topRow.overallAccuracyPct;
+        bestContAlias = cAlias;
+        bestWinnerPlan = topRow.plan;
+        bestComparisonRows = rows;
+      }
+    }
+
+    if (!bestContAlias || !bestWinnerPlan) continue;
+    usedContainerAliases.add(bestContAlias);
+
+    const winnerOptKey = String(bestWinnerPlan.optionKey || 'P1');
+    strategyDelta[winnerOptKey] = (strategyDelta[winnerOptKey] || 0) + 0.25;
+    for (const optK of ['P1', 'P2', 'P3']) {
+      if (optK !== winnerOptKey && bestComparisonRows.some((r) => r.optionKey === optK)) {
+        strategyDelta[optK] = (strategyDelta[optK] || 0) - 0.08;
+      }
+    }
+
+    // Run full feedback reinforcement on the winning option vs uploaded container
+    await matchAndLearnFromActualPlans({
+      predictionId: String(bestWinnerPlan._id),
+      actualContainerAlias: bestContAlias,
+      allowDivergentGroupMatch: true,
+    });
+
+    const optionComparisonSummary = bestComparisonRows.map((r) => ({
+      optionKey: r.optionKey,
+      suggestedPlanAlias: r.suggestedPlanAlias,
+      overallAccuracyPct: r.overallAccuracyPct,
+      failureRatePct: r.failureRatePct,
+      receiptF1: r.receiptF1,
+      quantityMatchPct: r.quantityMatchPct,
+      cbmDiff: r.cbmDiff,
+      isWinner: String(r.plan._id) === String(bestWinnerPlan._id),
+    }));
+
+    // Archive/Clear ALL frozen options (P1, P2, P3) in this calibrated container slot so next predict starts clean
+    await Promise.all(
+      slotPlans.map((sp) =>
+        LoadingPlanPrediction.findByIdAndUpdate(sp._id, {
+          $set: {
+            status: 'Archived',
+            archivedAt: now,
+            calibratedAt: now,
+            ...(String(sp._id) === String(bestWinnerPlan._id) ? { optionComparisonSummary } : {}),
+          },
+        })
+      )
+    );
+    clearedCount += slotPlans.length;
+
+    const topRow = optionComparisonSummary.find((x) => x.isWinner) || optionComparisonSummary[0];
+    winnerSummaries.push({
+      containerSlotLabel: firstPlan.containerSlotLabel || `C${firstPlan.containerSlot || 1}`,
+      matchedContainer: bestContAlias,
+      winningOption: winnerOptKey,
+      winningAlias: bestWinnerPlan.suggestedPlanAlias,
+      successRatePct: topRow?.overallAccuracyPct ?? 0,
+      failureRatePct: topRow?.failureRatePct ?? 100,
+      receiptF1Pct: topRow?.receiptF1 ?? 0,
+      quantityMatchPct: topRow?.quantityMatchPct ?? 0,
+      optionsCompared: optionComparisonSummary,
+    });
+  }
+
+  // Persist learned P1/P2/P3 strategy preferences back into LoadingPlanModelState
+  const freshState: any = await getOrInitModelState();
+  const prevPrefs = freshState?.feedbackCalibration?.strategyPreferenceWeights || { P1: 0, P2: 0, P3: 0 };
+  const nextPrefs = {
+    P1: Math.max(-1.0, Math.min(1.5, Math.round((Number(prevPrefs.P1 || 0) + (strategyDelta.P1 || 0)) * 1000) / 1000)),
+    P2: Math.max(-1.0, Math.min(1.5, Math.round((Number(prevPrefs.P2 || 0) + (strategyDelta.P2 || 0)) * 1000) / 1000)),
+    P3: Math.max(-1.0, Math.min(1.5, Math.round((Number(prevPrefs.P3 || 0) + (strategyDelta.P3 || 0)) * 1000) / 1000)),
+  };
+
+  if (winnerSummaries.length > 0) {
+    await LoadingPlanModelState.findOneAndUpdate(
+      { modelKey: 'primary_loading_plan_model' },
+      {
+        $set: {
+          'feedbackCalibration.strategyPreferenceWeights': nextPrefs,
+          lastAutoLearnedAt: now,
+        },
+      }
+    );
+    await Promise.race([
+      trainAndPersistTfModel().catch(() => null),
+      new Promise((resolve) => setTimeout(resolve, 2500)),
+    ]);
+  }
+
+  const avgSuccessRatePct = winnerSummaries.length
+    ? Math.round((winnerSummaries.reduce((s, w) => s + w.successRatePct, 0) / winnerSummaries.length) * 10) / 10
+    : 0;
+  const avgFailureRatePct = winnerSummaries.length
+    ? Math.round((100 - avgSuccessRatePct) * 10) / 10
+    : 0;
+
+  const updatedState = await LoadingPlanModelState.findOne({ modelKey: 'primary_loading_plan_model' }).lean();
+  return {
+    calibratedCount: winnerSummaries.length,
+    clearedCount,
+    winnerSummaries,
+    avgSuccessRatePct,
+    avgFailureRatePct,
+    strategyPreferenceWeights: nextPrefs,
+    modelState: updatedState,
+  };
 }
 
 /**
