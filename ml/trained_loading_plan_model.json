@@ -1,7 +1,7 @@
 {
   "modelKey": "primary_loading_plan_model",
   "modelVersion": "lp-sklearn-rl-nlp-cluster-v3.0",
-  "trainedAt": "2026-12-02T02:11:45.188032Z",
+  "trainedAt": "2026-12-02T03:10:23.837115Z",
   "source": "python_sklearn",
   "historicalContainersAnalyzed": 181,
   "historicalShipmentsAnalyzed": 2748,
@@ -9,41 +9,86 @@
   "trainingPairCount": 5636,
   "confirmedFeedbackCount": 0,
   "metrics": {
-    "selectionRocAuc": 0.9475,
-    "selectionAccuracy": 0.8812,
-    "selectionF1": 0.8803,
-    "groupedCvRocAuc": 0.9463,
-    "groupedCvAccuracy": 0.8793,
-    "walkForwardQ4RocAuc": 0.9386,
-    "walkForwardQ4Accuracy": 0.8283,
-    "overfitGap": 0.0391,
+    "selectionRocAuc": 0.9545,
+    "selectionAccuracy": 0.8926,
+    "selectionF1": 0.893,
+    "regularizationRegime": "balanced",
+    "groupedCvRocAuc": 0.9546,
+    "groupedCvAccuracy": 0.8921,
+    "groupedCvTrainRocAuc": 0.9729,
+    "groupedCvOverfitGap": 0.0179,
+    "walkForwardQ4RocAuc": 0.932,
+    "walkForwardQ4Accuracy": 0.8332,
+    "overfitGap": 0.0417,
+    "cvLearningCurve": [
+      {
+        "stage": "25% Data",
+        "sampleCount": 1106,
+        "trainRocAucPct": 97.8,
+        "valRocAucPct": 93.3,
+        "trainAccuracyPct": 91.5,
+        "valAccuracyPct": 85.8,
+        "valF1Pct": 85.8,
+        "overfitGapPct": 4.5
+      },
+      {
+        "stage": "50% Data",
+        "sampleCount": 2251,
+        "trainRocAucPct": 97.7,
+        "valRocAucPct": 94.6,
+        "trainAccuracyPct": 91.6,
+        "valAccuracyPct": 87.5,
+        "valF1Pct": 87.4,
+        "overfitGapPct": 3.1
+      },
+      {
+        "stage": "75% Data",
+        "sampleCount": 3348,
+        "trainRocAucPct": 97.5,
+        "valRocAucPct": 95.1,
+        "trainAccuracyPct": 91.4,
+        "valAccuracyPct": 88.3,
+        "valF1Pct": 88.3,
+        "overfitGapPct": 2.4
+      },
+      {
+        "stage": "100% Data",
+        "sampleCount": 5636,
+        "trainRocAucPct": 97.3,
+        "valRocAucPct": 95.5,
+        "trainAccuracyPct": 91.4,
+        "valAccuracyPct": 89.2,
+        "valF1Pct": 89.3,
+        "overfitGapPct": 1.8
+      }
+    ],
     "walkForwardSegments": [
       {
         "split": "Q1..Q1 -> Q2",
         "trainSamples": 1464,
         "testSamples": 1573,
-        "trainRocAuc": 0.994,
-        "testRocAuc": 0.6629,
-        "testAccuracy": 0.6707,
-        "overfitGap": 0.3311
+        "trainRocAuc": 0.9922,
+        "testRocAuc": 0.7517,
+        "testAccuracy": 0.6662,
+        "overfitGap": 0.2405
       },
       {
         "split": "Q1..Q2 -> Q3",
         "trainSamples": 3037,
         "testSamples": 1364,
-        "trainRocAuc": 0.9857,
-        "testRocAuc": 0.8649,
-        "testAccuracy": 0.7588,
-        "overfitGap": 0.1208
+        "trainRocAuc": 0.9821,
+        "testRocAuc": 0.8682,
+        "testAccuracy": 0.7896,
+        "overfitGap": 0.1139
       },
       {
         "split": "Q1..Q3 -> Q4",
         "trainSamples": 4401,
         "testSamples": 1235,
-        "trainRocAuc": 0.9778,
-        "testRocAuc": 0.9386,
-        "testAccuracy": 0.8283,
-        "overfitGap": 0.0391
+        "trainRocAuc": 0.9738,
+        "testRocAuc": 0.932,
+        "testAccuracy": 0.8332,
+        "overfitGap": 0.0417
       }
     ],
     "temporalSegmentsAudit": [
@@ -96,269 +141,269 @@
       "clampedReversedFifoDates": 10,
       "clampedOverloadedBalances": 1
     },
-    "decisionThreshold": 0.4866,
+    "decisionThreshold": 0.4721,
     "selectionEnsembleWeights": {
-      "gb": 0.0634,
-      "hgb": 0.1726,
-      "et": 0.0321,
-      "rf": 0.352,
-      "lr": 0.0089,
-      "lgbm": 0.3222,
-      "xgb": 0.0487
+      "gb": 0.0182,
+      "hgb": 0.3671,
+      "et": 0.0338,
+      "rf": 0.3539,
+      "lr": 0.0026,
+      "lgbm": 0.0672,
+      "xgb": 0.1573
     },
     "optuna50LoopTrace": [
       {
         "loop": 1,
-        "errorLoss": 0.09796,
-        "bestLoss": 0.09796
+        "errorLoss": 0.09983,
+        "bestLoss": 0.09983
       },
       {
         "loop": 2,
-        "errorLoss": 0.09753,
-        "bestLoss": 0.09753
+        "errorLoss": 0.10001,
+        "bestLoss": 0.09983
       },
       {
         "loop": 3,
-        "errorLoss": 0.09863,
-        "bestLoss": 0.09753
+        "errorLoss": 0.08635,
+        "bestLoss": 0.08635
       },
       {
         "loop": 4,
-        "errorLoss": 0.09639,
-        "bestLoss": 0.09639
+        "errorLoss": 0.08716,
+        "bestLoss": 0.08635
       },
       {
         "loop": 5,
-        "errorLoss": 0.09398,
-        "bestLoss": 0.09398
+        "errorLoss": 0.09497,
+        "bestLoss": 0.08635
       },
       {
         "loop": 6,
-        "errorLoss": 0.09391,
-        "bestLoss": 0.09391
+        "errorLoss": 0.08864,
+        "bestLoss": 0.08635
       },
       {
         "loop": 7,
-        "errorLoss": 0.1016,
-        "bestLoss": 0.09391
+        "errorLoss": 0.0947,
+        "bestLoss": 0.08635
       },
       {
         "loop": 8,
-        "errorLoss": 0.09688,
-        "bestLoss": 0.09391
+        "errorLoss": 0.09045,
+        "bestLoss": 0.08635
       },
       {
         "loop": 9,
-        "errorLoss": 0.09425,
-        "bestLoss": 0.09391
+        "errorLoss": 0.09095,
+        "bestLoss": 0.08635
       },
       {
         "loop": 10,
-        "errorLoss": 0.09764,
-        "bestLoss": 0.09391
+        "errorLoss": 0.10056,
+        "bestLoss": 0.08635
       },
       {
         "loop": 11,
-        "errorLoss": 0.09455,
-        "bestLoss": 0.09391
+        "errorLoss": 0.09187,
+        "bestLoss": 0.08635
       },
       {
         "loop": 12,
-        "errorLoss": 0.09471,
-        "bestLoss": 0.09391
+        "errorLoss": 0.08594,
+        "bestLoss": 0.08594
       },
       {
         "loop": 13,
-        "errorLoss": 0.09443,
-        "bestLoss": 0.09391
+        "errorLoss": 0.0863,
+        "bestLoss": 0.08594
       },
       {
         "loop": 14,
-        "errorLoss": 0.09473,
-        "bestLoss": 0.09391
+        "errorLoss": 0.08644,
+        "bestLoss": 0.08594
       },
       {
         "loop": 15,
-        "errorLoss": 0.09288,
-        "bestLoss": 0.09288
+        "errorLoss": 0.08792,
+        "bestLoss": 0.08594
       },
       {
         "loop": 16,
-        "errorLoss": 0.09481,
-        "bestLoss": 0.09288
+        "errorLoss": 0.08503,
+        "bestLoss": 0.08503
       },
       {
         "loop": 17,
-        "errorLoss": 0.09422,
-        "bestLoss": 0.09288
+        "errorLoss": 0.0862,
+        "bestLoss": 0.08503
       },
       {
         "loop": 18,
-        "errorLoss": 0.09426,
-        "bestLoss": 0.09288
+        "errorLoss": 0.08905,
+        "bestLoss": 0.08503
       },
       {
         "loop": 19,
-        "errorLoss": 0.09574,
-        "bestLoss": 0.09288
+        "errorLoss": 0.08544,
+        "bestLoss": 0.08503
       },
       {
         "loop": 20,
-        "errorLoss": 0.09342,
-        "bestLoss": 0.09288
+        "errorLoss": 0.08606,
+        "bestLoss": 0.08503
       },
       {
         "loop": 21,
-        "errorLoss": 0.09408,
-        "bestLoss": 0.09288
+        "errorLoss": 0.08497,
+        "bestLoss": 0.08497
       },
       {
         "loop": 22,
-        "errorLoss": 0.09391,
-        "bestLoss": 0.09288
+        "errorLoss": 0.08527,
+        "bestLoss": 0.08497
       },
       {
         "loop": 23,
-        "errorLoss": 0.09426,
-        "bestLoss": 0.09288
+        "errorLoss": 0.0858,
+        "bestLoss": 0.08497
       },
       {
         "loop": 24,
-        "errorLoss": 0.0934,
-        "bestLoss": 0.09288
+        "errorLoss": 0.08424,
+        "bestLoss": 0.08424
       },
       {
         "loop": 25,
-        "errorLoss": 0.09354,
-        "bestLoss": 0.09288
+        "errorLoss": 0.08585,
+        "bestLoss": 0.08424
       },
       {
         "loop": 26,
-        "errorLoss": 0.09341,
-        "bestLoss": 0.09288
+        "errorLoss": 0.08436,
+        "bestLoss": 0.08424
       },
       {
         "loop": 27,
-        "errorLoss": 0.0933,
-        "bestLoss": 0.09288
+        "errorLoss": 0.08604,
+        "bestLoss": 0.08424
       },
       {
         "loop": 28,
-        "errorLoss": 0.09284,
-        "bestLoss": 0.09284
+        "errorLoss": 0.08541,
+        "bestLoss": 0.08424
       },
       {
         "loop": 29,
-        "errorLoss": 0.09501,
-        "bestLoss": 0.09284
+        "errorLoss": 0.08423,
+        "bestLoss": 0.08423
       },
       {
         "loop": 30,
-        "errorLoss": 0.0929,
-        "bestLoss": 0.09284
+        "errorLoss": 0.08358,
+        "bestLoss": 0.08358
       },
       {
         "loop": 31,
-        "errorLoss": 0.09367,
-        "bestLoss": 0.09284
+        "errorLoss": 0.08606,
+        "bestLoss": 0.08358
       },
       {
         "loop": 32,
-        "errorLoss": 0.09285,
-        "bestLoss": 0.09284
+        "errorLoss": 0.08308,
+        "bestLoss": 0.08308
       },
       {
         "loop": 33,
-        "errorLoss": 0.09315,
-        "bestLoss": 0.09284
+        "errorLoss": 0.08365,
+        "bestLoss": 0.08308
       },
       {
         "loop": 34,
-        "errorLoss": 0.09249,
-        "bestLoss": 0.09249
+        "errorLoss": 0.08326,
+        "bestLoss": 0.08308
       },
       {
         "loop": 35,
-        "errorLoss": 0.09442,
-        "bestLoss": 0.09249
+        "errorLoss": 0.08288,
+        "bestLoss": 0.08288
       },
       {
         "loop": 36,
-        "errorLoss": 0.09362,
-        "bestLoss": 0.09249
+        "errorLoss": 0.0848,
+        "bestLoss": 0.08288
       },
       {
         "loop": 37,
-        "errorLoss": 0.09388,
-        "bestLoss": 0.09249
+        "errorLoss": 0.08496,
+        "bestLoss": 0.08288
       },
       {
         "loop": 38,
-        "errorLoss": 0.0932,
-        "bestLoss": 0.09249
+        "errorLoss": 0.08372,
+        "bestLoss": 0.08288
       },
       {
         "loop": 39,
-        "errorLoss": 0.09231,
-        "bestLoss": 0.09231
+        "errorLoss": 0.08419,
+        "bestLoss": 0.08288
       },
       {
         "loop": 40,
-        "errorLoss": 0.09317,
-        "bestLoss": 0.09231
+        "errorLoss": 0.0836,
+        "bestLoss": 0.08288
       },
       {
         "loop": 41,
-        "errorLoss": 0.09352,
-        "bestLoss": 0.09231
+        "errorLoss": 0.08391,
+        "bestLoss": 0.08288
       },
       {
         "loop": 42,
-        "errorLoss": 0.09252,
-        "bestLoss": 0.09231
+        "errorLoss": 0.08358,
+        "bestLoss": 0.08288
       },
       {
         "loop": 43,
-        "errorLoss": 0.09444,
-        "bestLoss": 0.09231
+        "errorLoss": 0.08287,
+        "bestLoss": 0.08287
       },
       {
         "loop": 44,
-        "errorLoss": 0.09306,
-        "bestLoss": 0.09231
+        "errorLoss": 0.08283,
+        "bestLoss": 0.08283
       },
       {
         "loop": 45,
-        "errorLoss": 0.09282,
-        "bestLoss": 0.09231
+        "errorLoss": 0.08302,
+        "bestLoss": 0.08283
       },
       {
         "loop": 46,
-        "errorLoss": 0.09245,
-        "bestLoss": 0.09231
+        "errorLoss": 0.08337,
+        "bestLoss": 0.08283
       },
       {
         "loop": 47,
-        "errorLoss": 0.09278,
-        "bestLoss": 0.09231
+        "errorLoss": 0.08412,
+        "bestLoss": 0.08283
       },
       {
         "loop": 48,
-        "errorLoss": 0.09268,
-        "bestLoss": 0.09231
+        "errorLoss": 0.08212,
+        "bestLoss": 0.08212
       },
       {
         "loop": 49,
-        "errorLoss": 0.09371,
-        "bestLoss": 0.09231
+        "errorLoss": 0.08336,
+        "bestLoss": 0.08212
       },
       {
         "loop": 50,
-        "errorLoss": 0.09317,
-        "bestLoss": 0.09231
+        "errorLoss": 0.08359,
+        "bestLoss": 0.08212
       }
     ],
-    "splitRatioMae": 0.0531,
+    "splitRatioMae": 0.053,
     "containerCbmAvg": 65.79,
     "containerCbmStd": 7.16,
     "containerPayloadKgAvg": 16613.4,
@@ -386,10 +431,10 @@
     "clusteringCoreSilhouette": 0.9889,
     "clusteringOutOfTimeSilhouette": 0.9891,
     "dbscanOutlierPct": 0.0,
-    "oofErrorMae": 0.2052,
+    "oofErrorMae": 0.191,
     "oofErrorBiasByType": {
-      "battery": 0.0386,
-      "normal": -0.0144
+      "battery": 0.0458,
+      "normal": -0.0076
     },
     "anomalyFlaggedHistorical": 282,
     "rlAvgEpisodeReward": 3.297,
@@ -398,7 +443,7 @@
     "gnnNodesCount": 28
   },
   "anomalyDetection": {
-    "trainedAt": "2026-12-02T02:11:39.066421Z",
+    "trainedAt": "2026-12-02T03:10:14.407251Z",
     "contaminationRate": 0.05,
     "historicalFlaggedCount": 282,
     "globalDensityBounds": {
@@ -2574,80 +2619,102 @@
   },
   "featureWeights": {
     "classifierFeatureImportances": {
-      "wh_group_GUANGZHOU_GROUP": 0.0184,
-      "wh_code_AS-14": 0.1761,
-      "fifo_age_days": 0.1966,
-      "fifo_log_age": 0.2607,
-      "fifo_pct_pool": 0.034,
-      "fifo_vs_p25": 0.0191,
-      "fifo_vs_med": 0.0256,
-      "fifo_vs_p75": 0.0398,
-      "fifo_ratio_max": 0.0574,
-      "cat_share_pool": 0.0269,
-      "wh_cat_key_oof": 0.0285,
-      "wh_pack_key_oof": 0.0533,
-      "marka_oof": 0.0199,
-      "txt_prob": 0.0065
+      "wh_group_GUANGZHOU_GROUP": 0.0237,
+      "wh_code_AS-14": 0.0302,
+      "wh_code_RS-21": 0.0102,
+      "packaging_QR_CARTON": 0.0179,
+      "fifo_age_days": 0.1256,
+      "fifo_log_age": 0.1068,
+      "fifo_pct_pool": 0.0092,
+      "fifo_vs_p25": 0.0185,
+      "fifo_vs_med": 0.0368,
+      "fifo_vs_p75": 0.0488,
+      "fifo_ratio_max": 0.0643,
+      "fifo_inv_rank": 0.0569,
+      "pool_cnt": 0.027,
+      "pool_total_cbm": 0.0208,
+      "pool_pressure_cbm": 0.0078,
+      "party_pool_cnt": 0.0158,
+      "marka_pool_cnt": 0.0634,
+      "wh_code_pool_share": 0.1041,
+      "wh_cat_key_oof": 0.0452,
+      "wh_pack_key_oof": 0.0269,
+      "wh_party_key_oof": 0.031,
+      "marka_oof": 0.0639,
+      "txt_prob": 0.0129
     },
     "splitRegressorImportances": {},
     "logisticCoefficients": {
-      "wh_group_GUANGZHOU_GROUP": -2.1208,
-      "wh_group_YIWU_GROUP": 1.998,
-      "wh_code_AS-14": -1.2336,
-      "wh_code_RS-21": 1.0718,
-      "wh_code_YW-55": 0.039,
-      "cargo_type_battery": 0.0326,
-      "cargo_type_normal": -0.1554,
-      "item_category_BATTERY_POWER": 0.3194,
-      "item_category_CHEM_COSMETIC": -0.1852,
-      "item_category_ELECTRONICS_BIS": 0.2728,
-      "item_category_FOOTWEAR_BIS": -0.4645,
-      "item_category_GENERAL": 0.4294,
-      "item_category_HARDWARE_AUTO": -0.1856,
-      "item_category_PLASTIC_HOME": -0.0932,
-      "item_category_TEXTILE_BAGS": -0.3332,
-      "item_category_TOYS_BIS": 0.1174,
-      "packaging_CARTON": 0.3273,
-      "packaging_PALLET": -0.4285,
-      "packaging_QR_CARTON": 0.0187,
-      "packaging_WOODEN_CASE": -0.2033,
-      "packaging_WOVEN_BAG": 0.163,
-      "risk_score": -0.0947,
-      "is_labbler": -0.0734,
-      "has_remarks": -0.0734,
-      "fifo_age_days": -2.1285,
-      "fifo_log_age": 1.0249,
-      "fifo_pct_pool": 0.9903,
-      "fifo_vs_p25": -0.3011,
-      "fifo_vs_med": -0.4599,
-      "fifo_vs_p75": -0.3008,
-      "fifo_ratio_max": -0.648,
-      "days_since_last_c": 0.0512,
-      "arrived_since_last_c": 0.0189,
-      "cat_share_pool": -0.3533,
-      "cbm_share_pool": -0.0704,
-      "avail_qty": -0.1466,
-      "qty_log": 0.2057,
-      "avail_cbm": -0.0556,
-      "avail_weight_kg": 0.1188,
-      "cbm_per_ctn": -0.0214,
-      "wt_per_ctn": 0.0575,
-      "density_kg_per_cbm": -0.0705,
-      "abs_density_gap_412": 0.0963,
-      "cbm_share_68": -0.0304,
-      "wt_share_28t": 0.188,
-      "bis_flag": -0.1179,
-      "is_already_partial": -0.0002,
-      "log_cbm_ctn": 0.1071,
-      "log_wt_ctn": -0.0998,
-      "log_density": -0.0047,
-      "wh_cat_key_oof": 0.1394,
-      "wh_pack_key_oof": 1.2009,
-      "marka_oof": 0.4828,
-      "party_oof": -0.0347,
-      "txt_prob": 0.3551
+      "wh_group_GUANGZHOU_GROUP": -0.3082,
+      "wh_group_YIWU_GROUP": 0.2305,
+      "wh_code_AS-14": -0.3426,
+      "wh_code_RS-21": 0.2624,
+      "wh_code_YW-55": 0.0025,
+      "cargo_type_battery": 0.0498,
+      "cargo_type_normal": -0.1275,
+      "item_category_BATTERY_POWER": 0.2308,
+      "item_category_CHEM_COSMETIC": -0.0668,
+      "item_category_ELECTRONICS_BIS": 0.4674,
+      "item_category_FOOTWEAR_BIS": -0.7642,
+      "item_category_GENERAL": 0.55,
+      "item_category_HARDWARE_AUTO": -0.1252,
+      "item_category_PLASTIC_HOME": -0.3044,
+      "item_category_TEXTILE_BAGS": -0.2839,
+      "item_category_TOYS_BIS": 0.2185,
+      "packaging_CARTON": 0.0103,
+      "packaging_PALLET": -0.2263,
+      "packaging_QR_CARTON": 0.0762,
+      "packaging_WOODEN_CASE": -0.0993,
+      "packaging_WOVEN_BAG": 0.1614,
+      "risk_score": -0.1105,
+      "is_labbler": -0.0829,
+      "has_remarks": -0.0829,
+      "fifo_age_days": -2.1252,
+      "fifo_log_age": 1.1526,
+      "fifo_pct_pool": 0.8307,
+      "fifo_vs_p25": -0.07,
+      "fifo_vs_med": -0.7028,
+      "fifo_vs_p75": -0.5026,
+      "fifo_ratio_max": -0.1858,
+      "fifo_inv_rank": 0.5158,
+      "is_top10_fifo": -0.0197,
+      "days_since_last_c": 0.0876,
+      "arrived_since_last_c": 0.0212,
+      "pool_cnt": -0.4931,
+      "pool_total_cbm": 0.5511,
+      "pool_pressure_cbm": 0.2116,
+      "cat_share_pool": -0.4507,
+      "cbm_share_pool": -0.0365,
+      "wt_share_pool": -0.1194,
+      "party_pool_cnt": -0.3051,
+      "party_pool_cbm_share": 0.0833,
+      "marka_pool_cnt": -0.9616,
+      "wh_code_pool_share": -1.7174,
+      "density_fit_412": 0.0189,
+      "urgency_density_fit": -0.0599,
+      "avail_qty": -0.1069,
+      "qty_log": 0.2356,
+      "avail_cbm": -0.0706,
+      "avail_weight_kg": 0.2732,
+      "cbm_per_ctn": 0.0183,
+      "wt_per_ctn": -0.0253,
+      "density_kg_per_cbm": -0.0688,
+      "abs_density_gap_412": 0.0989,
+      "cbm_share_68": -0.0511,
+      "wt_share_28t": 0.0897,
+      "bis_flag": -0.151,
+      "is_already_partial": -0.0399,
+      "log_cbm_ctn": 0.0627,
+      "log_wt_ctn": 0.0031,
+      "log_density": -0.0169,
+      "wh_cat_key_oof": -0.1076,
+      "wh_pack_key_oof": 0.1364,
+      "wh_party_key_oof": 0.6893,
+      "marka_oof": 0.0792,
+      "party_oof": -0.2446,
+      "txt_prob": 0.2839
     },
-    "logisticIntercept": -0.5257,
+    "logisticIntercept": -0.2015,
     "typeLoadRates": {
       "normal": {
         "loadRate": 0.4872,

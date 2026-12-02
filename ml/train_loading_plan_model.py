@@ -521,13 +521,33 @@ def main():
             max(0.01, (it["qty"] - cum_loaded_hist.get((wh_group, it["receipt"]), 0)) * it["cbm_per_ctn"])
             for it in candidates
         )
+        pool_total_wt = sum(
+            max(1.0, (it["qty"] - cum_loaded_hist.get((wh_group, it["receipt"]), 0)) * it["wt_per_ctn"])
+            for it in candidates
+        )
         pool_med_fifo = float(np.median(pool_fifos)) if pool_fifos else 15.0
         pool_p25_fifo = float(np.percentile(pool_fifos, 25)) if pool_fifos else 5.0
         pool_p75_fifo = float(np.percentile(pool_fifos, 75)) if pool_fifos else 30.0
         pool_max_fifo = max(pool_fifos) if pool_fifos else 30.0
         cat_counts_pool = {}
-        for it in candidates:
+        party_counts_pool = {}
+        party_cbm_pool = {}
+        marka_counts_pool = {}
+        wh_code_cbm_pool = {}
+        fifo_rank_by_id = {}
+        cand_with_fifo = sorted(
+            candidates,
+            key=lambda it: (-(ld_dt - it["rec_dt"]).days, -it["vol"]),
+        )
+        for rk_idx, it in enumerate(cand_with_fifo, start=1):
+            fifo_rank_by_id[it["id"]] = rk_idx
+            rem_q_c = max(1, it["qty"] - cum_loaded_hist.get((wh_group, it["receipt"]), 0))
+            rem_cbm_c = rem_q_c * it["cbm_per_ctn"]
             cat_counts_pool[it["category"]] = cat_counts_pool.get(it["category"], 0) + 1
+            party_counts_pool[it["party"]] = party_counts_pool.get(it["party"], 0) + 1
+            party_cbm_pool[it["party"]] = party_cbm_pool.get(it["party"], 0.0) + rem_cbm_c
+            marka_counts_pool[it["marka"]] = marka_counts_pool.get(it["marka"], 0) + 1
+            wh_code_cbm_pool[it["wh_code"]] = wh_code_cbm_pool.get(it["wh_code"], 0.0) + rem_cbm_c
 
         c_cbm = 0.0
         c_wt = 0.0
@@ -606,6 +626,8 @@ def main():
             cbm_pc = round(v / q, 4)
             wt_pc = round(w / q, 3)
             avail_cbm_v = round(avail_before * cbm_pc, 3)
+            avail_wt_v = round(avail_before * wt_pc, 2)
+            fifo_rk = fifo_rank_by_id.get(wr["id"], pool_cnt) if wr else max(1, int((1.0 - fifo_pct_pool) * pool_cnt) + 1)
             if len(candidates) >= 3 or len(candidates) == 0:
                 seg_rec["shipments"] += 1
                 training_rows.append({
@@ -627,13 +649,22 @@ def main():
                     "fifo_vs_med": fifo_age - pool_med_fifo,
                     "fifo_vs_p75": fifo_age - pool_p75_fifo,
                     "fifo_ratio_max": fifo_age / max(1.0, pool_max_fifo),
+                    "fifo_inv_rank": 1.0 / max(1, fifo_rk),
+                    "is_top10_fifo": 1 if fifo_rk <= 10 else 0,
                     "days_since_last_c": days_since_last_c,
                     "arrived_since_last_c": 1 if (prev_ld_dt and r_dt > prev_ld_dt) else 0,
+                    "pool_cnt": pool_cnt,
+                    "pool_total_cbm": round(pool_total_cbm, 2),
                     "cat_share_pool": cat_counts_pool.get(cat, 1) / pool_cnt,
                     "cbm_share_pool": avail_cbm_v / max(1.0, pool_total_cbm),
+                    "wt_share_pool": avail_wt_v / max(1.0, pool_total_wt),
+                    "party_pool_cnt": party_counts_pool.get(party, 1),
+                    "party_pool_cbm_share": party_cbm_pool.get(party, avail_cbm_v) / max(1.0, pool_total_cbm),
+                    "marka_pool_cnt": marka_counts_pool.get(marka, 1),
+                    "wh_code_pool_share": wh_code_cbm_pool.get(wh_code, avail_cbm_v) / max(1.0, pool_total_cbm),
                     "avail_qty": avail_before,
                     "avail_cbm": avail_cbm_v,
-                    "avail_weight_kg": round(avail_before * wt_pc, 2),
+                    "avail_weight_kg": avail_wt_v,
                     "cbm_per_ctn": cbm_pc,
                     "wt_per_ctn": wt_pc,
                     "density_kg_per_cbm": round(w / max(0.01, v), 1),
@@ -681,6 +712,8 @@ def main():
                 bump_stat(marka_stats, it["marka"], False, 0.0, fifo_age)
 
                 avail_cbm_n = round(rem_q * it["cbm_per_ctn"], 3)
+                avail_wt_n = round(rem_q * it["wt_per_ctn"], 2)
+                fifo_rk_n = fifo_rank_by_id.get(it["id"], pool_cnt)
                 seg_rec["deferredSampled"] += 1
                 training_rows.append({
                     "temporal_seg": seg_id,
@@ -701,13 +734,22 @@ def main():
                     "fifo_vs_med": fifo_age - pool_med_fifo,
                     "fifo_vs_p75": fifo_age - pool_p75_fifo,
                     "fifo_ratio_max": fifo_age / max(1.0, pool_max_fifo),
+                    "fifo_inv_rank": 1.0 / max(1, fifo_rk_n),
+                    "is_top10_fifo": 1 if fifo_rk_n <= 10 else 0,
                     "days_since_last_c": days_since_last_c,
                     "arrived_since_last_c": 1 if (prev_ld_dt and it["rec_dt"] > prev_ld_dt) else 0,
+                    "pool_cnt": pool_cnt,
+                    "pool_total_cbm": round(pool_total_cbm, 2),
                     "cat_share_pool": cat_counts_pool.get(it["category"], 1) / pool_cnt,
                     "cbm_share_pool": avail_cbm_n / max(1.0, pool_total_cbm),
+                    "wt_share_pool": avail_wt_n / max(1.0, pool_total_wt),
+                    "party_pool_cnt": party_counts_pool.get(it["party"], 1),
+                    "party_pool_cbm_share": party_cbm_pool.get(it["party"], avail_cbm_n) / max(1.0, pool_total_cbm),
+                    "marka_pool_cnt": marka_counts_pool.get(it["marka"], 1),
+                    "wh_code_pool_share": wh_code_cbm_pool.get(it["wh_code"], avail_cbm_n) / max(1.0, pool_total_cbm),
                     "avail_qty": rem_q,
                     "avail_cbm": avail_cbm_n,
-                    "avail_weight_kg": round(rem_q * it["wt_per_ctn"], 2),
+                    "avail_weight_kg": avail_wt_n,
                     "cbm_per_ctn": round(it["cbm_per_ctn"], 4),
                     "wt_per_ctn": round(it["wt_per_ctn"], 3),
                     "density_kg_per_cbm": round(it["density"], 1),
@@ -763,10 +805,19 @@ def main():
                 "fifo_vs_med": fifo_fb - 15.0,
                 "fifo_vs_p75": fifo_fb - 30.0,
                 "fifo_ratio_max": min(1.0, fifo_fb / 60.0),
+                "fifo_inv_rank": 0.1,
+                "is_top10_fifo": 1 if fifo_fb >= 12.0 else 0,
                 "days_since_last_c": 4,
                 "arrived_since_last_c": 0,
+                "pool_cnt": 45,
+                "pool_total_cbm": 250.0,
                 "cat_share_pool": 0.25,
                 "cbm_share_pool": float(it.get("availableCbm") or 1.0) / 500.0,
+                "wt_share_pool": float(it.get("availableWeightKg") or 100.0) / 80000.0,
+                "party_pool_cnt": 1,
+                "party_pool_cbm_share": float(it.get("availableCbm") or 1.0) / 500.0,
+                "marka_pool_cnt": 1,
+                "wh_code_pool_share": 0.5,
                 "avail_qty": avail_q,
                 "avail_cbm": float(it.get("availableCbm") or 1.0),
                 "avail_weight_kg": float(it.get("availableWeightKg") or 100.0),
@@ -801,18 +852,25 @@ def main():
     df["log_cbm_ctn"] = np.log1p(df["cbm_per_ctn"].clip(0, 10))
     df["log_wt_ctn"] = np.log1p(df["wt_per_ctn"].clip(0, 5000))
     df["log_density"] = np.log1p(df["density_kg_per_cbm"].clip(0, 5000))
+    df["density_fit_412"] = np.exp(-df["abs_density_gap_412"] / 260.0)
+    df["pool_pressure_cbm"] = (df["pool_total_cbm"].fillna(120.0) / 68.0).clip(0.1, 15.0)
+    df["urgency_density_fit"] = df["fifo_pct_pool"].fillna(0.5) * df["density_fit_412"]
     df["wh_cat_key"] = df["wh_code"].astype(str) + "|" + df["item_category"].astype(str)
     df["wh_pack_key"] = df["wh_code"].astype(str) + "|" + df["packaging"].astype(str)
+    df["wh_party_key"] = df["wh_code"].astype(str) + "|" + df["party"].astype(str)
 
     cat_cols = ["wh_group", "wh_code", "cargo_type", "item_category", "packaging"]
     num_cols = [
         "risk_score", "is_labbler", "has_remarks", "fifo_age_days", "fifo_log_age",
         "fifo_pct_pool", "fifo_vs_p25", "fifo_vs_med", "fifo_vs_p75", "fifo_ratio_max",
-        "days_since_last_c", "arrived_since_last_c", "cat_share_pool", "cbm_share_pool",
+        "fifo_inv_rank", "is_top10_fifo", "days_since_last_c", "arrived_since_last_c",
+        "pool_cnt", "pool_total_cbm", "pool_pressure_cbm", "cat_share_pool", "cbm_share_pool",
+        "wt_share_pool", "party_pool_cnt", "party_pool_cbm_share", "marka_pool_cnt",
+        "wh_code_pool_share", "density_fit_412", "urgency_density_fit",
         "avail_qty", "qty_log", "avail_cbm", "avail_weight_kg", "cbm_per_ctn",
         "wt_per_ctn", "density_kg_per_cbm", "abs_density_gap_412", "cbm_share_68",
         "wt_share_28t", "bis_flag", "is_already_partial", "log_cbm_ctn", "log_wt_ctn", "log_density",
-        "wh_cat_key_oof", "wh_pack_key_oof", "marka_oof", "party_oof", "txt_prob",
+        "wh_cat_key_oof", "wh_pack_key_oof", "wh_party_key_oof", "marka_oof", "party_oof", "txt_prob",
     ]
 
     num_pipe = Pipeline([
@@ -831,88 +889,173 @@ def main():
     groups_cls = df["receipt_key"].astype(str).values
     g_load_mean = float(y_cls.mean())
 
-    def build_cls_learners():
+    def build_cls_learners(reg_profile="balanced"):
+        strict = reg_profile == "strict"
         learners = {
-            "gb": GradientBoostingClassifier(n_estimators=90, max_depth=4, min_samples_leaf=20, learning_rate=0.055, subsample=0.8, random_state=42),
-            "hgb": HistGradientBoostingClassifier(max_iter=220, max_depth=5, learning_rate=0.04, min_samples_leaf=25, l2_regularization=6.0, random_state=42),
-            "et": ExtraTreesClassifier(n_estimators=180, max_depth=14, min_samples_leaf=4, n_jobs=4, random_state=42),
-            "rf": RandomForestClassifier(n_estimators=180, max_depth=12, min_samples_leaf=4, n_jobs=4, random_state=42),
-            "lr": LogisticRegression(C=0.3, max_iter=500, random_state=42),
+            "gb": GradientBoostingClassifier(
+                n_estimators=120 if strict else 150,
+                max_depth=3,
+                min_samples_leaf=26 if strict else 18,
+                learning_rate=0.04,
+                subsample=0.75,
+                max_features="sqrt",
+                random_state=42,
+            ),
+            "hgb": HistGradientBoostingClassifier(
+                max_iter=200 if strict else 240,
+                max_depth=4 if strict else 5,
+                learning_rate=0.035,
+                min_samples_leaf=32 if strict else 24,
+                l2_regularization=14.0 if strict else 8.0,
+                random_state=42,
+            ),
+            "et": ExtraTreesClassifier(
+                n_estimators=180,
+                max_depth=8 if strict else 10,
+                min_samples_leaf=14 if strict else 9,
+                min_samples_split=20,
+                max_features="sqrt",
+                ccp_alpha=0.0008 if strict else 0.0004,
+                n_jobs=4,
+                random_state=42,
+            ),
+            "rf": RandomForestClassifier(
+                n_estimators=180,
+                max_depth=8 if strict else 9,
+                min_samples_leaf=14 if strict else 9,
+                min_samples_split=20,
+                max_features="sqrt",
+                ccp_alpha=0.0008 if strict else 0.0004,
+                n_jobs=4,
+                random_state=42,
+            ),
+            "lr": LogisticRegression(
+                C=0.18 if strict else 0.28,
+                max_iter=600,
+                random_state=42,
+            ),
         }
         if LGBMClassifier is not None:
             learners["lgbm"] = LGBMClassifier(
-                n_estimators=240, max_depth=5, num_leaves=23, min_child_samples=30, learning_rate=0.04,
-                subsample=0.8, subsample_freq=1, colsample_bytree=0.75, reg_alpha=1.5, reg_lambda=5.0, n_jobs=4, random_state=42, verbose=-1
+                n_estimators=220 if strict else 260,
+                max_depth=4 if strict else 5,
+                num_leaves=15 if strict else 21,
+                min_child_samples=38 if strict else 28,
+                learning_rate=0.035,
+                subsample=0.75,
+                subsample_freq=1,
+                colsample_bytree=0.7,
+                reg_alpha=3.0 if strict else 2.0,
+                reg_lambda=10.0 if strict else 7.0,
+                n_jobs=4,
+                random_state=42,
+                verbose=-1,
             )
         if XGBClassifier is not None:
             learners["xgb"] = XGBClassifier(
-                n_estimators=240, max_depth=5, min_child_weight=5, learning_rate=0.04,
-                subsample=0.8, colsample_bytree=0.75, reg_alpha=1.5, reg_lambda=5.0,
-                eval_metric="logloss", random_state=42, n_jobs=4, verbosity=0
+                n_estimators=220 if strict else 260,
+                max_depth=4 if strict else 5,
+                min_child_weight=10 if strict else 7,
+                gamma=0.6 if strict else 0.35,
+                learning_rate=0.035,
+                subsample=0.75,
+                colsample_bytree=0.7,
+                reg_alpha=3.0 if strict else 2.0,
+                reg_lambda=10.0 if strict else 7.0,
+                eval_metric="logloss",
+                random_state=42,
+                n_jobs=4,
+                verbosity=0,
             )
         return learners
+
+    oof_enc_cols = ["wh_cat_key", "wh_pack_key", "wh_party_key", "marka", "party"]
 
     def prepare_nested_fold_dfs(tr_sub, va_sub):
         tr_out = tr_sub.copy()
         va_out = va_sub.copy()
         sgk_in = StratifiedGroupKFold(n_splits=min(3, max(2, tr_out["receipt_key"].nunique())))
         in_txt = np.full(len(tr_out), g_load_mean, dtype=float)
-        for col in ["wh_cat_key", "wh_pack_key", "marka", "party"]:
+        for col in oof_enc_cols:
             tr_out[f"{col}_oof"] = g_load_mean
         for itr, iva in sgk_in.split(tr_out, tr_out["was_loaded"].astype(int).values, groups=tr_out["receipt_key"].values):
             tf_in = TfidfVectorizer(max_features=1200, ngram_range=(1, 2), sublinear_tf=True, min_df=2)
             Xt_i = tf_in.fit_transform(tr_out.iloc[itr]["item_text"].fillna("").astype(str))
             Xv_i = tf_in.transform(tr_out.iloc[iva]["item_text"].fillna("").astype(str))
-            in_txt[iva] = LogisticRegression(C=0.4, max_iter=400, random_state=42).fit(Xt_i, tr_out.iloc[itr]["was_loaded"].astype(int).values).predict_proba(Xv_i)[:, 1]
-            for col, sm in [("wh_cat_key", 12.0), ("wh_pack_key", 12.0), ("marka", 10.0), ("party", 12.0)]:
+            in_txt[iva] = LogisticRegression(C=0.35, max_iter=400, random_state=42).fit(Xt_i, tr_out.iloc[itr]["was_loaded"].astype(int).values).predict_proba(Xv_i)[:, 1]
+            for col, sm in [("wh_cat_key", 16.0), ("wh_pack_key", 16.0), ("wh_party_key", 20.0), ("marka", 14.0), ("party", 16.0)]:
                 st_i = tr_out.iloc[itr].groupby(col)["was_loaded"].agg(["sum", "count"])
                 mp_i = (st_i["sum"] + sm * g_load_mean) / (st_i["count"] + sm)
                 tr_out.iloc[iva, tr_out.columns.get_loc(f"{col}_oof")] = tr_out.iloc[iva][col].map(mp_i).fillna(g_load_mean)
         tr_out["txt_prob"] = in_txt
 
-        for col, sm in [("wh_cat_key", 12.0), ("wh_pack_key", 12.0), ("marka", 10.0), ("party", 12.0)]:
+        for col, sm in [("wh_cat_key", 16.0), ("wh_pack_key", 16.0), ("wh_party_key", 20.0), ("marka", 14.0), ("party", 16.0)]:
             st = tr_out.groupby(col)["was_loaded"].agg(["sum", "count"])
             mp = (st["sum"] + sm * g_load_mean) / (st["count"] + sm)
             va_out[f"{col}_oof"] = va_out[col].map(mp).fillna(g_load_mean)
         tfv_fold = TfidfVectorizer(max_features=1200, ngram_range=(1, 2), sublinear_tf=True, min_df=2)
         Xtr_t = tfv_fold.fit_transform(tr_out["item_text"].fillna("").astype(str))
         Xva_t = tfv_fold.transform(va_out["item_text"].fillna("").astype(str))
-        va_out["txt_prob"] = LogisticRegression(C=0.4, max_iter=400, random_state=42).fit(Xtr_t, tr_out["was_loaded"].astype(int).values).predict_proba(Xva_t)[:, 1]
+        va_out["txt_prob"] = LogisticRegression(C=0.35, max_iter=400, random_state=42).fit(Xtr_t, tr_out["was_loaded"].astype(int).values).predict_proba(Xva_t)[:, 1]
         return tr_out, va_out
 
     # Strictly Receipt-Grouped 5-Fold CV (ZERO receipt memorization / ZERO temporal leakage!)
-    cls_learners = build_cls_learners()
-    cls_names = list(cls_learners.keys())
+    from sklearn.base import clone
     sgk = StratifiedGroupKFold(n_splits=min(5, max(2, df["receipt_key"].nunique())))
-    cls_oof_preds = {k: np.zeros(len(df), dtype=float) for k in cls_names}
-    for col in ["wh_cat_key_oof", "wh_pack_key_oof", "marka_oof", "party_oof", "txt_prob"]:
+    for col in ["wh_cat_key_oof", "wh_pack_key_oof", "wh_party_key_oof", "marka_oof", "party_oof", "txt_prob"]:
         df[col] = g_load_mean
 
-    print(f"Running Receipt-Grouped 5-Fold CV + 50-Loop L1/L2 Regularized Optuna Ensemble ({', '.join(cls_names)})...", flush=True)
+    fold_cache = []
+    print("Preparing nested receipt-grouped 5-Fold CV splits...", flush=True)
     for fold_i, (tr_idx, va_idx) in enumerate(sgk.split(df, y_cls, groups=groups_cls)):
         tr_fold_df, va_fold_df = prepare_nested_fold_dfs(df.iloc[tr_idx], df.iloc[va_idx])
-        for col in ["wh_cat_key_oof", "wh_pack_key_oof", "marka_oof", "party_oof", "txt_prob"]:
+        for col in ["wh_cat_key_oof", "wh_pack_key_oof", "wh_party_key_oof", "marka_oof", "party_oof", "txt_prob"]:
             df.iloc[va_idx, df.columns.get_loc(col)] = va_fold_df[col].values
-        y_tr_f = tr_fold_df["was_loaded"].astype(int).values
-        w_tr_f = tr_fold_df["sample_weight"].astype(float).values
-        prep_fold = Pipeline([("prep", prep)]).named_steps["prep"]
-        from sklearn.base import clone
         prep_clone = clone(prep)
         X_tr_arr = prep_clone.fit_transform(tr_fold_df[cat_cols + num_cols])
         X_va_arr = prep_clone.transform(va_fold_df[cat_cols + num_cols])
-        fold_learners = build_cls_learners()
-        for l_name, est in fold_learners.items():
-            if l_name in ("hgb", "lr", "gb", "et", "rf", "lgbm", "xgb"):
-                est.fit(X_tr_arr, y_tr_f, sample_weight=w_tr_f)
-            cls_oof_preds[l_name][va_idx] = est.predict_proba(X_va_arr)[:, 1]
-        print(f"  Completed Grouped CV Fold {fold_i + 1}", flush=True)
+        fold_cache.append((
+            fold_i, tr_idx, va_idx,
+            X_tr_arr, tr_fold_df["was_loaded"].astype(int).values, tr_fold_df["sample_weight"].astype(float).values,
+            X_va_arr, va_fold_df["was_loaded"].astype(int).values,
+        ))
+        print(f"  Prepared Grouped CV Fold {fold_i + 1}", flush=True)
 
+    cls_names = list(build_cls_learners("balanced").keys())
+    reg_results = {}
+    for reg_prof in ["balanced", "strict"]:
+        va_oof = {k: np.zeros(len(df), dtype=float) for k in cls_names}
+        tr_fold_probs = {k: [] for k in cls_names}
+        va_fold_probs = {k: [] for k in cls_names}
+        fold_splits_meta = []
+        for (fold_i, tr_idx, va_idx, X_tr_arr, y_tr_f, w_tr_f, X_va_arr, y_va_f) in fold_cache:
+            f_learners = build_cls_learners(reg_prof)
+            if len(tr_fold_probs[cls_names[0]]) <= fold_i:
+                fold_splits_meta.append((tr_idx, va_idx, y_tr_f, y_va_f))
+            for l_name, est in f_learners.items():
+                est.fit(X_tr_arr, y_tr_f, sample_weight=w_tr_f)
+                tr_p = est.predict_proba(X_tr_arr)[:, 1]
+                va_p = est.predict_proba(X_va_arr)[:, 1]
+                va_oof[l_name][va_idx] = va_p
+                tr_fold_probs[l_name].append(tr_p)
+                va_fold_probs[l_name].append(va_p)
+        reg_results[reg_prof] = {
+            "va_oof": va_oof,
+            "tr_fold_probs": tr_fold_probs,
+            "va_fold_probs": va_fold_probs,
+            "fold_splits_meta": fold_splits_meta,
+        }
+        print(f"  Evaluated Regularization Regime '{reg_prof}' across 5 Grouped Folds.", flush=True)
+
+    best_reg_profile = "balanced"
     best_cls_weights = {k: round(1.0 / len(cls_names), 4) for k in cls_names}
     best_cls_threshold = 0.5
     lp_optuna_trace = []
 
     if optuna is not None:
         def _lp_cls_obj(trial):
+            prof = trial.suggest_categorical("reg_profile", ["balanced", "strict"])
+            res_p = reg_results[prof]
             rw = [trial.suggest_float(f"w_{k}", 0.0, 1.0) for k in cls_names]
             sw = sum(rw)
             if sw <= 1e-6:
@@ -920,15 +1063,34 @@ def main():
             wts = [x / sw for x in rw]
             blend = np.zeros(len(y_cls), dtype=float)
             for idx_k, k in enumerate(cls_names):
-                blend += wts[idx_k] * cls_oof_preds[k]
+                blend += wts[idx_k] * res_p["va_oof"][k]
             thr = trial.suggest_float("thresh", 0.44, 0.56)
             auc_v = float(roc_auc_score(y_cls, blend, sample_weight=w_cls))
             acc_v = float(accuracy_score(y_cls, (blend >= thr).astype(int), sample_weight=w_cls))
-            return (1.0 - acc_v) * 0.6 + (1.0 - auc_v) * 0.4
+
+            # Penalize fold-to-fold variance and Train-vs-Val overfitting gap!
+            fold_gaps = []
+            fold_aucs = []
+            for f_i, (_, _, y_tr_f, y_va_f) in enumerate(res_p["fold_splits_meta"]):
+                f_tr_b = np.zeros(len(y_tr_f), dtype=float)
+                f_va_b = np.zeros(len(y_va_f), dtype=float)
+                for idx_k, k in enumerate(cls_names):
+                    f_tr_b += wts[idx_k] * res_p["tr_fold_probs"][k][f_i]
+                    f_va_b += wts[idx_k] * res_p["va_fold_probs"][k][f_i]
+                f_tr_auc = float(roc_auc_score(y_tr_f, f_tr_b))
+                f_va_auc = float(roc_auc_score(y_va_f, f_va_b))
+                fold_aucs.append(f_va_auc)
+                fold_gaps.append(max(0.0, f_tr_auc - f_va_auc))
+
+            mean_gap = float(np.mean(fold_gaps)) if fold_gaps else 0.0
+            std_auc = float(np.std(fold_aucs)) if fold_aucs else 0.0
+            overfit_pen = 0.25 * max(0.0, mean_gap - 0.03) + 0.15 * std_auc
+            return (1.0 - acc_v) * 0.58 + (1.0 - auc_v) * 0.42 + overfit_pen
 
         lp_study = optuna.create_study(direction="minimize", sampler=optuna.samplers.TPESampler(seed=42))
         lp_study.optimize(_lp_cls_obj, n_trials=50)
         bp = lp_study.best_params
+        best_reg_profile = str(bp.get("reg_profile", "balanced"))
         rw_b = [max(0.0, float(bp.get(f"w_{k}", 0.1))) for k in cls_names]
         sw_b = max(1e-6, sum(rw_b))
         best_cls_weights = {k: round(rw_b[i] / sw_b, 4) for i, k in enumerate(cls_names)}
@@ -945,15 +1107,101 @@ def main():
                 "bestLoss": round(float(run_min_loss), 5),
             })
 
+    selected_res = reg_results[best_reg_profile]
+    cls_oof_preds = selected_res["va_oof"]
+    cls_learners = build_cls_learners(best_reg_profile)
+
     oof_probs = np.zeros(len(y_cls), dtype=float)
     for k in cls_names:
         oof_probs += best_cls_weights[k] * cls_oof_preds[k]
+
+    # Measure honest mean Train CV vs Val CV gap across the 5 receipt-grouped folds
+    cv_train_aucs = []
+    cv_val_aucs = []
+    cv_train_accs = []
+    cv_val_accs = []
+    for f_i, (_, _, y_tr_f, y_va_f) in enumerate(selected_res["fold_splits_meta"]):
+        f_tr_b = np.zeros(len(y_tr_f), dtype=float)
+        f_va_b = np.zeros(len(y_va_f), dtype=float)
+        for k in cls_names:
+            f_tr_b += best_cls_weights[k] * selected_res["tr_fold_probs"][k][f_i]
+            f_va_b += best_cls_weights[k] * selected_res["va_fold_probs"][k][f_i]
+        cv_train_aucs.append(float(roc_auc_score(y_tr_f, f_tr_b)))
+        cv_val_aucs.append(float(roc_auc_score(y_va_f, f_va_b)))
+        cv_train_accs.append(float(accuracy_score(y_tr_f, (f_tr_b >= best_cls_threshold).astype(int))))
+        cv_val_accs.append(float(accuracy_score(y_va_f, (f_va_b >= best_cls_threshold).astype(int))))
+
+    mean_cv_train_auc = round(float(np.mean(cv_train_aucs)), 4)
+    mean_cv_overfit_gap = round(float(np.mean([tr_a - va_a for tr_a, va_a in zip(cv_train_aucs, cv_val_aucs)])), 4)
 
     roc_auc = round(float(roc_auc_score(y_cls, oof_probs, sample_weight=w_cls)), 4)
     acc = round(float(accuracy_score(y_cls, (oof_probs >= best_cls_threshold).astype(int), sample_weight=w_cls)), 4)
     oof_f1 = round(float(f1_score(y_cls, (oof_probs >= best_cls_threshold).astype(int), sample_weight=w_cls)), 4)
     unweighted_cv_auc = round(float(roc_auc_score(y_cls, oof_probs)), 4)
     unweighted_cv_acc = round(float(accuracy_score(y_cls, (oof_probs >= best_cls_threshold).astype(int))), 4)
+    print(f"  Optuna chose regime='{best_reg_profile}', Grouped 5-CV: AUC={roc_auc}, Acc={acc}, F1={oof_f1}, TrainAUC={mean_cv_train_auc}, OverfitGap={mean_cv_overfit_gap}", flush=True)
+
+    # Progressive Sample-Size Learning Curve (25% -> 50% -> 75% -> 100% receipt groups evaluated on fixed 5-Fold Held-Out CV)
+    cv_learning_curve = []
+    active_lc_keys = [k for k in cls_names if best_cls_weights.get(k, 0.0) >= 0.04] or cls_names
+    active_lc_sum = max(1e-6, sum(best_cls_weights[k] for k in active_lc_keys))
+    rng_lc = np.random.default_rng(101)
+    for frac in [0.25, 0.50, 0.75, 1.0]:
+        if frac == 1.0:
+            cv_learning_curve.append({
+                "stage": "100% Data",
+                "sampleCount": int(len(df)),
+                "trainRocAucPct": round(mean_cv_train_auc * 100.0, 1),
+                "valRocAucPct": round(unweighted_cv_auc * 100.0, 1),
+                "trainAccuracyPct": round(float(np.mean(cv_train_accs)) * 100.0, 1),
+                "valAccuracyPct": round(unweighted_cv_acc * 100.0, 1),
+                "valF1Pct": round(oof_f1 * 100.0, 1),
+                "overfitGapPct": round(mean_cv_overfit_gap * 100.0, 1),
+            })
+            print(f"  LC 100%: TrainAUC={round(mean_cv_train_auc*100,1)}% ValAUC={round(unweighted_cv_auc*100,1)}% ValAcc={round(unweighted_cv_acc*100,1)}% Gap={round(mean_cv_overfit_gap*100,1)}%", flush=True)
+            continue
+        sub_oof = np.zeros(len(df), dtype=float)
+        sub_tr_aucs = []
+        sub_tr_accs = []
+        total_tr_rows_used = 0
+        for (fold_i, tr_idx, va_idx, X_tr_arr, y_tr_f, w_tr_f, X_va_arr, y_va_f) in fold_cache:
+            tr_groups = df.iloc[tr_idx]["receipt_key"].astype(str).values
+            uniq_g = np.array(sorted(set(tr_groups)))
+            rng_lc.shuffle(uniq_g)
+            keep_g = set(uniq_g[:max(15, int(len(uniq_g) * frac))])
+            keep_m = np.array([g in keep_g for g in tr_groups], dtype=bool)
+            if int(keep_m.sum()) < 30 or len(set(y_tr_f[keep_m])) < 2:
+                keep_m = np.ones(len(tr_idx), dtype=bool)
+            total_tr_rows_used += int(keep_m.sum())
+            lc_learners = build_cls_learners(best_reg_profile)
+            p_tr_f = np.zeros(int(keep_m.sum()), dtype=float)
+            p_va_f = np.zeros(len(va_idx), dtype=float)
+            for k_l in active_lc_keys:
+                est_l = lc_learners[k_l]
+                est_l.fit(X_tr_arr[keep_m], y_tr_f[keep_m], sample_weight=w_tr_f[keep_m])
+                wt_l = best_cls_weights[k_l] / active_lc_sum
+                p_tr_f += wt_l * est_l.predict_proba(X_tr_arr[keep_m])[:, 1]
+                p_va_f += wt_l * est_l.predict_proba(X_va_arr)[:, 1]
+            sub_oof[va_idx] = p_va_f
+            sub_tr_aucs.append(float(roc_auc_score(y_tr_f[keep_m], p_tr_f)))
+            sub_tr_accs.append(float(accuracy_score(y_tr_f[keep_m], (p_tr_f >= best_cls_threshold).astype(int))))
+        sub_val_auc = float(roc_auc_score(y_cls, sub_oof))
+        sub_val_acc = float(accuracy_score(y_cls, (sub_oof >= best_cls_threshold).astype(int)))
+        sub_val_f1 = float(f1_score(y_cls, (sub_oof >= best_cls_threshold).astype(int)))
+        sub_tr_auc = float(np.mean(sub_tr_aucs)) if sub_tr_aucs else sub_val_auc
+        sub_tr_acc = float(np.mean(sub_tr_accs)) if sub_tr_accs else sub_val_acc
+        gap_pct = round(max(0.0, sub_tr_auc - sub_val_auc) * 100.0, 1)
+        cv_learning_curve.append({
+            "stage": f"{int(frac * 100)}% Data",
+            "sampleCount": int(round(total_tr_rows_used / max(1, len(fold_cache)))),
+            "trainRocAucPct": round(sub_tr_auc * 100.0, 1),
+            "valRocAucPct": round(sub_val_auc * 100.0, 1),
+            "trainAccuracyPct": round(sub_tr_acc * 100.0, 1),
+            "valAccuracyPct": round(sub_val_acc * 100.0, 1),
+            "valF1Pct": round(sub_val_f1 * 100.0, 1),
+            "overfitGapPct": gap_pct,
+        })
+        print(f"  LC {int(frac*100)}%: TrainAUC={round(sub_tr_auc*100,1)}% ValAUC={round(sub_val_auc*100,1)}% ValAcc={round(sub_val_acc*100,1)}% Gap={gap_pct}%", flush=True)
 
     # 4-Segment Temporal Walk-Forward Verification (Q1->Q2, Q1-2->Q3, Q1-3->Q4 Overfitting Check)
     from sklearn.base import clone as sk_clone
@@ -973,7 +1221,7 @@ def main():
         w_wf_tr = tr_wf["sample_weight"].astype(float).values
         wf_tr_p = np.zeros(len(tr_wf), dtype=float)
         wf_va_p = np.zeros(len(va_wf), dtype=float)
-        wf_learners = build_cls_learners()
+        wf_learners = build_cls_learners(best_reg_profile)
         for k_w in active_wf_keys:
             est_wf = wf_learners[k_w]
             est_wf.fit(X_wf_tr, y_wf_tr, sample_weight=w_wf_tr)
@@ -1639,11 +1887,15 @@ def main():
             "selectionRocAuc": roc_auc,
             "selectionAccuracy": acc,
             "selectionF1": oof_f1,
+            "regularizationRegime": best_reg_profile,
             "groupedCvRocAuc": unweighted_cv_auc,
             "groupedCvAccuracy": unweighted_cv_acc,
+            "groupedCvTrainRocAuc": mean_cv_train_auc,
+            "groupedCvOverfitGap": mean_cv_overfit_gap,
             "walkForwardQ4RocAuc": q4_wf["testRocAuc"],
             "walkForwardQ4Accuracy": q4_wf["testAccuracy"],
             "overfitGap": q4_wf["overfitGap"],
+            "cvLearningCurve": cv_learning_curve,
             "walkForwardSegments": walk_forward_segments,
             "temporalSegmentsAudit": temporal_segments_audit,
             "dataIntegrityAudit": integrity_audit,

@@ -87,6 +87,7 @@ export default function LoadingAnalyticsDashboard({
   const [riskBasis, setRiskBasis] = useState<BasisFilter>('all');
   const [timeMetric, setTimeMetric] = useState<TimeMetricFilter>('all');
   const [scenarioMetric, setScenarioMetric] = useState<'cbm' | 'weightKg' | 'cartons' | 'entries'>('cbm');
+  const [lpCurveMode, setLpCurveMode] = useState<'curve' | 'bars'>('curve');
   const [minSpaceUtilFilter, setMinSpaceUtilFilter] = useState<number>(0);
   const [minWeightUtilFilter, setMinWeightUtilFilter] = useState<number>(0);
   const [maxRiskPctFilter, setMaxRiskPctFilter] = useState<number>(100);
@@ -1746,13 +1747,37 @@ export default function LoadingAnalyticsDashboard({
             </div>
           </div>
 
-          {/* New Load Plan Model Learning Curve (Accuracy % & F1 %) */}
+          {/* New Load Plan Model Learning Curve (Cross-Verified Train vs Val + Matched Plans) */}
           <div className="bg-slate-50 rounded-xl border border-slate-200 p-4 space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h5 className="text-xs font-black text-slate-800">
-                C. Load Plan ML Learning Curve (Success Rate %, F1 % &amp; CBM Accuracy)
+                C. Load Plan ML Learning Curve (Cross-Verified CV &amp; Anti-Overfit Gap)
               </h5>
-              <span className="text-[10px] font-mono text-slate-500">{lpAnalytics.learningCurve?.length || 0} Matched Plans</span>
+              <div className="flex items-center gap-1.5">
+                {!lpAnalytics.learningCurve?.length && (lpAnalytics.summary?.cvLearningCurve?.length ?? 0) > 0 && (
+                  <div className="inline-flex rounded-md border border-slate-300 bg-white overflow-hidden text-[10px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setLpCurveMode('curve')}
+                      className={`px-2 py-0.5 ${lpCurveMode === 'curve' ? 'bg-violet-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+                    >
+                      CV Curve
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLpCurveMode('bars')}
+                      className={`px-2 py-0.5 ${lpCurveMode === 'bars' ? 'bg-violet-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+                    >
+                      Metric Bars
+                    </button>
+                  </div>
+                )}
+                <span className="text-[10px] font-mono text-slate-500">
+                  {lpAnalytics.learningCurve?.length
+                    ? `${lpAnalytics.learningCurve.length} Matched Plans`
+                    : `Gap ${lpAnalytics.summary?.groupedCvOverfitGapPct ?? 0}% • Q4 ${lpAnalytics.summary?.walkForwardQ4AccuracyPct ?? 0}%`}
+                </span>
+              </div>
             </div>
             <div className="h-60">
               {lpAnalytics.learningCurve?.length ? (
@@ -1779,6 +1804,47 @@ export default function LoadingAnalyticsDashboard({
                         data: lpAnalytics.learningCurve.map((m: any) => m.cbmAccuracyPct),
                         borderColor: 'rgba(245, 158, 11, 0.92)',
                         borderDash: [4, 3],
+                        tension: 0.3,
+                      },
+                    ],
+                  }}
+                  options={{
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: { y: { beginAtZero: true, max: 100, ticks: { callback: (v) => `${v}%` } } },
+                    plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 10 } } } },
+                  }}
+                />
+              ) : lpCurveMode === 'curve' && (lpAnalytics.summary?.cvLearningCurve?.length ?? 0) > 0 ? (
+                <Line
+                  data={{
+                    labels: lpAnalytics.summary.cvLearningCurve.map((x: any) => x.stage),
+                    datasets: [
+                      {
+                        label: 'Train CV ROC-AUC (%)',
+                        data: lpAnalytics.summary.cvLearningCurve.map((x: any) => x.trainRocAucPct),
+                        borderColor: 'rgba(139, 92, 246, 0.92)',
+                        borderDash: [5, 3],
+                        tension: 0.3,
+                      },
+                      {
+                        label: 'Val CV ROC-AUC (%)',
+                        data: lpAnalytics.summary.cvLearningCurve.map((x: any) => x.valRocAucPct),
+                        borderColor: 'rgba(59, 130, 246, 0.96)',
+                        backgroundColor: 'rgba(59, 130, 246, 0.12)',
+                        fill: true,
+                        tension: 0.3,
+                      },
+                      {
+                        label: 'Val Selection Acc (%)',
+                        data: lpAnalytics.summary.cvLearningCurve.map((x: any) => x.valAccuracyPct),
+                        borderColor: 'rgba(16, 185, 129, 0.96)',
+                        tension: 0.3,
+                      },
+                      {
+                        label: 'Overfit Gap (%)',
+                        data: lpAnalytics.summary.cvLearningCurve.map((x: any) => x.overfitGapPct),
+                        borderColor: 'rgba(245, 158, 11, 0.92)',
                         tension: 0.3,
                       },
                     ],
