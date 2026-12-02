@@ -1049,9 +1049,14 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
 
   useEffect(() => {
     fetchWarehouses();
-    dispatch(fetchUploadHistory());
     fetchHubApiStats();
-  }, [dispatch]);
+  }, []);
+
+  useEffect(() => {
+    if (activeSubTab === 'uploads' && uploadHistory.length === 0) {
+      dispatch(fetchUploadHistory());
+    }
+  }, [activeSubTab, uploadHistory.length, dispatch]);
 
   const handleCreateWarehouse = async (e: React.FormEvent) => {
     e.preventDefault();

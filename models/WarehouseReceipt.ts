@@ -264,6 +264,10 @@ WarehouseReceiptSchema.index({ receipt: 1, warehouse: 1 }, { unique: true });
 
 // Fast search indexes for warehouse stock filtering, FIFO unloaded queries, date-wise notifications, and party lookups
 WarehouseReceiptSchema.index({ date: -1, createdAt: -1 });
+WarehouseReceiptSchema.index({ uploadedAt: -1 });
+WarehouseReceiptSchema.index({ quantity: 1, uploadedAt: -1 });
+WarehouseReceiptSchema.index({ mainMarka: 1 });
+WarehouseReceiptSchema.index({ chinaId: 1, createdAt: -1 });
 WarehouseReceiptSchema.index({ warehouse: 1, status: 1 });
 WarehouseReceiptSchema.index({ warehouse: 1, remainingQuantity: 1, date: 1 });
 WarehouseReceiptSchema.index({ party: 1, warehouse: 1 });

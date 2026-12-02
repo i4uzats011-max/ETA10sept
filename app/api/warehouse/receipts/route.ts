@@ -106,8 +106,7 @@ export async function GET(req: NextRequest) {
         ]);
       }
     } else if (!search) {
-      // Background throttled China Portal delta sync (max once every 2 minutes) so portal updates hit DB fast
-      syncRecentChinaUpdatesIfStale(120_000).catch(() => {});
+      // China portal sync runs hourly on /api/cron/china-sync inside IST operating hours (never block interactive reads)
     }
 
     // Attach active container allocations to each receipt using indexed $in queries (never O(N) RegExp $or!)

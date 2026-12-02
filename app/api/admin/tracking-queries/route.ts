@@ -16,6 +16,11 @@ export async function GET(req: NextRequest) {
 
   try {
     await connectToDatabase();
+    const { searchParams } = new URL(req.url);
+    if (searchParams.get('badgeOnly') === '1') {
+      const pendingCount = await TrackingQuery.countDocuments({ status: 'Pending' });
+      return NextResponse.json({ success: true, pendingCount });
+    }
 
     // Auto-reply to any pending queries past their 15–45 minute human SLA window before listing
     await Promise.race([

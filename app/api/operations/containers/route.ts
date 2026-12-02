@@ -11,6 +11,10 @@ import { evaluateItemCustomsRisk, FORTY_FT_SPECS } from '@/lib/customsRulesEngin
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
+// Short-lived cache for full fleet container summary to eliminate repeated 2,800-item risk loops
+let operationsContainersCache: { payload: any; cachedAt: number } | null = null;
+const OPS_CACHE_TTL_MS = 60_000;
+
 function calculateDaysRemaining(dateStr?: string | null): number | null {
   if (!dateStr || dateStr === 'N/A' || dateStr === 'Pending' || dateStr === '—') {
     return null;
@@ -48,22 +52,27 @@ export async function GET(req: NextRequest) {
           (c) => new RegExp(`^${c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')
         );
 
-        const containerDocs: any[] = await Container.find({
-          $or: [{ container: { $in: regexes } }, { containerNumber: { $in: regexes } }],
-        }).lean();
-
-        // Fetch all shipments inside these containers
-        const shipments: any[] = await Shipment.find({
-          $or: [{ container: { $in: regexes } }, { containerNumber: { $in: regexes } }],
-        })
-          .sort({ date: -1 })
-          .lean();
+        const [containerDocs, shipments]: [any[], any[]] = await Promise.all([
+          Container.find({
+            $or: [{ container: { $in: regexes } }, { containerNumber: { $in: regexes } }],
+          })
+            .select('-jsonCargoData -apiCallHistory')
+            .lean(),
+          Shipment.find({
+            $or: [{ container: { $in: regexes } }, { containerNumber: { $in: regexes } }],
+          })
+            .select('receipt container containerNumber date warehouse mainMarka subMarka party english commodity chinese quantity weight volume status')
+            .sort({ date: -1 })
+            .lean(),
+        ]);
 
         // Fetch warehouse receipts for matched receipt numbers
         const receiptNos = Array.from(new Set(shipments.map((s) => s.receipt).filter(Boolean)));
         const whReceipts: any[] =
           receiptNos.length > 0
-            ? await WarehouseReceipt.find({ receipt: { $in: receiptNos } }).lean()
+            ? await WarehouseReceipt.find({ receipt: { $in: receiptNos } })
+                .select('receipt date warehouse mainMarka subMarka party english commodity chinese quantity weight volume rate salesPerson salesRemarks remarks status')
+                .lean()
             : [];
 
         const whMap = new Map<string, any>();
@@ -105,9 +114,17 @@ export async function GET(req: NextRequest) {
       }
     }
 
+    const forceRefresh = searchParams.get('refresh') === '1';
+    if (!forceRefresh && operationsContainersCache && Date.now() - operationsContainersCache.cachedAt < OPS_CACHE_TTL_MS) {
+      return NextResponse.json(operationsContainersCache.payload);
+    }
+
     // Fetch containers, shipment aggregates & warehouse receipt metadata in parallel to cut Vercel cold-start latency
     const [storedContainers, distinctShipmentContainers, whReceiptMetaDocs] = await Promise.all([
-      Container.find({}).sort({ container: 1 }).lean(),
+      Container.find({})
+        .select('-jsonCargoData -apiCallHistory')
+        .sort({ container: 1 })
+        .lean(),
       Shipment.aggregate([
         {
           $match: {
@@ -524,11 +541,13 @@ export async function GET(req: NextRequest) {
     // Sort alphabetically by container name
     containers.sort((a, b) => a.container.localeCompare(b.container, undefined, { numeric: true }));
 
-    return NextResponse.json({
+    const responsePayload = {
       success: true,
       count: containers.length,
       containers,
-    });
+    };
+    operationsContainersCache = { payload: responsePayload, cachedAt: Date.now() };
+    return NextResponse.json(responsePayload);
   } catch (error: any) {
     console.error('Error fetching operations containers:', error);
     return NextResponse.json({ error: error?.message || 'Server error' }, { status: 500 });

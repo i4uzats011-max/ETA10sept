@@ -170,13 +170,15 @@ export default function OperationsPortalPage() {
     checkAuth();
   }, [router]);
 
-  // Fetch pending queries count
+  // Fetch pending queries count via lightweight badge-only query
   const fetchQueriesBadge = async () => {
     try {
-      const res = await fetch('/api/admin/tracking-queries');
+      const res = await fetch('/api/admin/tracking-queries?badgeOnly=1');
       if (res.ok) {
         const data = await res.json();
-        if (data.success && Array.isArray(data.queries)) {
+        if (data.success && typeof data.pendingCount === 'number') {
+          setPendingQueriesCount(data.pendingCount);
+        } else if (data.success && Array.isArray(data.queries)) {
           const pending = data.queries.filter((q: any) => q.status === 'Pending').length;
           setPendingQueriesCount(pending);
         }
@@ -188,7 +190,9 @@ export default function OperationsPortalPage() {
 
   useEffect(() => {
     fetchQueriesBadge();
-    const interval = setInterval(fetchQueriesBadge, 30000);
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') fetchQueriesBadge();
+    }, 90000);
     return () => clearInterval(interval);
   }, []);
 

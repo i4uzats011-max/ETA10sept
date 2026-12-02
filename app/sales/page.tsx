@@ -202,13 +202,15 @@ export default function SalesPortalPage() {
     }
   };
 
-  // Fetch live count of customer queries for badge
+  // Fetch lightweight count of customer queries for badge
   const fetchQueriesBadge = async () => {
     try {
-      const res = await fetch('/api/admin/tracking-queries');
+      const res = await fetch('/api/admin/tracking-queries?badgeOnly=1');
       if (res.ok) {
         const data = await res.json();
-        if (data.success && Array.isArray(data.queries)) {
+        if (data.success && typeof data.pendingCount === 'number') {
+          setPendingQueriesCount(data.pendingCount);
+        } else if (data.success && Array.isArray(data.queries)) {
           const pending = data.queries.filter((q: any) => q.status === 'Pending').length;
           setPendingQueriesCount(pending);
         }
