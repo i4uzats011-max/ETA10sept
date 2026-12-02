@@ -48,8 +48,10 @@ interface SalesExceptionReportProps {
 export default function SalesExceptionReport({ currentUser }: SalesExceptionReportProps) {
   // Top-level two-part mode:
   // 'STANDARD' = Existing formula (b = r - l) optimized + click breakdown
-  // 'ML' = Machine Learning UI (Customer Marka Leaderboard + ML Over-Claim & Anomaly Detection, Weekly Sunday tuned)
+  // 'ML' = Machine Learning UI (Container-wise + Customer Marka Leaderboard + Record-level Trace, Sunday tuned)
   const [activeTab, setActiveTab] = useState<'STANDARD' | 'ML'>('STANDARD');
+  const [mlSubView, setMlSubView] = useState<'ALL' | 'CONTAINERS' | 'MARKAS' | 'RECORDS'>('ALL');
+  const [expandedMlContainer, setExpandedMlContainer] = useState<string | null>(null);
   const [mlFilterTrace, setMlFilterTrace] = useState<string>('ALL');
 
   // Filters & State (supports selecting ONE OR MORE parameters simultaneously)
@@ -74,6 +76,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
     items: any[];
     mlItems?: any[];
     markaRankings?: any[];
+    containerMlRankings?: any[];
     availableContainers: any[];
     availableWarehouses: string[];
   }>({
@@ -119,6 +122,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
     items: [],
     mlItems: [],
     markaRankings: [],
+    containerMlRankings: [],
     availableContainers: [],
     availableWarehouses: [],
   });
@@ -325,6 +329,22 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
     }
     return list;
   }, [reportData.markaRankings, searchQuery]);
+
+  const displayContainerMlRankings = useMemo(() => {
+    let list = reportData.containerMlRankings || [];
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      list = list.filter(
+        (c: any) =>
+          String(c.container ?? '').toLowerCase().includes(q) ||
+          String(c.containerNumber ?? '').toLowerCase().includes(q) ||
+          String(c.warehouse ?? '').toLowerCase().includes(q) ||
+          (Array.isArray(c.markasAffected) && c.markasAffected.some((mk: string) => String(mk).toLowerCase().includes(q))) ||
+          (Array.isArray(c.anomalies) && c.anomalies.some((a: any) => String(a.receipt ?? '').toLowerCase().includes(q)))
+      );
+    }
+    return list;
+  }, [reportData.containerMlRankings, searchQuery]);
 
   const summary = reportData.summary || {};
   const mlSummary = reportData.mlSummary || {};
@@ -582,10 +602,11 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
           <div className="flex items-center space-x-2 text-[11px] text-slate-300 bg-slate-800/70 border border-slate-700 rounded-xl px-3 py-1.5">
             <Cpu className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             <span>
-              <strong className="text-emerald-300">{mlModelMeta.version || 'ml-exc-v2.0'}</strong>
-              {' '}• <strong className="text-white">{mlModelMeta.iterationsCompleted || 10} CV Iterations</strong>
-              {mlModelMeta.overfitGapPct !== undefined ? ` • Overfit Gap ${mlModelMeta.overfitGapPct}%` : ''}
-              {' '}• Tuned <strong className="text-amber-300">Sunday IST Only</strong>
+              <strong className="text-emerald-300">{mlModelMeta.version || 'ml-exc-v2.1'}</strong>
+              {' '}• <strong className="text-white">{mlModelMeta.cumulativeIterations || mlModelMeta.iterationsCompleted || 20} CV Runs</strong>
+              {mlModelMeta.learningCurveImprovementPct ? ` • +${mlModelMeta.learningCurveImprovementPct}% Learning Curve` : ''}
+              {mlModelMeta.overfitGapPct !== undefined ? ` • Overfit ${mlModelMeta.overfitGapPct}%` : ''}
+              {' '}• <strong className="text-amber-300">Sunday IST Auto-Tune</strong>
             </span>
           </div>
         </div>
@@ -1330,10 +1351,194 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
       </div>
       )}
 
-      {/* ─── 6B. ML INTELLIGENCE & CUSTOMER MARKA AUDIT UI (NEW PART 2 TAB) ─── */}
+      {/* ─── 6B. ML INTELLIGENCE, CONTAINER & MARKA AUDIT UI (REDESIGNED PART 2 TAB) ─── */}
       {activeTab === 'ML' && (
         <div className="space-y-4">
+          {/* ML MODEL CONVERGENCE & SUB-VIEW NAVIGATION BAR */}
+          <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 rounded-2xl p-3.5 text-white border border-indigo-500/30 shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {[
+                { key: 'ALL', label: 'All ML Views', count: null },
+                { key: 'CONTAINERS', label: 'Container-Wise Anomalies', count: displayContainerMlRankings.length },
+                { key: 'MARKAS', label: 'Marka Customer Risk', count: displayMarkaRankings.length },
+                { key: 'RECORDS', label: 'Record-Level Receipt Feed', count: displayMlItems.length },
+              ].map((v) => (
+                <button
+                  key={v.key}
+                  type="button"
+                  onClick={() => setMlSubView(v.key as any)}
+                  className={`px-3 py-1.5 rounded-xl font-bold transition flex items-center space-x-1.5 ${
+                    mlSubView === v.key
+                      ? 'bg-amber-400 text-slate-950 shadow-sm'
+                      : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800 hover:text-white border border-slate-700'
+                  }`}
+                >
+                  <span>{v.label}</span>
+                  {v.count !== null && (
+                    <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${mlSubView === v.key ? 'bg-slate-950/20 text-slate-950' : 'bg-slate-900 text-amber-300'}`}>
+                      {v.count}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono bg-slate-950/60 px-3 py-1.5 rounded-xl border border-indigo-500/30">
+              <span className="text-emerald-300">
+                Learning Curve: <strong>+{mlModelMeta.learningCurveImprovementPct || 0}%</strong>
+              </span>
+              <span className="text-slate-600">|</span>
+              <span className="text-indigo-200">
+                Val MAE: <strong>{mlModelMeta.validationMaePct || 0}%</strong>
+              </span>
+              <span className="text-slate-600">|</span>
+              <span className="text-cyan-300">
+                Overfit Gap: <strong>{mlModelMeta.overfitGapPct || 0}%</strong>
+              </span>
+              <span className="text-slate-600">|</span>
+              <span className="text-amber-300">
+                Clusters: <strong>{mlModelMeta.commodityClusterCount || 0}</strong> / Markas: <strong>{mlModelMeta.markaBaselineCount || 0}</strong>
+              </span>
+            </div>
+          </div>
+
+          {/* 0. CONTAINER-WISE ML ANOMALY TRACKER */}
+          {(mlSubView === 'ALL' || mlSubView === 'CONTAINERS') && (
+            <div className="bg-white rounded-2xl border border-cyan-200 shadow-md overflow-hidden">
+              <div className="px-4 py-3 bg-gradient-to-r from-slate-900 via-cyan-950 to-slate-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center space-x-2">
+                  <Ship className="w-4 h-4 text-cyan-400" />
+                  <div>
+                    <h2 className="text-xs sm:text-sm font-bold tracking-wide">
+                      Container-Wise ML Anomaly Analysis ({displayContainerMlRankings.length} Containers Flagged)
+                    </h2>
+                    <p className="text-[11px] text-slate-300">
+                      Click any container to inspect exact anomalies inside it, or filter receipts &amp; Markas for that container.
+                    </p>
+                  </div>
+                </div>
+                {selectedContainer !== 'ALL' && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedContainer('ALL')}
+                    className="px-3 py-1 rounded-lg bg-cyan-500 text-slate-950 font-bold text-xs"
+                  >
+                    Showing {selectedContainer} (Clear Filter)
+                  </button>
+                )}
+              </div>
+
+              {displayContainerMlRankings.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">No container-level ML anomalies match current filters.</div>
+              ) : (
+                <div className="p-3 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 max-h-[420px] overflow-y-auto bg-slate-50/70">
+                  {displayContainerMlRankings.map((cm: any) => {
+                    const isExp = expandedMlContainer === cm.container;
+                    return (
+                      <div
+                        key={cm.container}
+                        className={`rounded-xl border bg-white p-3 shadow-xs transition flex flex-col justify-between ${
+                          cm.riskTier === 'HIGH_RISK'
+                            ? 'border-rose-300 ring-1 ring-rose-100'
+                            : cm.riskTier === 'WATCHLIST'
+                            ? 'border-amber-300'
+                            : 'border-slate-200'
+                        }`}
+                      >
+                        <div className="space-y-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <div className="font-mono font-black text-sm text-indigo-900 flex items-center space-x-1.5">
+                                <span>{cm.container}</span>
+                                <span className="text-[10px] font-normal px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                                  {cm.warehouse}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-slate-500 font-mono">
+                                {cm.containerNumber || 'Pending Carrier #'} • {cm.loadingDate || 'No Date'}
+                              </div>
+                            </div>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border shrink-0 ${
+                              cm.riskTier === 'HIGH_RISK'
+                                ? 'bg-rose-100 text-rose-800 border-rose-300'
+                                : cm.riskTier === 'WATCHLIST'
+                                ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                : 'bg-slate-100 text-slate-700 border-slate-300'
+                            }`}>
+                              {cm.riskTier === 'HIGH_RISK' ? 'HIGH RISK' : cm.riskTier} ({cm.riskScore})
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-4 gap-1.5 text-center font-mono text-[10px] bg-slate-50 p-1.5 rounded-lg border border-slate-200/80">
+                            <div>
+                              <div className="text-slate-400">Anom.</div>
+                              <div className="font-black text-slate-900">{cm.totalAnomalyReceipts}</div>
+                            </div>
+                            <div>
+                              <div className="text-slate-400">OverClm</div>
+                              <div className={`font-black ${cm.overclaimCount > 0 ? 'text-rose-600' : 'text-slate-500'}`}>{cm.overclaimCount}</div>
+                            </div>
+                            <div>
+                              <div className="text-slate-400">Zero</div>
+                              <div className="font-black text-amber-700">{cm.zeroExceptionCount}</div>
+                            </div>
+                            <div>
+                              <div className="text-slate-400">Crit.</div>
+                              <div className={`font-black ${cm.criticalCount > 0 ? 'text-rose-700' : 'text-slate-500'}`}>{cm.criticalCount}</div>
+                            </div>
+                          </div>
+
+                          <div className="text-[10px] text-slate-600">
+                            <span className="font-bold text-slate-700">Markas ({cm.markasCount}): </span>
+                            <span className="text-indigo-700 font-medium">{(cm.markasAffected || []).join(', ') || '—'}</span>
+                          </div>
+
+                          {isExp && Array.isArray(cm.anomalies) && cm.anomalies.length > 0 && (
+                            <div className="mt-2 pt-2 border-t border-slate-200 space-y-1.5 max-h-40 overflow-y-auto">
+                              {cm.anomalies.map((an: any, aIdx: number) => (
+                                <div key={aIdx} className="p-1.5 rounded-lg bg-slate-50 border border-slate-200 text-[10px]">
+                                  <div className="flex items-center justify-between font-mono font-bold">
+                                    <span className="text-indigo-800">#{an.receipt} ({an.marka})</span>
+                                    <span className={an.mlPriority === 'CRITICAL' ? 'text-rose-700' : 'text-amber-700'}>
+                                      {an.mlPriority} • {an.mlSeverityScore}
+                                    </span>
+                                  </div>
+                                  <div className="text-slate-600 mt-0.5 line-clamp-2">{an.mlProbableCause}</div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="mt-2.5 pt-2 border-t border-slate-200 flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedMlContainer(isExp ? null : cm.container)}
+                            className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-bold transition"
+                          >
+                            {isExp ? 'Hide Anomalies' : `View ${cm.anomalies?.length || 0} Anomalies`}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedContainer(cm.container === 'IN WAREHOUSE' ? 'ALL' : cm.container);
+                              setMlSubView('RECORDS');
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold transition"
+                          >
+                            Inspect Records
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* A. CUSTOMER DISCREPANCY RANKING BY MARKA */}
+          {(mlSubView === 'ALL' || mlSubView === 'MARKAS') && (
           <div className="bg-white rounded-2xl border border-indigo-200 shadow-md overflow-hidden">
             <div className="px-4 py-3 bg-gradient-to-r from-indigo-950 via-slate-900 to-rose-950 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center space-x-2">
@@ -1453,8 +1658,10 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
               </div>
             )}
           </div>
+          )}
 
           {/* B. ML OVER-CLAIM & ANOMALY PRIORITY FEED */}
+          {(mlSubView === 'ALL' || mlSubView === 'RECORDS') && (
           <div className="bg-white rounded-2xl border border-slate-200 shadow-md overflow-hidden">
             <div className="px-4 py-3 bg-slate-900 text-white flex flex-col md:flex-row md:items-center justify-between gap-2">
               <div className="flex items-center space-x-2">
@@ -1600,6 +1807,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
               </div>
             )}
           </div>
+          )}
         </div>
       )}
 

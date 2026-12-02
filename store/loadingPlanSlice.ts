@@ -248,19 +248,21 @@ async function safeParseJson(res: Response): Promise<any> {
   }
 }
 
-// 1. Fetch Warehouse Receipts (paginated in <= 1,000-row chunks to stay safely below Vercel's 4.5 MB limit)
+// 1. Fetch Warehouse Receipts (fast 15-day recent window by default; full DB search or 'all' when requested)
 export const fetchWarehouseReceipts = createAsyncThunk(
   'loadingPlan/fetchWarehouseReceipts',
   async (
-    params: { warehouse?: string; status?: string; search?: string; page?: number; limit?: number; append?: boolean } | undefined,
+    params: { warehouse?: string; status?: string; search?: string; days?: number | 'all'; page?: number; limit?: number; append?: boolean } | undefined,
     { rejectWithValue }
   ) => {
     try {
+      const effectiveDays = params?.search ? 'all' : (params?.days ?? 15);
       const buildUrl = (page: number, limit: number) => {
         const query = new URLSearchParams();
         if (params?.warehouse && params.warehouse !== 'ALL') query.set('warehouse', params.warehouse);
         if (params?.status && params.status !== 'all') query.set('status', params.status);
         if (params?.search) query.set('search', params.search);
+        query.set('days', String(effectiveDays));
         query.set('page', String(page));
         query.set('limit', String(limit));
         return `/api/warehouse/receipts?${query.toString()}`;
@@ -277,7 +279,7 @@ export const fetchWarehouseReceipts = createAsyncThunk(
         };
       }
 
-      // Default full-sync in bounded 1,000-row pages
+      // Single fast request for 15-day window or search; only paginate if > 1,000 rows exist
       const pageSize = 1000;
       const firstRes = await fetch(buildUrl(1, pageSize));
       const firstData = await safeParseJson(firstRes);

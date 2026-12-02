@@ -623,6 +623,8 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
   // Filter and Search for Loading Plans tab (including date-wise sorting for delivered)
   const [planFilterStatus, setPlanFilterStatus] = useState<'all' | 'active' | 'delivered'>('all');
   const [planSearchQuery, setPlanSearchQuery] = useState('');
+  const [stockShowAllHistory, setStockShowAllHistory] = useState(false);
+  const stockSearchInitRef = useRef(false);
   const [apiStats, setApiStats] = useState<any | null>(null);
   const [isSyncingPlanContainer, setIsSyncingPlanContainer] = useState<string | null>(null);
 
@@ -1884,11 +1886,28 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
     return translateCommodity(receiveCommodity);
   }, [receiveCommodity]);
 
-  // Initial load
+  // Initial load: Fast 15-day window for China Warehouse Stock (instant display) + Loading Plans
   useEffect(() => {
-    dispatch(fetchWarehouseReceipts());
+    dispatch(fetchWarehouseReceipts({ days: stockShowAllHistory ? 'all' : 15 }));
     dispatch(fetchLoadingPlans());
   }, [dispatch]);
+
+  // Debounced server-side search across ALL receipts when user types Receipt #, Party, Marka, or Container
+  useEffect(() => {
+    if (!stockSearchInitRef.current) {
+      stockSearchInitRef.current = true;
+      return;
+    }
+    const q = searchTerm.trim();
+    const timer = setTimeout(() => {
+      if (q.length >= 2) {
+        dispatch(fetchWarehouseReceipts({ search: q, days: 'all' }));
+      } else if (q.length === 0) {
+        dispatch(fetchWarehouseReceipts({ days: stockShowAllHistory ? 'all' : 15 }));
+      }
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [searchTerm, stockShowAllHistory, dispatch]);
 
   // Available warehouse list dynamically aggregated and strictly deduplicated case-insensitively (YW = yw = Yw = yW)
   const availableWarehouses = useMemo(() => {
@@ -4369,8 +4388,25 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
               </div>
             </div>
 
-            {/* Search Box & Download Excel Button */}
-            <div className="flex items-center gap-2">
+            {/* Search Box, 15-Day/All Toggle & Download Excel Button */}
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !stockShowAllHistory;
+                  setStockShowAllHistory(next);
+                  dispatch(fetchWarehouseReceipts({ days: next ? 'all' : 15, search: searchTerm.trim() || undefined }));
+                }}
+                className={`px-2.5 py-1.5 text-[11px] font-bold rounded-xl border transition shrink-0 ${
+                  stockShowAllHistory
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+                }`}
+                title="By default last 15 days load instantly; search box automatically searches ALL records or click to load full history"
+              >
+                {stockShowAllHistory ? 'Showing All History' : 'Last 15 Days (Fast) • Load All'}
+              </button>
+
               <button
                 type="button"
                 onClick={() => handleDownloadWarehouseExcel()}
@@ -4381,11 +4417,11 @@ export default function LoaderHub({ readOnly = false }: LoaderHubProps = {}) {
                 <span>Download WH Excel</span>
               </button>
 
-              <div className="relative min-w-[220px]">
+              <div className="relative min-w-[230px]">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                 <input
                   type="text"
-                  placeholder="Search Receipt #, Container #, Party, Marka..."
+                  placeholder="Type Receipt #, Container, Party, Marka (Searches All)..."
                   value={searchTerm}
                   onChange={(e) => dispatch(setSearchTerm(e.target.value))}
                   className="w-full pl-9 pr-3 py-1.5 text-xs border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-500 bg-slate-50 focus:bg-white"

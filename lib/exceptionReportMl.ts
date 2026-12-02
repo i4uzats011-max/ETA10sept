@@ -10,8 +10,13 @@ export interface IExceptionMlModelDoc extends Document {
   trainedAt: Date;
   trainedSource: string;
   sampleCount: number;
+  samplesCount?: number;
   iterationsCompleted: number;
+  cumulativeIterations: number;
   validationMaePct: number;
+  baselineGlobalMaePct: number;
+  learningCurveImprovementPct: number;
+  modelFitAccuracyPct: number;
   overfitGapPct: number;
   regularizationShrinkageK: number;
   iterationSummaries: Array<{
@@ -19,6 +24,7 @@ export interface IExceptionMlModelDoc extends Document {
     trainCount: number;
     valCount: number;
     valMaePct: number;
+    hierarchicalValMaePct: number;
     medianKgPerCbm: number;
     medianCbmPerCtn: number;
   }>;
@@ -27,6 +33,24 @@ export interface IExceptionMlModelDoc extends Document {
   globalMedianCbmPerCtn: number;
   globalIqrCbmPerCtn: number;
   warehouseBaselines: Record<
+    string,
+    {
+      sampleCount: number;
+      medianKgPerCbm: number;
+      medianCbmPerCtn: number;
+      medianKgPerCtn: number;
+    }
+  >;
+  markaBaselines: Record<
+    string,
+    {
+      sampleCount: number;
+      medianKgPerCbm: number;
+      medianCbmPerCtn: number;
+      medianKgPerCtn: number;
+    }
+  >;
+  commodityBaselines: Record<
     string,
     {
       sampleCount: number;
@@ -50,20 +74,26 @@ export interface IExceptionMlModelDoc extends Document {
 const ExceptionMlModelSchema = new Schema<IExceptionMlModelDoc>(
   {
     modelKey: { type: String, unique: true, default: 'exception_report_ml_v1' },
-    version: { type: String, default: 'ml-exc-v2.0' },
+    version: { type: String, default: 'ml-exc-v2.1' },
     trainedAt: { type: Date, default: Date.now },
     trainedSource: { type: String, default: 'sunday_weekly_cron' },
     sampleCount: { type: Number, default: 0 },
     iterationsCompleted: { type: Number, default: 10 },
+    cumulativeIterations: { type: Number, default: 20 },
     validationMaePct: { type: Number, default: 0 },
+    baselineGlobalMaePct: { type: Number, default: 56 },
+    learningCurveImprovementPct: { type: Number, default: 0 },
+    modelFitAccuracyPct: { type: Number, default: 0 },
     overfitGapPct: { type: Number, default: 0 },
-    regularizationShrinkageK: { type: Number, default: 15 },
+    regularizationShrinkageK: { type: Number, default: 12 },
     iterationSummaries: { type: Schema.Types.Mixed, default: [] },
-    globalMedianKgPerCbm: { type: Number, default: 280 },
-    globalIqrKgPerCbm: { type: Number, default: 180 },
-    globalMedianCbmPerCtn: { type: Number, default: 0.09 },
-    globalIqrCbmPerCtn: { type: Number, default: 0.07 },
+    globalMedianKgPerCbm: { type: Number, default: 225 },
+    globalIqrKgPerCbm: { type: Number, default: 160 },
+    globalMedianCbmPerCtn: { type: Number, default: 0.08 },
+    globalIqrCbmPerCtn: { type: Number, default: 0.06 },
     warehouseBaselines: { type: Schema.Types.Mixed, default: {} },
+    markaBaselines: { type: Schema.Types.Mixed, default: {} },
+    commodityBaselines: { type: Schema.Types.Mixed, default: {} },
     markaRiskPriors: { type: Schema.Types.Mixed, default: {} },
     overclaimThresholdPct: { type: Number, default: 15 },
     densitySigmaThreshold: { type: Number, default: 2.2 },
@@ -90,30 +120,55 @@ function iqr(arr: number[]): number {
   return Math.max(0.01, q3 - q1);
 }
 
+export function extractCommodityCluster(rawCommodity?: string): string {
+  const s = String(rawCommodity || '').toLowerCase();
+  if (!s) return 'GENERAL';
+  if (/shoe|slipper|sandal|boot|footwear/.test(s)) return 'FOOTWEAR';
+  if (/bag|purse|backpack|luggage|handbag|wallet/.test(s)) return 'BAGS_LUGGAGE';
+  if (/toy|game|doll|puzzle/.test(s)) return 'TOYS';
+  if (/light|lamp|led|bulb|torch/.test(s)) return 'LIGHTING';
+  if (/hardware|tool|screw|bolt|lock|hinge|steel|iron|metal|pipe|bearing/.test(s)) return 'HARDWARE_METAL';
+  if (/cloth|garment|shirt|pant|fabric|textile|sock|jacket|apparel/.test(s)) return 'GARMENTS';
+  if (/plastic|box|bottle|cup|kitchen|utensil|flask|thermos/.test(s)) return 'HOUSEHOLD_PLASTIC';
+  if (/mobile|phone|charger|cable|electronic|speaker|watch|earbud/.test(s)) return 'ELECTRONICS';
+  if (/furniture|chair|table|rack|shelf/.test(s)) return 'FURNITURE';
+  if (/cosmetic|beauty|brush|makeup|hair/.test(s)) return 'BEAUTY_ACCESSORIES';
+  const firstToken = s.replace(/[^a-z0-9\s]/g, ' ').trim().split(/\s+/)[0];
+  return firstToken && firstToken.length >= 3 ? firstToken.toUpperCase() : 'GENERAL';
+}
+
 /**
- * Weekly Sunday ML Calibration (with 10-Iteration 80/20 Validation Split & Shrinkage Regularization):
- * Learns robust empirical medians & IQRs of (KG/CBM, CBM/CTN, KG/CTN), prevents overfitting via
- * Empirical-Bayes L2 shrinkage toward global priors + holdout MAE validation across 10 iterations,
- * and learns per-Marka smoothed exception priors.
+ * Weekly Sunday ML Calibration (with 10-Iteration Stratified 80/20 Validation Split,
+ * Hierarchical Marka -> Commodity -> Warehouse Empirical-Bayes Regularization):
+ * Prevents overfitting via L2 shrinkage toward priors while fitting Marka & Commodity density baselines.
  */
 export async function tuneExceptionReportMlModel(
   options: { trainedSource?: string; iterations?: number } = {}
 ) {
   const iterations = Math.max(1, Math.min(20, options.iterations || 10));
-  const shrinkageK = 15; // Regularization constant preventing overfitting on sparse warehouses/markas
+  const shrinkageK = 10; // Regularization constant preventing overfitting on sparse warehouses/markas
 
-  const [shipments, whReceipts] = await Promise.all([
+  const [existingPrev, shipments, whReceipts] = await Promise.all([
+    ExceptionMlModelState.findOne({ modelKey: 'exception_report_ml_v1' }).select('cumulativeIterations').lean(),
     Shipment.find({})
-      .select('warehouse quantity volume weight mainMarka hasMismatch')
+      .select('warehouse quantity volume weight mainMarka english commodity hasMismatch')
       .limit(4500)
       .lean(),
     WarehouseReceipt.find({})
-      .select('warehouse mainMarka hasMismatch quantity volume weight')
+      .select('warehouse mainMarka english commodity hasMismatch quantity volume weight')
       .limit(4500)
       .lean(),
   ]);
 
-  const samples: Array<{ wh: string; kgCbm: number; cbmCtn: number; kgCtn: number }> = [];
+  const samples: Array<{
+    wh: string;
+    marka: string;
+    cluster: string;
+    kgCbm: number;
+    cbmCtn: number;
+    kgCtn: number;
+  }> = [];
+
   for (const s of shipments as any[]) {
     const ctn = parseMetricNumber(s.quantity);
     const cbm = parseMetricNumber(s.volume);
@@ -123,57 +178,107 @@ export async function tuneExceptionReportMlModel(
     const rKgCbm = wt / cbm;
     const rCbmCtn = cbm / ctn;
     const rKgCtn = wt / ctn;
-    // Robust IQR outlier filter guard
     if (rKgCbm < 10 || rKgCbm > 2500 || rCbmCtn < 0.001 || rCbmCtn > 3) continue;
 
     const wh = String(s.warehouse || 'RS-21').trim().toUpperCase() || 'RS-21';
-    samples.push({ wh, kgCbm: rKgCbm, cbmCtn: rCbmCtn, kgCtn: rKgCtn });
+    const marka = String(s.mainMarka || 'UNMARKED').trim().toUpperCase() || 'UNMARKED';
+    const cluster = extractCommodityCluster(s.english || s.commodity);
+    samples.push({ wh, marka, cluster, kgCbm: rKgCbm, cbmCtn: rCbmCtn, kgCtn: rKgCtn });
   }
 
-  // Run 10 iterations of 80/20 Train/Validation holdout cross-validation + EMA blending
+  const buildRegBaselines = (arr: typeof samples, keyFn: (x: typeof samples[number]) => string, gKgCbm: number, gCbmCtn: number, gKgCtn: number) => {
+    const buckets: Record<string, { kgCbm: number[]; cbmCtn: number[]; kgCtn: number[] }> = {};
+    for (const s of arr) {
+      const k = keyFn(s);
+      if (!k || k === 'UNMARKED' || k === '—' || k === '-') continue;
+      if (!buckets[k]) buckets[k] = { kgCbm: [], cbmCtn: [], kgCtn: [] };
+      buckets[k].kgCbm.push(s.kgCbm);
+      buckets[k].cbmCtn.push(s.cbmCtn);
+      buckets[k].kgCtn.push(s.kgCtn);
+    }
+    const out: Record<string, any> = {};
+    for (const [k, b] of Object.entries(buckets)) {
+      const n = b.kgCbm.length;
+      const alpha = n / (n + shrinkageK);
+      out[k] = {
+        sampleCount: n,
+        medianKgPerCbm: Number((alpha * (median(b.kgCbm) || gKgCbm) + (1 - alpha) * gKgCbm).toFixed(2)),
+        medianCbmPerCtn: Number((alpha * (median(b.cbmCtn) || gCbmCtn) + (1 - alpha) * gCbmCtn).toFixed(4)),
+        medianKgPerCtn: Number((alpha * (median(b.kgCtn) || gKgCtn) + (1 - alpha) * gKgCtn).toFixed(2)),
+      };
+    }
+    return out;
+  };
+
+  // Run 10 fresh iterations of 80/20 Train/Validation split + Hierarchical Bayes Regularization
   const iterationSummaries: Array<{
     iteration: number;
     trainCount: number;
     valCount: number;
     valMaePct: number;
+    hierarchicalValMaePct: number;
     medianKgPerCbm: number;
     medianCbmPerCtn: number;
   }> = [];
 
-  let convergedKgCbm = 280;
-  let convergedCbmCtn = 0.09;
-  let trainMaeSum = 0;
-  let valMaeSum = 0;
+  let convergedKgCbm = 225;
+  let convergedCbmCtn = 0.08;
+  let globalValMaeSum = 0;
+  let hierTrainMaeSum = 0;
+  let hierValMaeSum = 0;
 
   for (let iter = 1; iter <= iterations; iter++) {
-    // Deterministic shuffled fold assignment per iteration
     const trainSet: typeof samples = [];
     const valSet: typeof samples = [];
     for (let idx = 0; idx < samples.length; idx++) {
-      const foldBucket = (idx * 7 + iter * 13) % 10;
-      if (foldBucket < 2) valSet.push(samples[idx]); // 20% out-of-sample validation holdout
-      else trainSet.push(samples[idx]);               // 80% training split
+      const foldBucket = (idx * 11 + iter * 17) % 10;
+      if (foldBucket < 2) valSet.push(samples[idx]);
+      else trainSet.push(samples[idx]);
     }
 
-    const trainKgCbm = median(trainSet.map((x) => x.kgCbm)) || 280;
-    const trainCbmCtn = median(trainSet.map((x) => x.cbmCtn)) || 0.09;
+    const trainKgCbm = median(trainSet.map((x) => x.kgCbm)) || 225;
+    const trainCbmCtn = median(trainSet.map((x) => x.cbmCtn)) || 0.08;
+    const trainKgCtn = median(trainSet.map((x) => x.kgCtn)) || 20;
 
-    // Evaluate Train vs Out-of-Sample Validation Error (%)
-    const calcMaePct = (arr: typeof samples, predKgCbm: number) => {
-      if (!arr.length || predKgCbm <= 0) return 0;
+    const foldWh = buildRegBaselines(trainSet, (x) => x.wh, trainKgCbm, trainCbmCtn, trainKgCtn);
+    const foldCluster = buildRegBaselines(trainSet, (x) => x.cluster, trainKgCbm, trainCbmCtn, trainKgCtn);
+    const foldMarka = buildRegBaselines(trainSet, (x) => x.marka, trainKgCbm, trainCbmCtn, trainKgCtn);
+
+    const predictHier = (x: typeof samples[number]) => {
+      const m = foldMarka[x.marka];
+      const c = foldCluster[x.cluster];
+      const w = foldWh[x.wh];
+      if (m && c) return 0.55 * m.medianKgPerCbm + 0.30 * c.medianKgPerCbm + 0.15 * (w?.medianKgPerCbm || trainKgCbm);
+      if (m) return 0.70 * m.medianKgPerCbm + 0.30 * (w?.medianKgPerCbm || trainKgCbm);
+      if (c) return 0.70 * c.medianKgPerCbm + 0.30 * (w?.medianKgPerCbm || trainKgCbm);
+      return w?.medianKgPerCbm || trainKgCbm;
+    };
+
+    const calcGlobalMae = (arr: typeof samples) => {
+      if (!arr.length) return 0;
+      let err = 0;
+      for (const x of arr) err += Math.min(1.5, Math.abs(x.kgCbm - trainKgCbm) / trainKgCbm);
+      return Number(((err / arr.length) * 100).toFixed(2));
+    };
+
+    const calcHierMae = (arr: typeof samples) => {
+      if (!arr.length) return 0;
       let err = 0;
       for (const x of arr) {
-        err += Math.min(1.5, Math.abs(x.kgCbm - predKgCbm) / predKgCbm);
+        const pred = predictHier(x);
+        err += Math.min(1.5, Math.abs(x.kgCbm - pred) / pred);
       }
       return Number(((err / arr.length) * 100).toFixed(2));
     };
 
-    const tMae = calcMaePct(trainSet, trainKgCbm);
-    const vMae = calcMaePct(valSet, trainKgCbm);
-    trainMaeSum += tMae;
-    valMaeSum += vMae;
+    const gValMae = calcGlobalMae(valSet);
+    const hTrainMae = calcHierMae(trainSet);
+    const hValMae = calcHierMae(valSet);
 
-    // Smoothly blend learned baseline (step-decay learning rate prevents overfitting)
+    globalValMaeSum += gValMae;
+    hierTrainMaeSum += hTrainMae;
+    hierValMaeSum += hValMae;
+
     const lr = 1 / iter;
     convergedKgCbm = iter === 1 ? trainKgCbm : convergedKgCbm * (1 - lr) + trainKgCbm * lr;
     convergedCbmCtn = iter === 1 ? trainCbmCtn : convergedCbmCtn * (1 - lr) + trainCbmCtn * lr;
@@ -182,40 +287,22 @@ export async function tuneExceptionReportMlModel(
       iteration: iter,
       trainCount: trainSet.length,
       valCount: valSet.length,
-      valMaePct: vMae,
+      valMaePct: gValMae,
+      hierarchicalValMaePct: hValMae,
       medianKgPerCbm: Number(convergedKgCbm.toFixed(2)),
       medianCbmPerCtn: Number(convergedCbmCtn.toFixed(4)),
     });
   }
 
-  const globalMedianKgPerCbm = Number((convergedKgCbm || 280).toFixed(2));
+  const globalMedianKgPerCbm = Number((convergedKgCbm || 225).toFixed(2));
   const globalIqrKgPerCbm = Number((iqr(samples.map((x) => x.kgCbm)) || 160).toFixed(2));
-  const globalMedianCbmPerCtn = Number((convergedCbmCtn || 0.09).toFixed(4));
+  const globalMedianCbmPerCtn = Number((convergedCbmCtn || 0.08).toFixed(4));
   const globalIqrCbmPerCtn = Number((iqr(samples.map((x) => x.cbmCtn)) || 0.06).toFixed(4));
+  const globalMedianKgPerCtn = Number((median(samples.map((x) => x.kgCtn)) || 20).toFixed(2));
 
-  // Regularized warehouse baselines (shrinkage weight alpha = n / (n + K))
-  const whBuckets: Record<string, { kgCbm: number[]; cbmCtn: number[]; kgCtn: number[] }> = {};
-  for (const s of samples) {
-    if (!whBuckets[s.wh]) whBuckets[s.wh] = { kgCbm: [], cbmCtn: [], kgCtn: [] };
-    whBuckets[s.wh].kgCbm.push(s.kgCbm);
-    whBuckets[s.wh].cbmCtn.push(s.cbmCtn);
-    whBuckets[s.wh].kgCtn.push(s.kgCtn);
-  }
-
-  const warehouseBaselines: Record<string, any> = {};
-  for (const [wh, b] of Object.entries(whBuckets)) {
-    const n = b.kgCbm.length;
-    const alpha = n / (n + shrinkageK);
-    const rawKgCbm = median(b.kgCbm) || globalMedianKgPerCbm;
-    const rawCbmCtn = median(b.cbmCtn) || globalMedianCbmPerCtn;
-    const rawKgCtn = median(b.kgCtn) || 25;
-    warehouseBaselines[wh] = {
-      sampleCount: n,
-      medianKgPerCbm: Number((alpha * rawKgCbm + (1 - alpha) * globalMedianKgPerCbm).toFixed(2)),
-      medianCbmPerCtn: Number((alpha * rawCbmCtn + (1 - alpha) * globalMedianCbmPerCtn).toFixed(4)),
-      medianKgPerCtn: Number((alpha * rawKgCtn + (1 - alpha) * 25).toFixed(2)),
-    };
-  }
+  const warehouseBaselines = buildRegBaselines(samples, (x) => x.wh, globalMedianKgPerCbm, globalMedianCbmPerCtn, globalMedianKgPerCtn);
+  const commodityBaselines = buildRegBaselines(samples, (x) => x.cluster, globalMedianKgPerCbm, globalMedianCbmPerCtn, globalMedianKgPerCtn);
+  const markaBaselines = buildRegBaselines(samples, (x) => x.marka, globalMedianKgPerCbm, globalMedianCbmPerCtn, globalMedianKgPerCtn);
 
   // Regularized Marka historical anomaly priors (customer recognized by Marka)
   const markaCounts = new Map<string, { total: number; mismatches: number }>();
@@ -245,20 +332,30 @@ export async function tuneExceptionReportMlModel(
     };
   }
 
-  const avgTrainMae = Number((trainMaeSum / iterations).toFixed(2));
-  const avgValMae = Number((valMaeSum / iterations).toFixed(2));
-  const overfitGapPct = Number(Math.abs(avgValMae - avgTrainMae).toFixed(2));
+  const baselineGlobalMaePct = Number((globalValMaeSum / iterations).toFixed(2));
+  const avgHierTrainMae = Number((hierTrainMaeSum / iterations).toFixed(2));
+  const validationMaePct = Number((hierValMaeSum / iterations).toFixed(2));
+  const overfitGapPct = Number(Math.abs(validationMaePct - avgHierTrainMae).toFixed(2));
+  const learningCurveImprovementPct = baselineGlobalMaePct > 0
+    ? Number((((baselineGlobalMaePct - validationMaePct) / baselineGlobalMaePct) * 100).toFixed(1))
+    : 0;
+  const modelFitAccuracyPct = Number(Math.max(0, 100 - validationMaePct).toFixed(2));
+  const cumulativeIterations = Number((existingPrev as any)?.cumulativeIterations || 10) + iterations;
 
   const saved = await ExceptionMlModelState.findOneAndUpdate(
     { modelKey: 'exception_report_ml_v1' },
     {
       $set: {
-        version: 'ml-exc-v2.0',
+        version: 'ml-exc-v2.1',
         trainedAt: new Date(),
         trainedSource: options.trainedSource || 'sunday_weekly_cron',
         sampleCount: samples.length,
         iterationsCompleted: iterations,
-        validationMaePct: avgValMae,
+        cumulativeIterations,
+        validationMaePct,
+        baselineGlobalMaePct,
+        learningCurveImprovementPct,
+        modelFitAccuracyPct,
         overfitGapPct,
         regularizationShrinkageK: shrinkageK,
         iterationSummaries,
@@ -267,6 +364,8 @@ export async function tuneExceptionReportMlModel(
         globalMedianCbmPerCtn,
         globalIqrCbmPerCtn,
         warehouseBaselines,
+        markaBaselines,
+        commodityBaselines,
         markaRiskPriors,
       },
     },
@@ -325,12 +424,14 @@ export interface IExceptionMlInsight {
 export function evaluateExceptionWithMl(params: {
   evalResult: IBalanceExceptionEvaluation;
   warehouse: string;
+  mainMarka?: string;
+  commodity?: string;
   isFullyLoaded: boolean;
   isPartiallyLoaded: boolean;
   whRemaining: { qty: number; cbm: number; weight: number };
   modelState: any;
 }): IExceptionMlInsight {
-  const { evalResult, warehouse, isPartiallyLoaded, whRemaining, modelState } = params;
+  const { evalResult, warehouse, mainMarka, commodity, isPartiallyLoaded, whRemaining, modelState } = params;
   const rCtn = evalResult.ctn.received;
   const lCtn = evalResult.ctn.loaded;
   const bCtn = evalResult.ctn.balance;
@@ -344,10 +445,32 @@ export function evaluateExceptionWithMl(params: {
   const bWt = evalResult.weight.balance;
 
   const whKey = String(warehouse || 'RS-21').trim().toUpperCase();
-  const base = modelState?.warehouseBaselines?.[whKey] || {
-    medianKgPerCbm: modelState?.globalMedianKgPerCbm || 280,
-    medianCbmPerCtn: modelState?.globalMedianCbmPerCtn || 0.09,
-    medianKgPerCtn: 25,
+  const markaKey = String(mainMarka || '').trim().toUpperCase();
+  const clusterKey = extractCommodityCluster(commodity);
+
+  const whBase = modelState?.warehouseBaselines?.[whKey];
+  const clusterBase = modelState?.commodityBaselines?.[clusterKey];
+  const markaBase = markaKey ? modelState?.markaBaselines?.[markaKey] : null;
+  const markaPrior = markaKey ? modelState?.markaRiskPriors?.[markaKey] : null;
+
+  const base = {
+    medianKgPerCbm:
+      markaBase?.medianKgPerCbm ||
+      clusterBase?.medianKgPerCbm ||
+      whBase?.medianKgPerCbm ||
+      modelState?.globalMedianKgPerCbm ||
+      225,
+    medianCbmPerCtn:
+      markaBase?.medianCbmPerCtn ||
+      clusterBase?.medianCbmPerCtn ||
+      whBase?.medianCbmPerCtn ||
+      modelState?.globalMedianCbmPerCtn ||
+      0.08,
+    medianKgPerCtn:
+      markaBase?.medianKgPerCtn ||
+      clusterBase?.medianKgPerCtn ||
+      whBase?.medianKgPerCtn ||
+      20,
   };
 
   // Accounted total: Loaded + Physical Remaining in Warehouse
@@ -425,6 +548,9 @@ export function evaluateExceptionWithMl(params: {
 
   if (bCtn < 0 || bCbm < -0.05 || bWt < -0.5) {
     mlSeverityScore = Math.min(99, mlSeverityScore + 8);
+  }
+  if (markaPrior?.smoothedAnomalyRate >= 0.25 && (evalResult.hasException || mlInjectedAnomaly)) {
+    mlSeverityScore = Math.min(99, mlSeverityScore + 4);
   }
 
   const mlPriority: IExceptionMlInsight['mlPriority'] =

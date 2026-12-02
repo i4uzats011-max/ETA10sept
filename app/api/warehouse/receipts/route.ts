@@ -38,6 +38,7 @@ export async function GET(req: NextRequest) {
   const warehouse = searchParams.get('warehouse')?.trim();
   const status = searchParams.get('status')?.trim();
   const search = searchParams.get('search')?.trim();
+  const daysParam = searchParams.get('days')?.trim();
   const limitParam = searchParams.get('limit');
   const pageParam = searchParams.get('page');
 
@@ -54,6 +55,11 @@ export async function GET(req: NextRequest) {
       query.status = status;
     }
 
+    const isRecentWindowOnly = !search && daysParam !== 'all';
+    const recentDays = isRecentWindowOnly
+      ? Math.min(365, Math.max(1, parseInt(daysParam || '15', 10) || 15))
+      : null;
+
     if (search) {
       const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const regex = new RegExp(escaped, 'i');
@@ -69,6 +75,13 @@ export async function GET(req: NextRequest) {
         { 'items.itemName': regex },
         { 'items.english': regex },
         { 'items.chinese': regex },
+      ];
+    } else if (recentDays !== null) {
+      const cutoffDate = new Date(Date.now() - recentDays * 86_400_000);
+      const cutoffIso10 = cutoffDate.toISOString().slice(0, 10);
+      query.$or = [
+        { date: { $gte: cutoffIso10 } },
+        { uploadedAt: { $gte: cutoffDate } },
       ];
     }
 
@@ -245,6 +258,8 @@ export async function GET(req: NextRequest) {
       success: true,
       count: enhancedReceipts.length,
       totalCount,
+      recentDays,
+      isRecentWindowOnly,
       pagination: {
         page,
         limit,

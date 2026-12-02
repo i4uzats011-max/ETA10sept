@@ -24,6 +24,7 @@ let exceptionBaseCache: {
     allEvaluatedItems: any[];
     allMlItems: any[];
     markaRankings: any[];
+    containerMlRankings: any[];
     availableContainers: any[];
     availableWarehouses: string[];
   };
@@ -436,6 +437,8 @@ export async function GET(req: NextRequest) {
       const mlInsight = evaluateExceptionWithMl({
         evalResult,
         warehouse: item.warehouse || wh?.warehouse || 'RS-21',
+        mainMarka: item.mainMarka || wh?.mainMarka || '',
+        commodity: item.commodity || wh?.english || wh?.commodity || '',
         isFullyLoaded,
         isPartiallyLoaded,
         whRemaining,
@@ -681,6 +684,118 @@ export async function GET(req: NextRequest) {
         .sort((a, b) => b.riskScore - a.riskScore || b.exceptionCount - a.exceptionCount)
         .slice(0, 120);
 
+      // Build Container-Wise ML Anomaly Rankings (which container had which anomalies)
+      const containerMlMap = new Map<string, {
+        container: string;
+        containerNumber: string;
+        shippingLine: string;
+        warehouse: string;
+        loadingDate: string;
+        totalAnomalyReceipts: number;
+        overclaimCount: number;
+        zeroExceptionCount: number;
+        partialLoadCount: number;
+        densityAnomalyCount: number;
+        criticalCount: number;
+        totalCtnGap: number;
+        totalCbmGap: number;
+        totalWtGap: number;
+        maxSeverityScore: number;
+        markasAffected: Set<string>;
+        anomalies: Array<{
+          receipt: string;
+          marka: string;
+          party: string;
+          mlTraceType: string;
+          mlPriority: string;
+          mlSeverityScore: number;
+          bCtn: number;
+          bCbm: number;
+          bWeight: number;
+          mlProbableCause: string;
+        }>;
+      }>();
+
+      for (const item of allMlItems) {
+        const itemContainers: string[] = Array.isArray(item.containers) && item.containers.length > 0 ? item.containers : ['IN WAREHOUSE'];
+        const ml = item.mlInsight || {};
+        for (const cAlias of itemContainers) {
+          const cDoc = containerMap.get(cAlias);
+          if (!containerMlMap.has(cAlias)) {
+            containerMlMap.set(cAlias, {
+              container: cAlias,
+              containerNumber: cDoc?.containerNumber || item.containerNumber || '',
+              shippingLine: cDoc?.shippingLine || item.shippingLine || 'MSC',
+              warehouse: cDoc?.warehouse || item.warehouse || 'RS-21',
+              loadingDate: cDoc?.loadingDate || item.loadingDate || '',
+              totalAnomalyReceipts: 0,
+              overclaimCount: 0,
+              zeroExceptionCount: 0,
+              partialLoadCount: 0,
+              densityAnomalyCount: 0,
+              criticalCount: 0,
+              totalCtnGap: 0,
+              totalCbmGap: 0,
+              totalWtGap: 0,
+              maxSeverityScore: 0,
+              markasAffected: new Set<string>(),
+              anomalies: [],
+            });
+          }
+          const cm = containerMlMap.get(cAlias)!;
+          cm.totalAnomalyReceipts += 1;
+          if (ml.mlTraceType === 'SUPPLIER_OVERCLAIM_SUSPECT') cm.overclaimCount += 1;
+          if (item.hasZeroException) cm.zeroExceptionCount += 1;
+          if (ml.mlTraceType === 'OVER_ALLOCATED_PARTIAL_LOAD') cm.partialLoadCount += 1;
+          if (ml.mlTraceType === 'DENSITY_RATIO_ANOMALY') cm.densityAnomalyCount += 1;
+          if (ml.mlPriority === 'CRITICAL') cm.criticalCount += 1;
+          cm.totalCtnGap += Math.abs(item.bCtn || 0);
+          cm.totalCbmGap = Number((cm.totalCbmGap + Math.abs(item.bCbm || 0)).toFixed(3));
+          cm.totalWtGap = Number((cm.totalWtGap + Math.abs(item.bWeight || 0)).toFixed(2));
+          if ((ml.mlSeverityScore || 0) > cm.maxSeverityScore) cm.maxSeverityScore = ml.mlSeverityScore || 0;
+          const mLabel = item.mainMarka && item.mainMarka !== '—' ? item.mainMarka : item.party;
+          if (mLabel) cm.markasAffected.add(mLabel);
+          if (cm.anomalies.length < 15) {
+            cm.anomalies.push({
+              receipt: item.receipt,
+              marka: mLabel || 'UNMARKED',
+              party: item.party || '—',
+              mlTraceType: ml.mlTraceType || 'ZERO_PARAMETER_EXCEPTION',
+              mlPriority: ml.mlPriority || 'HIGH',
+              mlSeverityScore: ml.mlSeverityScore || 70,
+              bCtn: item.bCtn || 0,
+              bCbm: item.bCbm || 0,
+              bWeight: item.bWeight || 0,
+              mlProbableCause: ml.mlProbableCause || item.summary || '',
+            });
+          }
+        }
+      }
+
+      const containerMlRankings = Array.from(containerMlMap.values())
+        .map((c) => {
+          const riskScore =
+            c.criticalCount * 22 +
+            c.overclaimCount * 26 +
+            c.totalAnomalyReceipts * 14 +
+            c.densityAnomalyCount * 12;
+          const riskTier =
+            riskScore >= 120 || c.overclaimCount >= 2 || c.criticalCount >= 3
+              ? 'HIGH_RISK'
+              : riskScore >= 50 || c.totalAnomalyReceipts >= 3
+              ? 'WATCHLIST'
+              : 'MONITOR';
+          return {
+            ...c,
+            markasAffected: Array.from(c.markasAffected).slice(0, 8),
+            markasCount: c.markasAffected.size,
+            riskScore,
+            riskTier,
+          };
+        })
+        .sort((a, b) => b.riskScore - a.riskScore || b.totalAnomalyReceipts - a.totalAnomalyReceipts)
+        .slice(0, 120);
+
       const mlSummary = {
         totalMlFlagged: allMlItems.length,
         mlInjectedOnlyCount: allMlItems.filter((i) => i.hasMlInjectedAnomaly && !i.hasZeroException).length,
@@ -688,19 +803,27 @@ export async function GET(req: NextRequest) {
         criticalPriorityCount: allMlItems.filter((i) => i.mlInsight?.mlPriority === 'CRITICAL').length,
         highRiskMarkasCount: markaRankings.filter((m) => m.riskTier === 'HIGH_RISK').length,
         flaggedMarkasTotal: markaRankings.length,
+        flaggedContainersTotal: containerMlRankings.length,
+        highRiskContainersCount: containerMlRankings.filter((c) => c.riskTier === 'HIGH_RISK').length,
       };
 
       const mlModelMeta = {
-        version: mlModelState?.version || 'ml-exc-v2.0',
+        version: mlModelState?.version || 'ml-exc-v2.1',
         trainedAt: mlModelState?.trainedAt || null,
         trainedSource: mlModelState?.trainedSource || 'sunday_weekly_cron',
         sampleCount: mlModelState?.sampleCount || 0,
         iterationsCompleted: mlModelState?.iterationsCompleted || 10,
+        cumulativeIterations: mlModelState?.cumulativeIterations || 20,
         validationMaePct: mlModelState?.validationMaePct || 0,
+        baselineGlobalMaePct: mlModelState?.baselineGlobalMaePct || 56,
+        learningCurveImprovementPct: mlModelState?.learningCurveImprovementPct || 0,
+        modelFitAccuracyPct: mlModelState?.modelFitAccuracyPct || 0,
         overfitGapPct: mlModelState?.overfitGapPct || 0,
-        regularizationShrinkageK: mlModelState?.regularizationShrinkageK || 15,
-        globalMedianKgPerCbm: mlModelState?.globalMedianKgPerCbm || 280,
-        globalMedianCbmPerCtn: mlModelState?.globalMedianCbmPerCtn || 0.09,
+        regularizationShrinkageK: mlModelState?.regularizationShrinkageK || 10,
+        commodityClusterCount: Object.keys(mlModelState?.commodityBaselines || {}).length,
+        markaBaselineCount: Object.keys(mlModelState?.markaBaselines || {}).length,
+        globalMedianKgPerCbm: mlModelState?.globalMedianKgPerCbm || 225,
+        globalMedianCbmPerCtn: mlModelState?.globalMedianCbmPerCtn || 0.08,
         tuneSchedule: 'Weekly (Every Sunday IST)',
       };
 
@@ -731,6 +854,7 @@ export async function GET(req: NextRequest) {
         allEvaluatedItems,
         allMlItems,
         markaRankings,
+        containerMlRankings,
         availableContainers,
         availableWarehouses,
       };
@@ -749,6 +873,7 @@ export async function GET(req: NextRequest) {
     let filteredItems = baseData.allEvaluatedItems;
     let filteredMlItems = baseData.allMlItems;
     let filteredMarkaRankings = baseData.markaRankings;
+    let filteredContainerMlRankings = baseData.containerMlRankings;
 
     if (selectedCategory !== 'ALL') {
       const selectedList = selectedCategory
@@ -787,6 +912,14 @@ export async function GET(req: NextRequest) {
           m.partyNames.some((p: string) => String(p).toLowerCase().includes(searchQuery)) ||
           m.sampleReceipts.some((sr: any) => String(sr.receipt || '').toLowerCase().includes(searchQuery))
       );
+      filteredContainerMlRankings = filteredContainerMlRankings.filter(
+        (c) =>
+          String(c.container || '').toLowerCase().includes(searchQuery) ||
+          String(c.containerNumber || '').toLowerCase().includes(searchQuery) ||
+          String(c.warehouse || '').toLowerCase().includes(searchQuery) ||
+          c.markasAffected.some((mk: string) => String(mk).toLowerCase().includes(searchQuery)) ||
+          c.anomalies.some((a: any) => String(a.receipt || '').toLowerCase().includes(searchQuery))
+      );
     }
 
     return NextResponse.json({
@@ -801,6 +934,7 @@ export async function GET(req: NextRequest) {
       items: filteredItems,
       mlItems: filteredMlItems,
       markaRankings: filteredMarkaRankings,
+      containerMlRankings: filteredContainerMlRankings,
       availableContainers: baseData.availableContainers,
       availableWarehouses: baseData.availableWarehouses,
     });
