@@ -637,6 +637,7 @@ export async function POST(req: NextRequest) {
           doc.clearanceRiskPct = comp.riskPct;
           doc.bisRequired = comp.bisRequired;
           doc.clearanceMovementStatus = comp.movementStatus;
+          doc.cargoLocationStatus = comp.cargoLocationStatus;
         }
         await WarehouseReceipt.bulkWrite(whBulkOps);
         // Async index to Typesense

@@ -745,6 +745,7 @@ export async function POST(req: NextRequest) {
       clearanceRiskPct: compRemark.riskPct,
       bisRequired: compRemark.bisRequired,
       clearanceMovementStatus: compRemark.movementStatus,
+      cargoLocationStatus: compRemark.cargoLocationStatus,
       uploadedAt: new Date(),
       ...rest,
     });

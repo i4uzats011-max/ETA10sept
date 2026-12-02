@@ -125,6 +125,14 @@ export async function GET(req: NextRequest) {
         const wh = whMap.get(s.receipt) || {};
         const cDoc = cDocMap.get((s.container || '').toLowerCase()) || cDocMap.get((s.containerNumber || '').toLowerCase());
         const resolvedLoadingDate = s.loadingDate || (cDoc ? cDoc.loadingDate : '') || s.startDate || '';
+        const resolvedDelivered = Boolean(
+          s.isDelivered ||
+            /^delivered$/i.test(String(s.status || '')) ||
+            wh.isDelivered ||
+            /^delivered$/i.test(String(wh.status || '')) ||
+            cDoc?.isDelivered ||
+            /^delivered$/i.test(String(cDoc?.status || ''))
+        );
         const existingRemark = s.salesRemarks || wh.salesRemarks || '';
         const isLockedBySalesHead =
           Boolean(s.salesRemarksLockedBySalesHead || wh.salesRemarksLockedBySalesHead) ||
@@ -151,6 +159,10 @@ export async function GET(req: NextRequest) {
             : /Movement Restricted/i.test(existingRemark)
             ? 'Movement Restricted'
             : 'Movement Allowed');
+        let finalLocationStatus: string =
+          resolvedDelivered
+            ? 'Goods Delivered'
+            : s.cargoLocationStatus || (s.container || cDoc?.container ? 'In Container (Not Delivered)' : 'In Warehouse');
         if (shouldAutoCompute) {
           const comp = buildSimpleEnglishClearanceRemark(
             {
@@ -162,6 +174,11 @@ export async function GET(req: NextRequest) {
               isLoaded: true,
               loadingDate: resolvedLoadingDate,
               receiptDate: s.date || wh.date || '',
+              containerName: s.container || cDoc?.container || '',
+              containerStatus: cDoc?.status || s.status || '',
+              isDelivered: resolvedDelivered,
+              deliveryDate: s.deliveryDate || wh.deliveryDate || cDoc?.deliveryDate || '',
+              eta: (cDoc && (cDoc.eta || cDoc.destinationDate)) || s.eta || s.destinationDate || '',
               context: remarkContext,
             }
           );
@@ -169,7 +186,8 @@ export async function GET(req: NextRequest) {
           finalRiskPct = comp.riskPct;
           finalBisRequired = comp.bisRequired;
           finalMovementStatus = comp.movementStatus;
-          if (!s.salesRemarks || s.salesRemarks !== comp.remark || !s.clearanceMovementStatus) {
+          finalLocationStatus = comp.cargoLocationStatus;
+          if (!s.salesRemarks || s.salesRemarks !== comp.remark || !s.clearanceMovementStatus || !s.cargoLocationStatus) {
             autoSaveShOps.push({
               updateOne: {
                 filter: { _id: s._id },
@@ -181,6 +199,7 @@ export async function GET(req: NextRequest) {
                     clearanceRiskPct: comp.riskPct,
                     bisRequired: comp.bisRequired,
                     clearanceMovementStatus: comp.movementStatus,
+                    cargoLocationStatus: comp.cargoLocationStatus,
                   },
                 },
               },
@@ -213,6 +232,7 @@ export async function GET(req: NextRequest) {
           clearanceRiskPct: finalRiskPct,
           bisRequired: finalBisRequired,
           clearanceMovementStatus: finalMovementStatus,
+          cargoLocationStatus: finalLocationStatus,
           salesStatus: s.salesStatus || wh.salesStatus || 'Normal',
           holdReason: s.holdReason || wh.holdReason || '',
           salesDiscrepancy: s.salesDiscrepancy || wh.salesDiscrepancy || null,
@@ -257,19 +277,20 @@ export async function GET(req: NextRequest) {
       const mappedShipments = await Shipment.find({
         receipt: { $in: receiptNums },
       })
-        .select('receipt container containerNumber loadingDate destinationDate eta salesRate salesPerson salesRemarks salesRemarksUpdatedBy salesStatus holdReason salesDiscrepancy')
+        .select('receipt container containerNumber loadingDate destinationDate eta status isDelivered deliveryDate salesRate salesPerson salesRemarks salesRemarksUpdatedBy salesStatus holdReason salesDiscrepancy')
         .lean();
 
       const containerAliases = Array.from(new Set(mappedShipments.map((s: any) => s.container).filter(Boolean)));
       const containerDocs = await Container.find({
         container: { $in: containerAliases },
-      }).select('container containerNumber loadingDate destinationDate eta').lean();
+      }).select('container containerNumber loadingDate destinationDate eta status isDelivered deliveryDate').lean();
 
       const cDocMap = new Map<string, any>();
       containerDocs.forEach((cd: any) => {
         if (cd.container) cDocMap.set(cd.container.toLowerCase(), cd);
       });
 
+      const containerStageMap = new Map<string, { status?: string; isDelivered?: boolean; deliveryDate?: string }>();
       mappedShipments.forEach((s: any) => {
         if (s.receipt) {
           const cd = s.container ? cDocMap.get(s.container.toLowerCase()) : null;
@@ -279,12 +300,19 @@ export async function GET(req: NextRequest) {
             loadingDate: s.loadingDate || cd?.loadingDate || '',
             eta: cd?.eta || s.eta || cd?.destinationDate || s.destinationDate || '',
           });
+          containerStageMap.set(s.receipt, {
+            status: cd?.status || s.status || '',
+            isDelivered: Boolean(s.isDelivered || /^delivered$/i.test(String(s.status || '')) || cd?.isDelivered || /^delivered$/i.test(String(cd?.status || ''))),
+            deliveryDate: s.deliveryDate || cd?.deliveryDate || '',
+          });
         }
       });
 
       rawReceipts = receipts.map((r: any) => {
         const cInfo = containerInfoMap.get(r.receipt);
+        const cStage = containerStageMap.get(r.receipt);
         const isRowLoaded = Boolean(cInfo?.container);
+        const resolvedDelivered = Boolean(r.isDelivered || /^delivered$/i.test(String(r.status || '')) || cStage?.isDelivered);
         const existingRemark = r.salesRemarks || '';
         const isLockedBySalesHead =
           Boolean(r.salesRemarksLockedBySalesHead) ||
@@ -310,18 +338,28 @@ export async function GET(req: NextRequest) {
             : /Movement Restricted/i.test(existingRemark)
             ? 'Movement Restricted'
             : 'Movement Allowed');
+        let finalLocationStatus: string =
+          resolvedDelivered
+            ? 'Goods Delivered'
+            : r.cargoLocationStatus || (isRowLoaded ? 'In Container (Not Delivered)' : 'In Warehouse');
         if (shouldAutoCompute) {
           const comp = buildSimpleEnglishClearanceRemark(r, {
             isLoaded: isRowLoaded,
             loadingDate: cInfo?.loadingDate || '',
             receiptDate: r.date || '',
+            containerName: cInfo?.container || '',
+            containerStatus: cStage?.status || r.status || '',
+            isDelivered: resolvedDelivered,
+            deliveryDate: r.deliveryDate || cStage?.deliveryDate || '',
+            eta: cInfo?.eta || '',
             context: remarkContext,
           });
           finalRemark = comp.remark;
           finalRiskPct = comp.riskPct;
           finalBisRequired = comp.bisRequired;
           finalMovementStatus = comp.movementStatus;
-          if (!r.salesRemarks || r.salesRemarks !== comp.remark || !r.clearanceMovementStatus) {
+          finalLocationStatus = comp.cargoLocationStatus;
+          if (!r.salesRemarks || r.salesRemarks !== comp.remark || !r.clearanceMovementStatus || !r.cargoLocationStatus) {
             autoSaveWhOps.push({
               updateOne: {
                 filter: { _id: r._id },
@@ -333,6 +371,7 @@ export async function GET(req: NextRequest) {
                     clearanceRiskPct: comp.riskPct,
                     bisRequired: comp.bisRequired,
                     clearanceMovementStatus: comp.movementStatus,
+                    cargoLocationStatus: comp.cargoLocationStatus,
                   },
                 },
               },
@@ -365,6 +404,7 @@ export async function GET(req: NextRequest) {
           clearanceRiskPct: finalRiskPct,
           bisRequired: finalBisRequired,
           clearanceMovementStatus: finalMovementStatus,
+          cargoLocationStatus: finalLocationStatus,
           salesStatus: r.salesStatus || 'Normal',
           holdReason: r.holdReason || '',
           salesDiscrepancy: r.salesDiscrepancy || null,

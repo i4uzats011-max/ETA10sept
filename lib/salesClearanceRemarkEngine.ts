@@ -12,6 +12,7 @@ export interface RemarkComputationContext {
 }
 
 export type MovementClearanceStatus = 'Movement Allowed' | 'Movement Restricted' | 'Movement Not Allowed';
+export type CargoLocationStatus = 'Goods Delivered' | 'In Container (Not Delivered)' | 'In Warehouse';
 
 export interface ComputedClearanceRemark {
   remark: string;
@@ -20,6 +21,7 @@ export interface ComputedClearanceRemark {
   bisRequired: boolean;
   bisTag: 'BIS Required' | 'No BIS';
   movementStatus: MovementClearanceStatus;
+  cargoLocationStatus: CargoLocationStatus;
   referenceDate: string;
   dateSource: 'Loading Date' | 'Receipt Date' | 'Current Date';
 }
@@ -61,6 +63,11 @@ export function buildSimpleEnglishClearanceRemark(
     isLoaded: boolean;
     loadingDate?: string;
     receiptDate?: string;
+    containerName?: string;
+    containerStatus?: string;
+    isDelivered?: boolean;
+    deliveryDate?: string;
+    eta?: string;
     context?: RemarkComputationContext;
   }
 ): ComputedClearanceRemark {
@@ -394,7 +401,51 @@ export function buildSimpleEnglishClearanceRemark(
     });
   }
 
-  // Sort highest impact weight first so #1 is the heaviest factor, then #2, #3, #4...
+  // Determine Goods Stage Status: Goods Delivered | In Container (Not Delivered) | In Warehouse
+  const contNameClean = String(opts.containerName || doc.container || '').trim();
+  const contStatClean = String(opts.containerStatus || doc.status || '').trim();
+  const etaClean = String(opts.eta || doc.eta || doc.destinationDate || '').trim();
+  const delDateClean = parseCleanIsoDate(opts.deliveryDate || doc.deliveryDate || '');
+  const isItemDelivered =
+    Boolean(opts.isDelivered ?? doc.isDelivered) ||
+    /^delivered$/i.test(contStatClean) ||
+    /^delivered$/i.test(String(doc.status || '')) ||
+    doc.unloadStatus === 'fully_sent' ||
+    doc.goodsReceivedStatus === 'full';
+  const remQtyNum = doc.remainingQuantity !== undefined && doc.remainingQuantity !== null ? Number(doc.remainingQuantity) : null;
+  const loadedQtyNum = doc.loadedQuantity !== undefined && doc.loadedQuantity !== null ? Number(doc.loadedQuantity) : 0;
+  const isItemInContainer =
+    !isItemDelivered &&
+    (opts.isLoaded ||
+      Boolean(contNameClean) ||
+      /^fully loaded$/i.test(String(doc.status || '')) ||
+      /transit|processing/i.test(contStatClean) ||
+      (loadedQtyNum > 0 && remQtyNum !== null && remQtyNum <= 0));
+
+  const cargoLocationStatus: CargoLocationStatus = isItemDelivered
+    ? 'Goods Delivered'
+    : isItemInContainer
+    ? 'In Container (Not Delivered)'
+    : 'In Warehouse';
+
+  if (cargoLocationStatus === 'Goods Delivered') {
+    weightedPoints.push({
+      weight: 96,
+      text: `Goods Status — DELIVERED${delDateClean ? ` (${delDateClean})` : ''}${contNameClean ? ` via Container ${contNameClean}` : ''}: Cleared & delivered cleanly`,
+    });
+  } else if (cargoLocationStatus === 'In Container (Not Delivered)') {
+    weightedPoints.push({
+      weight: 84,
+      text: `Goods Status — IN CONTAINER (Not Delivered Yet)${contNameClean ? ` [${contNameClean}]` : ''}${cleanLoadingDate ? ` • Loaded ${cleanLoadingDate}` : ''}${etaClean && etaClean !== 'N/A' && etaClean !== 'Pending' ? ` • ETA ${etaClean}` : ''}${contStatClean && !/^fully loaded$/i.test(contStatClean) ? ` (${contStatClean})` : ''}`,
+    });
+  } else {
+    weightedPoints.push({
+      weight: 78,
+      text: `Goods Status — IN WAREHOUSE (${doc.warehouse || 'China WH'})${cleanReceiptDate ? ` since ${cleanReceiptDate}` : ''}${loadedQtyNum > 0 && remQtyNum && remQtyNum > 0 ? ` — ${remQtyNum} CTN still in warehouse (${loadedQtyNum} CTN loaded)` : ' — Stored in warehouse, pending container loading'}`,
+    });
+  }
+
+  // Sort highest impact weight first so #1 is the heaviest factor, then #2, #3, #4, #5...
   const sortedPoints = weightedPoints
     .sort((a, b) => b.weight - a.weight)
     .slice(0, 5)
@@ -407,7 +458,7 @@ export function buildSimpleEnglishClearanceRemark(
   const isExplicitlyBanned = /\b(VAPE|E-CIGARETTE|DRONE|UAV|LASER POINTER|COUNTERFEIT|REPLICA|FIRST COPY|WEAPON|PROHIBITED|BANNED|NARCOTIC)\b/i.test(upperTxt);
   const isHoldStatus = String(doc.salesStatus || '').toLowerCase() === 'hold';
   const movementStatus: MovementClearanceStatus =
-    isHoldStatus || isExplicitlyBanned || evalRes.cargoType === 'battery' && finalRiskPct >= 85 || (evalRes.cargoType === 'copy' && finalRiskPct >= 82)
+    isHoldStatus || isExplicitlyBanned || (evalRes.cargoType === 'battery' && finalRiskPct >= 85) || (evalRes.cargoType === 'copy' && finalRiskPct >= 82)
       ? 'Movement Not Allowed'
       : bisRequired || finalRiskPct >= 35 || evalRes.cargoType !== 'normal'
       ? 'Movement Restricted'
@@ -416,7 +467,7 @@ export function buildSimpleEnglishClearanceRemark(
   const statusTag = opts.isLoaded ? `Loaded ${referenceDate}` : `Stock ${referenceDate}`;
   const bisBadge: 'BIS Required' | 'No BIS' = bisRequired ? 'BIS Required' : 'No BIS';
 
-  const remark = `Risk: ${finalRiskPct}% (${riskLabel}) | ${bisBadge} | ${movementStatus} | ${statusTag}\n${sortedPoints.join('\n')}`;
+  const remark = `Risk: ${finalRiskPct}% (${riskLabel}) | ${cargoLocationStatus} | ${bisBadge} | ${movementStatus} | ${statusTag}\n${sortedPoints.join('\n')}`;
 
   return {
     remark,
@@ -425,6 +476,7 @@ export function buildSimpleEnglishClearanceRemark(
     bisRequired,
     bisTag: bisBadge,
     movementStatus,
+    cargoLocationStatus,
     referenceDate,
     dateSource,
   };
@@ -454,20 +506,34 @@ export async function backfillAllSalesClearanceRemarks(options?: {
   const context = await loadRemarkComputationContext();
   const forceAll = Boolean(options?.forceAll);
 
-  // Build container loadingDate lookup for shipments
-  const containers = await Container.find({}).select('container loadingDate startDate').lean();
-  const contLoadingDateMap = new Map<string, string>();
+  // Build container & shipment lookups for delivery / transit stage + loadingDate
+  const containers = await Container.find({})
+    .select('container loadingDate startDate status isDelivered eta destinationDate deliveryDate')
+    .lean();
+  const contMetaMap = new Map<string, any>();
   for (const c of containers as any[]) {
     const k = String(c.container || '').trim().toUpperCase();
-    const ld = parseCleanIsoDate(c.loadingDate || c.startDate);
-    if (k && ld) contLoadingDateMap.set(k, ld);
+    if (k) contMetaMap.set(k, c);
   }
 
-  // 1. Update WarehouseReceipts (Unloaded / Inventory items -> Receipt Date)
+  // Build receipt -> latest shipment lookup for WarehouseReceipts
+  const allShipsForStage = await Shipment.find({})
+    .select('receipt container loadingDate startDate status isDelivered eta destinationDate deliveryDate')
+    .lean();
+  const shipByReceiptMap = new Map<string, any>();
+  for (const sh of allShipsForStage as any[]) {
+    const rk = String(sh.receipt || '').trim().toUpperCase();
+    if (!rk) continue;
+    const prev = shipByReceiptMap.get(rk);
+    const shDel = Boolean(sh.isDelivered || /^delivered$/i.test(String(sh.status || '')));
+    if (!prev || shDel) shipByReceiptMap.set(rk, sh);
+  }
+
+  // 1. Update WarehouseReceipts (Delivered | In Container | In Warehouse)
   const whQuery: Record<string, any> = options?.receiptFilter ? { ...options.receiptFilter } : {};
   const whDocs = await WarehouseReceipt.find(whQuery)
     .select(
-      '_id receipt warehouse date commodity english chinese notes remarks isLabblerGoods mainMarka subMarka party items goodsItems quantity remainingQuantity weight volume type salesRemarks salesRemarksUpdatedBy salesRemarksLockedBySalesHead'
+      '_id receipt warehouse date status stockstatus isDelivered deliveryDate unloadStatus goodsReceivedStatus loadedQuantity commodity english chinese notes remarks isLabblerGoods mainMarka subMarka party items goodsItems quantity remainingQuantity weight volume type salesStatus salesRemarks salesRemarksUpdatedBy salesRemarksLockedBySalesHead'
     )
     .lean();
 
@@ -487,12 +553,31 @@ export async function backfillAllSalesClearanceRemarks(options?: {
       continue;
     }
 
+    const mappedShip = shipByReceiptMap.get(String(doc.receipt || '').trim().toUpperCase());
+    const contKey = String(mappedShip?.container || '').trim().toUpperCase();
+    const contMeta = contKey ? contMetaMap.get(contKey) : null;
+    const resolvedLd = parseCleanIsoDate(mappedShip?.loadingDate || contMeta?.loadingDate || contMeta?.startDate || '');
+    const resolvedDelivered = Boolean(
+      doc.isDelivered ||
+        /^delivered$/i.test(String(doc.status || '')) ||
+        mappedShip?.isDelivered ||
+        /^delivered$/i.test(String(mappedShip?.status || '')) ||
+        contMeta?.isDelivered ||
+        /^delivered$/i.test(String(contMeta?.status || ''))
+    );
+
     const comp = buildSimpleEnglishClearanceRemark(doc, {
-      isLoaded: false,
+      isLoaded: Boolean(mappedShip?.container),
+      loadingDate: resolvedLd,
       receiptDate: doc.date,
+      containerName: mappedShip?.container || '',
+      containerStatus: contMeta?.status || mappedShip?.status || doc.status || '',
+      isDelivered: resolvedDelivered,
+      deliveryDate: doc.deliveryDate || mappedShip?.deliveryDate || contMeta?.deliveryDate || '',
+      eta: contMeta?.eta || mappedShip?.eta || contMeta?.destinationDate || '',
       context,
     });
-    if (doc.salesRemarks === comp.remark) continue;
+    if (doc.salesRemarks === comp.remark && doc.cargoLocationStatus === comp.cargoLocationStatus) continue;
 
     whOps.push({
       updateOne: {
@@ -505,6 +590,7 @@ export async function backfillAllSalesClearanceRemarks(options?: {
             clearanceRiskPct: comp.riskPct,
             bisRequired: comp.bisRequired,
             clearanceMovementStatus: comp.movementStatus,
+            cargoLocationStatus: comp.cargoLocationStatus,
           },
         },
       },
@@ -519,11 +605,11 @@ export async function backfillAllSalesClearanceRemarks(options?: {
     warehouseUpdated = whResults.reduce((sum, r, idx) => sum + (r.modifiedCount || whChunks[idx].length), 0);
   }
 
-  // 2. Update Shipments (Loaded items -> Loading Date from Shipment or Container)
+  // 2. Update Shipments (Loaded / In Container / Delivered -> Loading Date)
   const shQuery: Record<string, any> = options?.shipmentFilter ? { ...options.shipmentFilter } : {};
   const shDocs = await Shipment.find(shQuery)
     .select(
-      '_id receipt container warehouse date loadingDate startDate commodity english chinese notes remarks isLabblerGoods mainMarka subMarka party goodsItems quantity weight volume type salesRemarks salesRemarksUpdatedBy salesRemarksLockedBySalesHead'
+      '_id receipt container warehouse date loadingDate startDate status isDelivered deliveryDate eta destinationDate unloadStatus commodity english chinese notes remarks isLabblerGoods mainMarka subMarka party goodsItems quantity weight volume type salesStatus salesRemarks salesRemarksUpdatedBy salesRemarksLockedBySalesHead'
     )
     .lean();
 
@@ -543,15 +629,27 @@ export async function backfillAllSalesClearanceRemarks(options?: {
     }
 
     const cKey = String(s.container || '').trim().toUpperCase();
-    const resolvedLoadingDate = parseCleanIsoDate(s.loadingDate || s.startDate) || contLoadingDateMap.get(cKey) || '';
+    const contMeta = cKey ? contMetaMap.get(cKey) : null;
+    const resolvedLoadingDate = parseCleanIsoDate(s.loadingDate || s.startDate) || parseCleanIsoDate(contMeta?.loadingDate || contMeta?.startDate) || '';
+    const resolvedDelivered = Boolean(
+      s.isDelivered ||
+        /^delivered$/i.test(String(s.status || '')) ||
+        contMeta?.isDelivered ||
+        /^delivered$/i.test(String(contMeta?.status || ''))
+    );
 
     const comp = buildSimpleEnglishClearanceRemark(s, {
       isLoaded: true,
       loadingDate: resolvedLoadingDate,
       receiptDate: s.date,
+      containerName: s.container || contMeta?.container || '',
+      containerStatus: contMeta?.status || s.status || '',
+      isDelivered: resolvedDelivered,
+      deliveryDate: s.deliveryDate || contMeta?.deliveryDate || '',
+      eta: contMeta?.eta || s.eta || contMeta?.destinationDate || s.destinationDate || '',
       context,
     });
-    if (s.salesRemarks === comp.remark) continue;
+    if (s.salesRemarks === comp.remark && s.cargoLocationStatus === comp.cargoLocationStatus) continue;
 
     shOps.push({
       updateOne: {
@@ -564,6 +662,7 @@ export async function backfillAllSalesClearanceRemarks(options?: {
             clearanceRiskPct: comp.riskPct,
             bisRequired: comp.bisRequired,
             clearanceMovementStatus: comp.movementStatus,
+            cargoLocationStatus: comp.cargoLocationStatus,
           },
         },
       },

@@ -641,6 +641,7 @@ export default function SalesPortalPage() {
       'CTN': r.quantity || 0,
       'Rate': r.rate || '',
       'Sales Person': r.salesPerson || '',
+      'Goods Status (Stage)': r.cargoLocationStatus || (r.container ? 'In Container (Not Delivered)' : 'In Warehouse'),
       'Clearance Risk %': r.clearanceRiskPct !== undefined ? `${r.clearanceRiskPct}%` : '',
       'BIS Status': r.bisRequired ? 'BIS Required' : 'No BIS',
       'Movement Status': r.clearanceMovementStatus || 'Movement Allowed',
@@ -2140,6 +2141,21 @@ export default function SalesPortalPage() {
                                 Remarks 💬:
                               </label>
                               <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded font-bold border ${
+                                    row.cargoLocationStatus === 'Goods Delivered'
+                                      ? 'bg-teal-600 text-white border-teal-700'
+                                      : row.cargoLocationStatus === 'In Container (Not Delivered)'
+                                      ? 'bg-blue-600 text-white border-blue-700'
+                                      : 'bg-slate-600 text-white border-slate-700'
+                                  }`}
+                                >
+                                  {row.cargoLocationStatus === 'Goods Delivered'
+                                    ? '✓ Goods Delivered'
+                                    : row.cargoLocationStatus === 'In Container (Not Delivered)'
+                                    ? '🚢 In Container (Not Delivered)'
+                                    : '🏭 In Warehouse'}
+                                </span>
                                 {row.clearanceRiskPct !== undefined && (
                                   <span
                                     className={`px-1.5 py-0.5 rounded font-mono font-black ${
@@ -2535,6 +2551,21 @@ export default function SalesPortalPage() {
                                 <div className="space-y-1">
                                   <div className="flex items-center justify-between flex-wrap gap-1 text-[10px]">
                                     <div className="flex items-center flex-wrap gap-1">
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded font-bold border ${
+                                          row.cargoLocationStatus === 'Goods Delivered'
+                                            ? 'bg-teal-600 text-white border-teal-700'
+                                            : row.cargoLocationStatus === 'In Container (Not Delivered)'
+                                            ? 'bg-blue-600 text-white border-blue-700'
+                                            : 'bg-slate-600 text-white border-slate-700'
+                                        }`}
+                                      >
+                                        {row.cargoLocationStatus === 'Goods Delivered'
+                                          ? '✓ Goods Delivered'
+                                          : row.cargoLocationStatus === 'In Container (Not Delivered)'
+                                          ? '🚢 In Container (Not Delivered)'
+                                          : '🏭 In Warehouse'}
+                                      </span>
                                       <span
                                         className={`px-1.5 py-0.5 rounded font-mono font-black border ${
                                           Number(row.clearanceRiskPct ?? 0) >= 70
