@@ -88,6 +88,8 @@ export default function LoadingAnalyticsDashboard({
   const [timeMetric, setTimeMetric] = useState<TimeMetricFilter>('all');
   const [scenarioMetric, setScenarioMetric] = useState<'cbm' | 'weightKg' | 'cartons' | 'entries'>('cbm');
   const [lpCurveMode, setLpCurveMode] = useState<'curve' | 'bars'>('curve');
+  const [tuningBusy, setTuningBusy] = useState<'match_tune' | 'full_tune' | null>(null);
+  const [tuneResult, setTuneResult] = useState<any>(null);
   const [minSpaceUtilFilter, setMinSpaceUtilFilter] = useState<number>(0);
   const [minWeightUtilFilter, setMinWeightUtilFilter] = useState<number>(0);
   const [maxRiskPctFilter, setMaxRiskPctFilter] = useState<number>(100);
@@ -120,6 +122,35 @@ export default function LoadingAnalyticsDashboard({
       setLoading(false);
     }
   }, []);
+
+  const triggerManualTune = useCallback(
+    async (mode: 'match_tune' | 'full_tune') => {
+      if (tuningBusy) return;
+      setTuningBusy(mode);
+      try {
+        const res = await fetch('/api/ml/loading-plan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'tune-and-measure', mode }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          throw new Error(json.error || 'Tuning failed');
+        }
+        setTuneResult(json);
+        await fetchAnalytics(true);
+        window.dispatchEvent(new Event('loading-analytics-updated'));
+      } catch (e: any) {
+        setTuneResult({
+          success: false,
+          message: e?.message || 'Tuning error',
+        });
+      } finally {
+        setTuningBusy(null);
+      }
+    },
+    [tuningBusy, fetchAnalytics]
+  );
 
   // Initial fetch + dynamic trigger on refreshSignal + custom events + tab focus
   useEffect(() => {
@@ -1994,9 +2025,17 @@ export default function LoadingAnalyticsDashboard({
                 <span className="px-2 py-0.5 rounded bg-violet-500/20 text-violet-200 border border-violet-500/40">
                   AUC {lpAnalytics.summary?.selectionRocAucPct ?? 0}% • Acc {lpAnalytics.summary?.selectionAccuracyPct ?? 0}%
                 </span>
+                <span className="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-500/40">
+                  Overfit Gap {lpAnalytics.summary?.groupedCvOverfitGapPct ?? 0}%
+                </span>
                 <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-500/40">
                   {lpAnalytics.summary?.clusteringAlgorithm || 'DBSCAN+Core'} Sil {lpAnalytics.summary?.clusteringSilhouettePct ?? 0}%
                 </span>
+                {lpAnalytics.summary?.liveRegulationSignals && (
+                  <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-200 border border-rose-500/40">
+                    Customs IN {lpAnalytics.summary.liveRegulationSignals.indiaCustomsPressure} • CN {lpAnalytics.summary.liveRegulationSignals.chinaCustomsPressure}
+                  </span>
+                )}
                 {etaAnalytics.optuna50Summary?.portToDelivCvMaeDays && (
                   <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-500/40">
                     Port→Deliv MAE {etaAnalytics.optuna50Summary.portToDelivCvMaeDays}d (≤5d: {etaAnalytics.optuna50Summary.portToDelivWithin5dPct}%)
@@ -2063,6 +2102,160 @@ export default function LoadingAnalyticsDashboard({
             </div>
           </div>
         )}
+
+        {/* Chart F: Dec 2, 2026+ Live Success Rate Graph (Predicted Sheet vs Uploaded Actual Loading Sheet) */}
+        {(() => {
+          const dec2 = lpAnalytics.dec2SuccessTracking || {
+            startDate: '2026-12-02',
+            predictedCount: 0,
+            matchedCount: 0,
+            avgSuccessRatePct: 0,
+            avgF1Pct: 0,
+            avgCbmAccuracyPct: 0,
+            dailySeries: [{ date: '2026-12-02', predictedCount: 0, matchedCount: 0, avgSuccessRatePct: null, avgF1Pct: null, avgCbmAccuracyPct: null }],
+            matchedEvents: [],
+          };
+          const events = Array.isArray(dec2.matchedEvents) ? dec2.matchedEvents : [];
+          const daily = Array.isArray(dec2.dailySeries) && dec2.dailySeries.length ? dec2.dailySeries : [{ date: '2026-12-02', predictedCount: 0, matchedCount: 0, avgSuccessRatePct: null, avgF1Pct: null, avgCbmAccuracyPct: null }];
+          const useEvents = events.length > 0;
+          return (
+            <div className="bg-emerald-50/60 rounded-xl border border-emerald-200 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h5 className="text-xs font-black text-emerald-950 uppercase tracking-wider">
+                    F. Dec 2, 2026+ Live Success Rate Tracker (Predicted vs Uploaded Actual Sheet)
+                  </h5>
+                  <p className="text-[11px] text-emerald-800/80">
+                    Tracks accuracy starting Dec 2, 2026 as you predict/download new sheets and upload actual container sheets for closed-loop retraining.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
+                  <span className="px-2 py-0.5 rounded bg-white border border-emerald-300 text-emerald-900 font-bold">
+                    Predicted (Dec 2+): {dec2.predictedCount}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-white border border-indigo-300 text-indigo-900 font-bold">
+                    Actual Matched: {dec2.matchedCount}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-emerald-600 text-white font-bold">
+                    Avg Success: {dec2.matchedCount ? `${dec2.avgSuccessRatePct}%` : 'Awaiting 1st Actual Upload'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={Boolean(tuningBusy)}
+                    onClick={() => triggerManualTune('match_tune')}
+                    className="px-2.5 py-1 rounded bg-emerald-700 text-white font-bold hover:bg-emerald-800 disabled:opacity-50"
+                  >
+                    {tuningBusy === 'match_tune' ? 'Calculating & Tuning...' : 'Calculate Success & Tune'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(tuningBusy)}
+                    onClick={() => triggerManualTune('full_tune')}
+                    className="px-2.5 py-1 rounded bg-violet-700 text-white font-bold hover:bg-violet-800 disabled:opacity-50"
+                  >
+                    {tuningBusy === 'full_tune' ? 'Tuning All Params...' : 'Manual Tune All Params'}
+                  </button>
+                  {onOpenPredictorTab && (
+                    <button
+                      type="button"
+                      onClick={onOpenPredictorTab}
+                      className="px-2.5 py-0.5 rounded bg-slate-900 text-white font-bold hover:bg-slate-700"
+                    >
+                      Open Predictor →
+                    </button>
+                  )}
+                </div>
+              </div>
+              {tuneResult && (
+                <div
+                  className={`rounded-lg border px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                    tuneResult.success
+                      ? 'bg-white border-emerald-300 text-emerald-950'
+                      : 'bg-rose-50 border-rose-300 text-rose-900'
+                  }`}
+                >
+                  <span className="font-semibold">{tuneResult.message}</span>
+                  {tuneResult.improvementSummary && (
+                    <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                      <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 font-bold">
+                        Acc: {tuneResult.improvementSummary.beforeSelectionAccPct}% → {tuneResult.improvementSummary.afterSelectionAccPct}% (
+                        {tuneResult.improvementSummary.selectionAccGainPct >= 0 ? '+' : ''}
+                        {tuneResult.improvementSummary.selectionAccGainPct}%)
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-violet-100 text-violet-900 font-bold">
+                        AUC: {tuneResult.improvementSummary.beforeRocAucPct}% → {tuneResult.improvementSummary.afterRocAucPct}% (
+                        {tuneResult.improvementSummary.rocAucGainPct >= 0 ? '+' : ''}
+                        {tuneResult.improvementSummary.rocAucGainPct}%)
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-900 font-bold">
+                        Matched: {tuneResult.improvementSummary.beforeMatchedCount} → {tuneResult.improvementSummary.afterMatchedCount} (Success{' '}
+                        {tuneResult.improvementSummary.afterMatchedSuccessPct}%)
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold">
+                        Live Rules Synced: +{tuneResult.liveNewsFetched ?? 0}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="h-56 bg-white rounded-lg border border-emerald-100 p-2">
+                <Line
+                  data={{
+                    labels: useEvents ? events.map((e: any) => `${e.date} • ${e.label}`) : daily.map((d: any) => d.date),
+                    datasets: [
+                      {
+                        label: 'Overall Success Rate (%)',
+                        data: useEvents
+                          ? events.map((e: any) => e.overallAccuracyPct)
+                          : daily.map((d: any) => d.avgSuccessRatePct),
+                        borderColor: 'rgba(16, 185, 129, 0.96)',
+                        backgroundColor: 'rgba(16, 185, 129, 0.16)',
+                        fill: true,
+                        spanGaps: false,
+                        pointRadius: 5,
+                        tension: 0.25,
+                      },
+                      {
+                        label: 'Receipt F1 Match (%)',
+                        data: useEvents
+                          ? events.map((e: any) => e.f1Pct)
+                          : daily.map((d: any) => d.avgF1Pct),
+                        borderColor: 'rgba(99, 102, 241, 0.94)',
+                        spanGaps: false,
+                        pointRadius: 4,
+                        tension: 0.25,
+                      },
+                      {
+                        label: 'CBM Fit Accuracy (%)',
+                        data: useEvents
+                          ? events.map((e: any) => e.cbmAccuracyPct)
+                          : daily.map((d: any) => d.avgCbmAccuracyPct),
+                        borderColor: 'rgba(245, 158, 11, 0.94)',
+                        borderDash: [4, 3],
+                        spanGaps: false,
+                        pointRadius: 4,
+                        tension: 0.25,
+                      },
+                      {
+                        label: 'Validated CV Benchmark (%)',
+                        data: (useEvents ? events : daily).map(() => lpAnalytics.summary?.selectionAccuracyPct || 0),
+                        borderColor: 'rgba(148, 163, 184, 0.85)',
+                        borderDash: [6, 4],
+                        pointRadius: 0,
+                      },
+                    ],
+                  }}
+                  options={{
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: { y: { beginAtZero: true, max: 100, ticks: { callback: (v) => `${v}%` } } },
+                    plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 10 } } } },
+                  }}
+                />
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* SECTION 6: ALL ADDITIONAL SCENARIOS (FIFO AGING, DENSITY PAIRING & CARGO CATEGORY RISK) */}

@@ -5,6 +5,8 @@ import path from 'path';
 import { connectToDatabase } from '@/lib/mongodb';
 import { isAdminAuthenticated } from '@/lib/auth';
 import { detectFeatureDriftAndAutoRetrain, getOrInitModelState } from '@/lib/loadingPlanMlEngine';
+import { fetchAndStoreTradeNews } from '@/lib/tradeNewsService';
+import LoadingPlanModelState from '@/models/LoadingPlanModelState';
 
 const execFileAsync = promisify(execFile);
 
@@ -37,9 +39,18 @@ async function handleMlDriftAndRetrain(req: NextRequest) {
 
   try {
     await connectToDatabase();
+    const newsRes = await fetchAndStoreTradeNews().catch(() => null);
+    if (newsRes?.liveRegulationSummary && Object.keys(newsRes.liveRegulationSummary).length > 0) {
+      await LoadingPlanModelState.updateOne(
+        { modelKey: 'primary_loading_plan_model' },
+        { $set: { liveRegulationSignals: newsRes.liveRegulationSummary } }
+      ).catch(() => null);
+    }
+    const forceParam = req.nextUrl?.searchParams?.get('force') === '1';
     const driftStatus = await detectFeatureDriftAndAutoRetrain({
       autoRetrainIfNeeded: true,
-      triggerSource: 'scheduled_cron',
+      forceRetrain: forceParam,
+      triggerSource: forceParam ? 'scheduled_15m_cron' : 'scheduled_cron',
     });
 
     let pythonTrained = false;

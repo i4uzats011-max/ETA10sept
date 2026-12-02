@@ -247,8 +247,8 @@ export function evaluateItemCustomsRisk(
   if (/BATTERY|LITHIUM|JUMP STARTER|POWER BANK|SOLAR/.test(upperText)) {
     riskScore = Math.max(riskScore, 86);
     if (inferredType === 'normal') inferredType = 'battery';
-    indiaRule = 'India DG / BIS IS-16046 Lithium Cell & IMDG Segregation Rule — Load max 1 lot partly';
-    riskReasons.push('Battery/Power storage triggers DG & BIS screening at Indian port');
+    indiaRule = 'India DG / BIS IS-16046 Lithium Cell & IMDG Segregation (SoC <= 30%, SOLAS VGM Strict) — Load max 1 lot partly';
+    riskReasons.push('Battery/Power storage triggers DG, SoC <= 30% & BIS screening at Indian port');
   } else if (inferredType === 'copy' || /REPLICA|FIRST COPY|NIKE|ADIDAS|APPLE|SAMSUNG|GUCCI|LV\b|ROLEX|SONY|JBL/.test(`${upperText} ${markaText}`)) {
     riskScore = Math.max(riskScore, 85);
     inferredType = 'copy';
@@ -257,17 +257,17 @@ export function evaluateItemCustomsRisk(
   } else if (/TOY|DOLL|RATTLE|KIDS GAME|PLUSH/.test(upperText)) {
     riskScore = Math.max(riskScore, 76);
     if (inferredType === 'normal') inferredType = 'custom';
-    indiaRule = 'India Toys QCO (BIS IS-9873 Mandatory) — High RMS lab-sampling probability; load partly';
+    indiaRule = 'India Toys QCO (BIS IS-9873 Mandatory + LMPC Label) — High RMS lab-sampling probability; load partly';
     riskReasons.push('Toys require BIS QCO compliance in India');
   } else if (/SHOE|FOOTWEAR|SLIPPER|SANDAL|BOOT/.test(upperText)) {
     riskScore = Math.max(riskScore, 72);
     if (inferredType === 'normal') inferredType = 'custom';
-    indiaRule = 'India Footwear BIS QCO (IS-17043 / IS-15844) — Do not concentrate full lot in 1 container';
+    indiaRule = 'India Footwear BIS QCO (IS-17043 / IS-15844 Mandatory) — Do not concentrate full lot in 1 container';
     riskReasons.push('Footwear covered under India BIS Quality Control Order');
   } else if (/LED|SMPS|POWER SUPPLY|ADAPTER|CHARGER|REMOTE|BLUETOOTH|EARBUD|DRONE|WIRELESS|RF|CAMERA|PCB|CAPACITOR|TATTOO/.test(upperText)) {
     riskScore = Math.max(riskScore, 64);
-    indiaRule = 'India BIS CRS (Electronics) & WPC RF/Wireless Rule — Mix lightly with normal filler goods';
-    riskReasons.push('Electronics/LED/RF subject to BIS CRS or WPC scrutiny');
+    indiaRule = 'India BIS CRS (IS/IEC 62368-1:2023 Electronics) & WPC RF Rule + ICEGATE Pre-Verified R-No — Mix lightly with filler';
+    riskReasons.push('Electronics/LED/RF subject to BIS CRS (62368-1) or WPC scrutiny');
   } else if (/COSMETIC|PERFUME|CREAM|SERUM|CHEMICAL|LIQUID|INK|GLUE|POWDER/.test(upperText)) {
     riskScore = Math.max(riskScore, 78);
     if (inferredType === 'normal') inferredType = 'custom';
@@ -275,25 +275,25 @@ export function evaluateItemCustomsRisk(
     riskReasons.push('Cosmetic/Liquid/Chemical triggers CDSCO & lab check');
   } else if (/ALUMINUM|STEEL|BEARING|VALVE|PIPE|AUTO|MOTORCYCLE|IGNITION/.test(upperText)) {
     riskScore = Math.max(riskScore, 36);
-    indiaRule = 'India Steel/Auto BIS & Anti-Dumping Check + Heavy Payload Balancing';
+    indiaRule = 'India Steel/Auto BIS FMCS & Anti-Dumping Check + SOLAS VGM Heavy Payload Balancing (<= 28t)';
   }
 
-  // 4. China Export Customs Rules (Yiwu 1039 Market Procurement vs Guangzhou General Export)
+  // 4. China Export Customs Rules (Yiwu GACC Mode 1039 Market Procurement vs Guangzhou General Trade 0110)
   const whGroup = resolveWarehouseGroup(doc.warehouse || '');
   let chinaRule =
     whGroup.groupKey === 'YIWU_GROUP'
-      ? 'China Yiwu 1039 Market Procurement Export — Standard Mixed Consolidation Allowed (AS-14 + YW-55)'
-      : 'China Guangzhou/Nansha General Export — Standard Commodity Declaration';
+      ? 'China GACC Mode 1039 Yiwu Market Procurement Export — Mixed Consumer Consolidation Allowed (AS-14 + YW-55)'
+      : 'China GACC Guangzhou/Nansha General Export (Mode 0110/1039) — Standard Commodity & VGM Declaration';
 
   if (inferredType === 'battery') {
-    chinaRule = 'China Export UN38.3 + MSDS Battery Check (Strict Ningbo/Nansha Port Screening — Partial/Small Qty Only)';
+    chinaRule = 'China GACC UN3480/3481 DG Rule: Mode 1039 Discouraged for Bulk Li-Ion; Requires UN38.3 + 危包证 (DG Cert) + Carrier SoC <= 30%';
   } else if (inferredType === 'copy') {
-    chinaRule = 'China Customs IP / Brand Protection Inspection — Keep copy ratio minimal & split across containers';
+    chinaRule = 'China GACC Customs IP / Brand Protection Inspection — Keep copy ratio minimal & split across containers';
   } else if (inferredType === 'custom' || riskScore >= 65) {
     chinaRule =
       whGroup.groupKey === 'YIWU_GROUP'
-        ? 'China Yiwu Export Customs Inspection Risk — Keep multi-HSN balance & limit risky share <= 25%'
-        : 'China Guangzhou/Nansha Customs RMS Check — Split large high-risk lot across containers';
+        ? 'China Yiwu 1039 Customs Inspection + Carrier VGM Rule — Keep multi-HSN balance & limit risky share <= 25%'
+        : 'China Guangzhou/Nansha Customs RMS + Carrier Pre-Screening — Split large high-risk lot across containers';
   }
 
   if (options?.newsHasCustomsAlert && riskScore >= 50) {

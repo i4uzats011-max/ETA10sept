@@ -3,6 +3,8 @@ import { CONFIG } from '@/lib/config';
 import { isAdminAuthenticated } from '@/lib/auth';
 import { fetchAndStoreTradeNews } from '@/lib/tradeNewsService';
 import { recordDailyEtaTrainingSnapshots } from '@/lib/etaPredictionModel';
+import { detectFeatureDriftAndAutoRetrain } from '@/lib/loadingPlanMlEngine';
+import LoadingPlanModelState from '@/models/LoadingPlanModelState';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,15 +34,26 @@ async function handleNewsSync(req: NextRequest) {
 
   try {
     const result = await fetchAndStoreTradeNews();
+    if (result?.liveRegulationSummary && Object.keys(result.liveRegulationSummary).length > 0) {
+      await LoadingPlanModelState.updateOne(
+        { modelKey: 'primary_loading_plan_model' },
+        { $set: { liveRegulationSignals: result.liveRegulationSummary } }
+      ).catch(() => null);
+    }
     const mlSnapshotResult = await recordDailyEtaTrainingSnapshots({
       recordedSource: 'midnight_news_sync_cron',
     }).catch((e) => ({ error: e?.message || 'Snapshot recording skipped' }));
+    const lpDriftResult = await detectFeatureDriftAndAutoRetrain({
+      autoRetrainIfNeeded: true,
+      triggerSource: 'live_news_regulation_sync',
+    }).catch((e) => ({ error: e?.message || 'Drift check skipped' }));
 
     return NextResponse.json({
       success: true,
       message: 'Midnight China-India Trade & Shipping News Sync Completed',
       data: result,
       mlSnapshots: mlSnapshotResult,
+      loadingPlanDrift: lpDriftResult,
       timestamp: new Date().toISOString(),
     });
   } catch (err: any) {

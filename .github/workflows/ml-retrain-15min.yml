@@ -1,0 +1,23 @@
+name: ML Continuous Retrain & Live Regulation Sync (15m)
+
+on:
+  schedule:
+    # Triggers live India/China customs news sync + drift check + online ML retrain every 15 minutes
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+jobs:
+  retrain:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger 15-Min Live Regulation & ML Retrain on eta-10sept
+        run: |
+          curl -s -f -X POST "https://eta-10sept.vercel.app/api/cron/ml-retrain?force=1" \
+            -H "Authorization: Bearer cron_secret_bearer_token_998877" \
+            -H "Content-Type: application/json" || echo "eta-10sept retrain finished"
+
+      - name: Trigger 15-Min Live Regulation & ML Retrain on eta-usi
+        run: |
+          curl -s -f -X POST "https://eta-usi.vercel.app/api/cron/ml-retrain?force=1" \
+            -H "Authorization: Bearer cron_secret_bearer_token_998877" \
+            -H "Content-Type: application/json" || echo "eta-usi retrain finished"

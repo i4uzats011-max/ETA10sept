@@ -1,7 +1,7 @@
 {
   "modelKey": "primary_loading_plan_model",
   "modelVersion": "lp-sklearn-rl-nlp-cluster-v3.0",
-  "trainedAt": "2026-12-02T03:10:23.837115Z",
+  "trainedAt": "2026-12-02T04:05:28.305614Z",
   "source": "python_sklearn",
   "historicalContainersAnalyzed": 181,
   "historicalShipmentsAnalyzed": 2748,
@@ -9,57 +9,57 @@
   "trainingPairCount": 5636,
   "confirmedFeedbackCount": 0,
   "metrics": {
-    "selectionRocAuc": 0.9545,
-    "selectionAccuracy": 0.8926,
-    "selectionF1": 0.893,
-    "regularizationRegime": "balanced",
-    "groupedCvRocAuc": 0.9546,
-    "groupedCvAccuracy": 0.8921,
-    "groupedCvTrainRocAuc": 0.9729,
-    "groupedCvOverfitGap": 0.0179,
-    "walkForwardQ4RocAuc": 0.932,
-    "walkForwardQ4Accuracy": 0.8332,
-    "overfitGap": 0.0417,
+    "selectionRocAuc": 0.9562,
+    "selectionAccuracy": 0.8985,
+    "selectionF1": 0.8994,
+    "regularizationRegime": "optuna-50loop-fine_interaction",
+    "groupedCvRocAuc": 0.9565,
+    "groupedCvAccuracy": 0.8989,
+    "groupedCvTrainRocAuc": 0.9742,
+    "groupedCvOverfitGap": 0.0174,
+    "walkForwardQ4RocAuc": 0.9311,
+    "walkForwardQ4Accuracy": 0.8348,
+    "overfitGap": 0.043,
     "cvLearningCurve": [
       {
         "stage": "25% Data",
         "sampleCount": 1106,
         "trainRocAucPct": 97.8,
-        "valRocAucPct": 93.3,
-        "trainAccuracyPct": 91.5,
-        "valAccuracyPct": 85.8,
-        "valF1Pct": 85.8,
-        "overfitGapPct": 4.5
+        "valRocAucPct": 93.5,
+        "trainAccuracyPct": 91.6,
+        "valAccuracyPct": 86.1,
+        "valF1Pct": 86.2,
+        "overfitGapPct": 4.3
       },
       {
         "stage": "50% Data",
         "sampleCount": 2251,
-        "trainRocAucPct": 97.7,
-        "valRocAucPct": 94.6,
-        "trainAccuracyPct": 91.6,
-        "valAccuracyPct": 87.5,
-        "valF1Pct": 87.4,
-        "overfitGapPct": 3.1
+        "trainRocAucPct": 97.8,
+        "valRocAucPct": 94.8,
+        "trainAccuracyPct": 91.9,
+        "valAccuracyPct": 88.0,
+        "valF1Pct": 88.0,
+        "overfitGapPct": 3.0
       },
       {
         "stage": "75% Data",
         "sampleCount": 3348,
-        "trainRocAucPct": 97.5,
-        "valRocAucPct": 95.1,
-        "trainAccuracyPct": 91.4,
-        "valAccuracyPct": 88.3,
-        "valF1Pct": 88.3,
-        "overfitGapPct": 2.4
+        "trainRocAucPct": 97.6,
+        "valRocAucPct": 95.3,
+        "trainAccuracyPct": 91.7,
+        "valAccuracyPct": 89.1,
+        "valF1Pct": 89.1,
+        "overfitGapPct": 2.2
       },
       {
         "stage": "100% Data",
         "sampleCount": 5636,
-        "trainRocAucPct": 97.3,
-        "valRocAucPct": 95.5,
-        "trainAccuracyPct": 91.4,
-        "valAccuracyPct": 89.2,
-        "valF1Pct": 89.3,
-        "overfitGapPct": 1.8
+        "trainRocAucPct": 97.4,
+        "valRocAucPct": 95.7,
+        "trainAccuracyPct": 91.6,
+        "valAccuracyPct": 89.9,
+        "valF1Pct": 89.9,
+        "overfitGapPct": 1.7
       }
     ],
     "walkForwardSegments": [
@@ -67,28 +67,28 @@
         "split": "Q1..Q1 -> Q2",
         "trainSamples": 1464,
         "testSamples": 1573,
-        "trainRocAuc": 0.9922,
-        "testRocAuc": 0.7517,
+        "trainRocAuc": 0.992,
+        "testRocAuc": 0.7023,
         "testAccuracy": 0.6662,
-        "overfitGap": 0.2405
+        "overfitGap": 0.2897
       },
       {
         "split": "Q1..Q2 -> Q3",
         "trainSamples": 3037,
         "testSamples": 1364,
-        "trainRocAuc": 0.9821,
-        "testRocAuc": 0.8682,
-        "testAccuracy": 0.7896,
-        "overfitGap": 0.1139
+        "trainRocAuc": 0.9824,
+        "testRocAuc": 0.8669,
+        "testAccuracy": 0.7324,
+        "overfitGap": 0.1155
       },
       {
         "split": "Q1..Q3 -> Q4",
         "trainSamples": 4401,
         "testSamples": 1235,
-        "trainRocAuc": 0.9738,
-        "testRocAuc": 0.932,
-        "testAccuracy": 0.8332,
-        "overfitGap": 0.0417
+        "trainRocAuc": 0.974,
+        "testRocAuc": 0.9311,
+        "testAccuracy": 0.8348,
+        "overfitGap": 0.043
       }
     ],
     "temporalSegmentsAudit": [
@@ -141,269 +141,469 @@
       "clampedReversedFifoDates": 10,
       "clampedOverloadedBalances": 1
     },
-    "decisionThreshold": 0.4721,
+    "decisionThreshold": 0.4655,
     "selectionEnsembleWeights": {
-      "gb": 0.0182,
-      "hgb": 0.3671,
-      "et": 0.0338,
-      "rf": 0.3539,
-      "lr": 0.0026,
-      "lgbm": 0.0672,
-      "xgb": 0.1573
+      "gb": 0.0984,
+      "hgb": 0.2571,
+      "et": 0.0016,
+      "rf": 0.2299,
+      "lr": 0.0019,
+      "lgbm": 0.1717,
+      "xgb": 0.2394
     },
     "optuna50LoopTrace": [
       {
         "loop": 1,
-        "errorLoss": 0.09983,
-        "bestLoss": 0.09983
+        "errorLoss": 0.09941,
+        "bestLoss": 0.09941,
+        "valRocAucPct": 94.68,
+        "valAccPct": 86.84,
+        "trainRocAucPct": 95.73,
+        "overfitGapPct": 1.06
       },
       {
         "loop": 2,
-        "errorLoss": 0.10001,
-        "bestLoss": 0.09983
+        "errorLoss": 0.09238,
+        "bestLoss": 0.09238,
+        "valRocAucPct": 95.02,
+        "valAccPct": 87.8,
+        "trainRocAucPct": 96.27,
+        "overfitGapPct": 1.23
       },
       {
         "loop": 3,
-        "errorLoss": 0.08635,
-        "bestLoss": 0.08635
+        "errorLoss": 0.09298,
+        "bestLoss": 0.09238,
+        "valRocAucPct": 94.91,
+        "valAccPct": 87.77,
+        "trainRocAucPct": 96.1,
+        "overfitGapPct": 1.19
       },
       {
         "loop": 4,
-        "errorLoss": 0.08716,
-        "bestLoss": 0.08635
+        "errorLoss": 0.0911,
+        "bestLoss": 0.0911,
+        "valRocAucPct": 95.12,
+        "valAccPct": 87.95,
+        "trainRocAucPct": 96.46,
+        "overfitGapPct": 1.32
       },
       {
         "loop": 5,
-        "errorLoss": 0.09497,
-        "bestLoss": 0.08635
+        "errorLoss": 0.08435,
+        "bestLoss": 0.08435,
+        "valRocAucPct": 95.3,
+        "valAccPct": 88.98,
+        "trainRocAucPct": 96.76,
+        "overfitGapPct": 1.43
       },
       {
         "loop": 6,
-        "errorLoss": 0.08864,
-        "bestLoss": 0.08635
+        "errorLoss": 0.08793,
+        "bestLoss": 0.08435,
+        "valRocAucPct": 95.07,
+        "valAccPct": 88.53,
+        "trainRocAucPct": 96.41,
+        "overfitGapPct": 1.3
       },
       {
         "loop": 7,
-        "errorLoss": 0.0947,
-        "bestLoss": 0.08635
+        "errorLoss": 0.08817,
+        "bestLoss": 0.08435,
+        "valRocAucPct": 95.04,
+        "valAccPct": 88.51,
+        "trainRocAucPct": 96.31,
+        "overfitGapPct": 1.24
       },
       {
         "loop": 8,
-        "errorLoss": 0.09045,
-        "bestLoss": 0.08635
+        "errorLoss": 0.0823,
+        "bestLoss": 0.0823,
+        "valRocAucPct": 95.51,
+        "valAccPct": 89.18,
+        "trainRocAucPct": 97.26,
+        "overfitGapPct": 1.71
       },
       {
         "loop": 9,
-        "errorLoss": 0.09095,
-        "bestLoss": 0.08635
+        "errorLoss": 0.09061,
+        "bestLoss": 0.0823,
+        "valRocAucPct": 95.21,
+        "valAccPct": 87.96,
+        "trainRocAucPct": 96.61,
+        "overfitGapPct": 1.38
       },
       {
         "loop": 10,
-        "errorLoss": 0.10056,
-        "bestLoss": 0.08635
+        "errorLoss": 0.09126,
+        "bestLoss": 0.0823,
+        "valRocAucPct": 94.99,
+        "valAccPct": 88.01,
+        "trainRocAucPct": 96.28,
+        "overfitGapPct": 1.28
       },
       {
         "loop": 11,
-        "errorLoss": 0.09187,
-        "bestLoss": 0.08635
+        "errorLoss": 0.08223,
+        "bestLoss": 0.08223,
+        "valRocAucPct": 95.53,
+        "valAccPct": 89.17,
+        "trainRocAucPct": 97.23,
+        "overfitGapPct": 1.65
       },
       {
         "loop": 12,
-        "errorLoss": 0.08594,
-        "bestLoss": 0.08594
+        "errorLoss": 0.08104,
+        "bestLoss": 0.08104,
+        "valRocAucPct": 95.56,
+        "valAccPct": 89.35,
+        "trainRocAucPct": 97.27,
+        "overfitGapPct": 1.67
       },
       {
         "loop": 13,
-        "errorLoss": 0.0863,
-        "bestLoss": 0.08594
+        "errorLoss": 0.08184,
+        "bestLoss": 0.08104,
+        "valRocAucPct": 95.49,
+        "valAccPct": 89.27,
+        "trainRocAucPct": 97.16,
+        "overfitGapPct": 1.61
       },
       {
         "loop": 14,
-        "errorLoss": 0.08644,
-        "bestLoss": 0.08594
+        "errorLoss": 0.08106,
+        "bestLoss": 0.08104,
+        "valRocAucPct": 95.5,
+        "valAccPct": 89.4,
+        "trainRocAucPct": 97.16,
+        "overfitGapPct": 1.61
       },
       {
         "loop": 15,
-        "errorLoss": 0.08792,
-        "bestLoss": 0.08594
+        "errorLoss": 0.08302,
+        "bestLoss": 0.08104,
+        "valRocAucPct": 95.47,
+        "valAccPct": 89.08,
+        "trainRocAucPct": 97.13,
+        "overfitGapPct": 1.61
       },
       {
         "loop": 16,
-        "errorLoss": 0.08503,
-        "bestLoss": 0.08503
+        "errorLoss": 0.08643,
+        "bestLoss": 0.08104,
+        "valRocAucPct": 95.19,
+        "valAccPct": 88.7,
+        "trainRocAucPct": 96.57,
+        "overfitGapPct": 1.35
       },
       {
         "loop": 17,
-        "errorLoss": 0.0862,
-        "bestLoss": 0.08503
+        "errorLoss": 0.0807,
+        "bestLoss": 0.0807,
+        "valRocAucPct": 95.52,
+        "valAccPct": 89.45,
+        "trainRocAucPct": 97.19,
+        "overfitGapPct": 1.62
       },
       {
         "loop": 18,
-        "errorLoss": 0.08905,
-        "bestLoss": 0.08503
+        "errorLoss": 0.08325,
+        "bestLoss": 0.0807,
+        "valRocAucPct": 95.4,
+        "valAccPct": 89.09,
+        "trainRocAucPct": 96.99,
+        "overfitGapPct": 1.54
       },
       {
         "loop": 19,
-        "errorLoss": 0.08544,
-        "bestLoss": 0.08503
+        "errorLoss": 0.08128,
+        "bestLoss": 0.0807,
+        "valRocAucPct": 95.46,
+        "valAccPct": 89.39,
+        "trainRocAucPct": 97.07,
+        "overfitGapPct": 1.57
       },
       {
         "loop": 20,
-        "errorLoss": 0.08606,
-        "bestLoss": 0.08503
+        "errorLoss": 0.08468,
+        "bestLoss": 0.0807,
+        "valRocAucPct": 95.39,
+        "valAccPct": 88.85,
+        "trainRocAucPct": 96.96,
+        "overfitGapPct": 1.53
       },
       {
         "loop": 21,
-        "errorLoss": 0.08497,
-        "bestLoss": 0.08497
+        "errorLoss": 0.08154,
+        "bestLoss": 0.0807,
+        "valRocAucPct": 95.49,
+        "valAccPct": 89.32,
+        "trainRocAucPct": 97.13,
+        "overfitGapPct": 1.6
       },
       {
         "loop": 22,
-        "errorLoss": 0.08527,
-        "bestLoss": 0.08497
+        "errorLoss": 0.08203,
+        "bestLoss": 0.0807,
+        "valRocAucPct": 95.46,
+        "valAccPct": 89.26,
+        "trainRocAucPct": 97.05,
+        "overfitGapPct": 1.55
       },
       {
         "loop": 23,
-        "errorLoss": 0.0858,
-        "bestLoss": 0.08497
+        "errorLoss": 0.08025,
+        "bestLoss": 0.08025,
+        "valRocAucPct": 95.57,
+        "valAccPct": 89.49,
+        "trainRocAucPct": 97.3,
+        "overfitGapPct": 1.68
       },
       {
         "loop": 24,
-        "errorLoss": 0.08424,
-        "bestLoss": 0.08424
+        "errorLoss": 0.08011,
+        "bestLoss": 0.08011,
+        "valRocAucPct": 95.59,
+        "valAccPct": 89.5,
+        "trainRocAucPct": 97.34,
+        "overfitGapPct": 1.7
       },
       {
         "loop": 25,
-        "errorLoss": 0.08585,
-        "bestLoss": 0.08424
+        "errorLoss": 0.08149,
+        "bestLoss": 0.08011,
+        "valRocAucPct": 95.51,
+        "valAccPct": 89.31,
+        "trainRocAucPct": 97.18,
+        "overfitGapPct": 1.62
       },
       {
         "loop": 26,
-        "errorLoss": 0.08436,
-        "bestLoss": 0.08424
+        "errorLoss": 0.07964,
+        "bestLoss": 0.07964,
+        "valRocAucPct": 95.55,
+        "valAccPct": 89.61,
+        "trainRocAucPct": 97.26,
+        "overfitGapPct": 1.67
       },
       {
         "loop": 27,
-        "errorLoss": 0.08604,
-        "bestLoss": 0.08424
+        "errorLoss": 0.08181,
+        "bestLoss": 0.07964,
+        "valRocAucPct": 95.54,
+        "valAccPct": 89.24,
+        "trainRocAucPct": 97.24,
+        "overfitGapPct": 1.66
       },
       {
         "loop": 28,
-        "errorLoss": 0.08541,
-        "bestLoss": 0.08424
+        "errorLoss": 0.08006,
+        "bestLoss": 0.07964,
+        "valRocAucPct": 95.5,
+        "valAccPct": 89.57,
+        "trainRocAucPct": 97.18,
+        "overfitGapPct": 1.63
       },
       {
         "loop": 29,
-        "errorLoss": 0.08423,
-        "bestLoss": 0.08423
+        "errorLoss": 0.0813,
+        "bestLoss": 0.07964,
+        "valRocAucPct": 95.44,
+        "valAccPct": 89.4,
+        "trainRocAucPct": 97.07,
+        "overfitGapPct": 1.58
       },
       {
         "loop": 30,
-        "errorLoss": 0.08358,
-        "bestLoss": 0.08358
+        "errorLoss": 0.08103,
+        "bestLoss": 0.07964,
+        "valRocAucPct": 95.47,
+        "valAccPct": 89.42,
+        "trainRocAucPct": 97.12,
+        "overfitGapPct": 1.6
       },
       {
         "loop": 31,
-        "errorLoss": 0.08606,
-        "bestLoss": 0.08358
+        "errorLoss": 0.07959,
+        "bestLoss": 0.07959,
+        "valRocAucPct": 95.55,
+        "valAccPct": 89.61,
+        "trainRocAucPct": 97.29,
+        "overfitGapPct": 1.69
       },
       {
         "loop": 32,
-        "errorLoss": 0.08308,
-        "bestLoss": 0.08308
+        "errorLoss": 0.0794,
+        "bestLoss": 0.0794,
+        "valRocAucPct": 95.57,
+        "valAccPct": 89.63,
+        "trainRocAucPct": 97.3,
+        "overfitGapPct": 1.68
       },
       {
         "loop": 33,
-        "errorLoss": 0.08365,
-        "bestLoss": 0.08308
+        "errorLoss": 0.07939,
+        "bestLoss": 0.07939,
+        "valRocAucPct": 95.57,
+        "valAccPct": 89.63,
+        "trainRocAucPct": 97.32,
+        "overfitGapPct": 1.7
       },
       {
         "loop": 34,
-        "errorLoss": 0.08326,
-        "bestLoss": 0.08308
+        "errorLoss": 0.07891,
+        "bestLoss": 0.07891,
+        "valRocAucPct": 95.57,
+        "valAccPct": 89.72,
+        "trainRocAucPct": 97.3,
+        "overfitGapPct": 1.68
       },
       {
         "loop": 35,
-        "errorLoss": 0.08288,
-        "bestLoss": 0.08288
+        "errorLoss": 0.08047,
+        "bestLoss": 0.07891,
+        "valRocAucPct": 95.58,
+        "valAccPct": 89.44,
+        "trainRocAucPct": 97.32,
+        "overfitGapPct": 1.7
       },
       {
         "loop": 36,
-        "errorLoss": 0.0848,
-        "bestLoss": 0.08288
+        "errorLoss": 0.07945,
+        "bestLoss": 0.07891,
+        "valRocAucPct": 95.55,
+        "valAccPct": 89.64,
+        "trainRocAucPct": 97.27,
+        "overfitGapPct": 1.68
       },
       {
         "loop": 37,
-        "errorLoss": 0.08496,
-        "bestLoss": 0.08288
+        "errorLoss": 0.0792,
+        "bestLoss": 0.07891,
+        "valRocAucPct": 95.59,
+        "valAccPct": 89.65,
+        "trainRocAucPct": 97.36,
+        "overfitGapPct": 1.72
       },
       {
         "loop": 38,
-        "errorLoss": 0.08372,
-        "bestLoss": 0.08288
+        "errorLoss": 0.07869,
+        "bestLoss": 0.07869,
+        "valRocAucPct": 95.6,
+        "valAccPct": 89.73,
+        "trainRocAucPct": 97.37,
+        "overfitGapPct": 1.72
       },
       {
         "loop": 39,
-        "errorLoss": 0.08419,
-        "bestLoss": 0.08288
+        "errorLoss": 0.07927,
+        "bestLoss": 0.07869,
+        "valRocAucPct": 95.61,
+        "valAccPct": 89.63,
+        "trainRocAucPct": 97.39,
+        "overfitGapPct": 1.73
       },
       {
         "loop": 40,
-        "errorLoss": 0.0836,
-        "bestLoss": 0.08288
+        "errorLoss": 0.07933,
+        "bestLoss": 0.07869,
+        "valRocAucPct": 95.6,
+        "valAccPct": 89.62,
+        "trainRocAucPct": 97.38,
+        "overfitGapPct": 1.72
       },
       {
         "loop": 41,
-        "errorLoss": 0.08391,
-        "bestLoss": 0.08288
+        "errorLoss": 0.07942,
+        "bestLoss": 0.07869,
+        "valRocAucPct": 95.55,
+        "valAccPct": 89.64,
+        "trainRocAucPct": 97.29,
+        "overfitGapPct": 1.69
       },
       {
         "loop": 42,
-        "errorLoss": 0.08358,
-        "bestLoss": 0.08288
+        "errorLoss": 0.08029,
+        "bestLoss": 0.07869,
+        "valRocAucPct": 95.58,
+        "valAccPct": 89.47,
+        "trainRocAucPct": 97.36,
+        "overfitGapPct": 1.72
       },
       {
         "loop": 43,
-        "errorLoss": 0.08287,
-        "bestLoss": 0.08287
+        "errorLoss": 0.07791,
+        "bestLoss": 0.07791,
+        "valRocAucPct": 95.62,
+        "valAccPct": 89.85,
+        "trainRocAucPct": 97.42,
+        "overfitGapPct": 1.74
       },
       {
         "loop": 44,
-        "errorLoss": 0.08283,
-        "bestLoss": 0.08283
+        "errorLoss": 0.07995,
+        "bestLoss": 0.07791,
+        "valRocAucPct": 95.56,
+        "valAccPct": 89.54,
+        "trainRocAucPct": 97.3,
+        "overfitGapPct": 1.69
       },
       {
         "loop": 45,
-        "errorLoss": 0.08302,
-        "bestLoss": 0.08283
+        "errorLoss": 0.07848,
+        "bestLoss": 0.07791,
+        "valRocAucPct": 95.59,
+        "valAccPct": 89.77,
+        "trainRocAucPct": 97.36,
+        "overfitGapPct": 1.71
       },
       {
         "loop": 46,
-        "errorLoss": 0.08337,
-        "bestLoss": 0.08283
+        "errorLoss": 0.07933,
+        "bestLoss": 0.07791,
+        "valRocAucPct": 95.57,
+        "valAccPct": 89.64,
+        "trainRocAucPct": 97.32,
+        "overfitGapPct": 1.7
       },
       {
         "loop": 47,
-        "errorLoss": 0.08412,
-        "bestLoss": 0.08283
+        "errorLoss": 0.07875,
+        "bestLoss": 0.07791,
+        "valRocAucPct": 95.59,
+        "valAccPct": 89.72,
+        "trainRocAucPct": 97.37,
+        "overfitGapPct": 1.72
       },
       {
         "loop": 48,
-        "errorLoss": 0.08212,
-        "bestLoss": 0.08212
+        "errorLoss": 0.07952,
+        "bestLoss": 0.07791,
+        "valRocAucPct": 95.56,
+        "valAccPct": 89.62,
+        "trainRocAucPct": 97.29,
+        "overfitGapPct": 1.68
       },
       {
         "loop": 49,
-        "errorLoss": 0.08336,
-        "bestLoss": 0.08212
+        "errorLoss": 0.07921,
+        "bestLoss": 0.07791,
+        "valRocAucPct": 95.61,
+        "valAccPct": 89.63,
+        "trainRocAucPct": 97.4,
+        "overfitGapPct": 1.73
       },
       {
         "loop": 50,
-        "errorLoss": 0.08359,
-        "bestLoss": 0.08212
+        "errorLoss": 0.07864,
+        "bestLoss": 0.07791,
+        "valRocAucPct": 95.64,
+        "valAccPct": 89.71,
+        "trainRocAucPct": 97.45,
+        "overfitGapPct": 1.75
       }
     ],
-    "splitRatioMae": 0.053,
+    "splitRatioMae": 0.0529,
     "containerCbmAvg": 65.79,
     "containerCbmStd": 7.16,
     "containerPayloadKgAvg": 16613.4,
@@ -431,10 +631,10 @@
     "clusteringCoreSilhouette": 0.9889,
     "clusteringOutOfTimeSilhouette": 0.9891,
     "dbscanOutlierPct": 0.0,
-    "oofErrorMae": 0.191,
+    "oofErrorMae": 0.1845,
     "oofErrorBiasByType": {
-      "battery": 0.0458,
-      "normal": -0.0076
+      "battery": 0.0429,
+      "normal": -0.0066
     },
     "anomalyFlaggedHistorical": 282,
     "rlAvgEpisodeReward": 3.297,
@@ -443,7 +643,7 @@
     "gnnNodesCount": 28
   },
   "anomalyDetection": {
-    "trainedAt": "2026-12-02T03:10:14.407251Z",
+    "trainedAt": "2026-12-02T04:05:22.705323Z",
     "contaminationRate": 0.05,
     "historicalFlaggedCount": 282,
     "globalDensityBounds": {
@@ -2580,6 +2780,38 @@
       "TOP_BULKY+FLOOR_HEAVY": 0.65
     }
   },
+  "liveRegulationSignals": {
+    "updatedAt": "2026-12-02T03:58:29.829018Z",
+    "indiaCustomsPressure": 68.0,
+    "chinaCustomsPressure": 65.0,
+    "shippingLinePressure": 58.0,
+    "relevantArticlesCount": 21,
+    "activeRules": [
+      "India CBIC ICEGATE / BIS QCO & FMCS-CRS (IS/IEC 62368-1) strict RMS port check",
+      "China GACC Mode 1039 vs General Trade 0110 & UN38.3 / \u5371\u5305\u8bc1 DG screening",
+      "SOLAS VGM Zero-Tolerance & Carrier SoC <= 30% (CMA CGM, COSCO, OOCL, HMM, Maersk, MSC)"
+    ]
+  },
+  "tunedHyperparameters": {
+    "lgbm_n_est": 240,
+    "lgbm_max_depth": 5,
+    "lgbm_num_leaves": 23,
+    "lgbm_min_child": 24,
+    "lgbm_lr": 0.036,
+    "lgbm_sub": 0.8,
+    "lgbm_col": 0.78,
+    "lgbm_alpha": 1.4,
+    "lgbm_lambda": 6.5,
+    "xgb_n_est": 230,
+    "xgb_max_depth": 5,
+    "xgb_min_child": 6,
+    "xgb_gamma": 0.25,
+    "xgb_lr": 0.036,
+    "xgb_sub": 0.8,
+    "xgb_col": 0.78,
+    "xgb_alpha": 1.4,
+    "xgb_lambda": 6.5
+  },
   "learnedConstraints": {
     "targetCbm": 67.7,
     "maxCbm": 68.5,
@@ -2619,102 +2851,125 @@
   },
   "featureWeights": {
     "classifierFeatureImportances": {
-      "wh_group_GUANGZHOU_GROUP": 0.0237,
-      "wh_code_AS-14": 0.0302,
-      "wh_code_RS-21": 0.0102,
-      "packaging_QR_CARTON": 0.0179,
-      "fifo_age_days": 0.1256,
-      "fifo_log_age": 0.1068,
-      "fifo_pct_pool": 0.0092,
-      "fifo_vs_p25": 0.0185,
-      "fifo_vs_med": 0.0368,
-      "fifo_vs_p75": 0.0488,
-      "fifo_ratio_max": 0.0643,
-      "fifo_inv_rank": 0.0569,
-      "pool_cnt": 0.027,
-      "pool_total_cbm": 0.0208,
-      "pool_pressure_cbm": 0.0078,
-      "party_pool_cnt": 0.0158,
-      "marka_pool_cnt": 0.0634,
-      "wh_code_pool_share": 0.1041,
-      "wh_cat_key_oof": 0.0452,
-      "wh_pack_key_oof": 0.0269,
-      "wh_party_key_oof": 0.031,
-      "marka_oof": 0.0639,
-      "txt_prob": 0.0129
+      "wh_group_GUANGZHOU_GROUP": 0.0095,
+      "wh_group_YIWU_GROUP": 0.0055,
+      "wh_code_AS-14": 0.0297,
+      "wh_code_RS-21": 0.0219,
+      "packaging_QR_CARTON": 0.0063,
+      "fifo_age_days": 0.0593,
+      "fifo_log_age": 0.0796,
+      "fifo_pct_pool": 0.0087,
+      "fifo_vs_p25": 0.0141,
+      "fifo_vs_med": 0.053,
+      "fifo_vs_p75": 0.048,
+      "fifo_ratio_max": 0.1168,
+      "fifo_inv_rank": 0.0367,
+      "pool_cnt": 0.0237,
+      "pool_total_cbm": 0.0088,
+      "pool_pressure_cbm": 0.0059,
+      "wt_share_pool": 0.0054,
+      "party_pool_cnt": 0.0058,
+      "fifo_vs_party_oldest": 0.0273,
+      "marka_pool_cnt": 0.0515,
+      "marka_cbm_share_pool": 0.0503,
+      "marka_oldest_fifo": 0.0296,
+      "fifo_vs_marka_oldest": 0.0173,
+      "wh_code_pool_share": 0.064,
+      "wh_code_cnt_share": 0.0453,
+      "wh_code_oldest_fifo": 0.0464,
+      "fifo_vs_wh_code_med": 0.0257,
+      "wh_cat_key_oof": 0.0195,
+      "wh_pack_key_oof": 0.0214,
+      "wh_party_key_oof": 0.0266,
+      "marka_oof": 0.0062
     },
     "splitRegressorImportances": {},
     "logisticCoefficients": {
-      "wh_group_GUANGZHOU_GROUP": -0.3082,
-      "wh_group_YIWU_GROUP": 0.2305,
-      "wh_code_AS-14": -0.3426,
-      "wh_code_RS-21": 0.2624,
-      "wh_code_YW-55": 0.0025,
-      "cargo_type_battery": 0.0498,
-      "cargo_type_normal": -0.1275,
-      "item_category_BATTERY_POWER": 0.2308,
-      "item_category_CHEM_COSMETIC": -0.0668,
-      "item_category_ELECTRONICS_BIS": 0.4674,
-      "item_category_FOOTWEAR_BIS": -0.7642,
-      "item_category_GENERAL": 0.55,
-      "item_category_HARDWARE_AUTO": -0.1252,
-      "item_category_PLASTIC_HOME": -0.3044,
-      "item_category_TEXTILE_BAGS": -0.2839,
-      "item_category_TOYS_BIS": 0.2185,
-      "packaging_CARTON": 0.0103,
-      "packaging_PALLET": -0.2263,
-      "packaging_QR_CARTON": 0.0762,
-      "packaging_WOODEN_CASE": -0.0993,
-      "packaging_WOVEN_BAG": 0.1614,
-      "risk_score": -0.1105,
-      "is_labbler": -0.0829,
-      "has_remarks": -0.0829,
-      "fifo_age_days": -2.1252,
-      "fifo_log_age": 1.1526,
-      "fifo_pct_pool": 0.8307,
-      "fifo_vs_p25": -0.07,
-      "fifo_vs_med": -0.7028,
-      "fifo_vs_p75": -0.5026,
-      "fifo_ratio_max": -0.1858,
-      "fifo_inv_rank": 0.5158,
-      "is_top10_fifo": -0.0197,
-      "days_since_last_c": 0.0876,
-      "arrived_since_last_c": 0.0212,
-      "pool_cnt": -0.4931,
-      "pool_total_cbm": 0.5511,
-      "pool_pressure_cbm": 0.2116,
-      "cat_share_pool": -0.4507,
-      "cbm_share_pool": -0.0365,
-      "wt_share_pool": -0.1194,
-      "party_pool_cnt": -0.3051,
-      "party_pool_cbm_share": 0.0833,
-      "marka_pool_cnt": -0.9616,
-      "wh_code_pool_share": -1.7174,
-      "density_fit_412": 0.0189,
-      "urgency_density_fit": -0.0599,
-      "avail_qty": -0.1069,
-      "qty_log": 0.2356,
-      "avail_cbm": -0.0706,
-      "avail_weight_kg": 0.2732,
-      "cbm_per_ctn": 0.0183,
-      "wt_per_ctn": -0.0253,
-      "density_kg_per_cbm": -0.0688,
-      "abs_density_gap_412": 0.0989,
-      "cbm_share_68": -0.0511,
-      "wt_share_28t": 0.0897,
-      "bis_flag": -0.151,
-      "is_already_partial": -0.0399,
-      "log_cbm_ctn": 0.0627,
-      "log_wt_ctn": 0.0031,
-      "log_density": -0.0169,
-      "wh_cat_key_oof": -0.1076,
-      "wh_pack_key_oof": 0.1364,
-      "wh_party_key_oof": 0.6893,
-      "marka_oof": 0.0792,
-      "party_oof": -0.2446,
-      "txt_prob": 0.2839
+      "wh_group_GUANGZHOU_GROUP": -0.0943,
+      "wh_group_YIWU_GROUP": 0.0514,
+      "wh_code_AS-14": -0.2425,
+      "wh_code_RS-21": 0.1989,
+      "wh_code_YW-55": 0.0006,
+      "cargo_type_battery": 0.0465,
+      "cargo_type_normal": -0.0894,
+      "item_category_BATTERY_POWER": 0.2238,
+      "item_category_CHEM_COSMETIC": -0.0647,
+      "item_category_ELECTRONICS_BIS": 0.4218,
+      "item_category_FOOTWEAR_BIS": -0.6641,
+      "item_category_GENERAL": 0.2548,
+      "item_category_HARDWARE_AUTO": -0.0753,
+      "item_category_PLASTIC_HOME": -0.2333,
+      "item_category_TEXTILE_BAGS": -0.0969,
+      "item_category_TOYS_BIS": 0.191,
+      "packaging_CARTON": -0.0379,
+      "packaging_PALLET": -0.2151,
+      "packaging_QR_CARTON": 0.1794,
+      "packaging_WOODEN_CASE": -0.0231,
+      "packaging_WOVEN_BAG": 0.0538,
+      "risk_score": -0.0363,
+      "is_labbler": -0.0805,
+      "has_remarks": -0.0805,
+      "fifo_age_days": -1.1133,
+      "fifo_log_age": 1.2193,
+      "fifo_pct_pool": 0.9316,
+      "fifo_vs_p25": 0.0282,
+      "fifo_vs_med": -0.2504,
+      "fifo_vs_p75": -0.6371,
+      "fifo_ratio_max": -0.8617,
+      "fifo_inv_rank": 0.5832,
+      "is_top10_fifo": 0.0157,
+      "days_since_last_c": 0.0189,
+      "arrived_since_last_c": 0.043,
+      "pool_cnt": -0.5883,
+      "pool_total_cbm": 0.3719,
+      "pool_pressure_cbm": 0.5268,
+      "cat_share_pool": -0.1832,
+      "cbm_share_pool": -0.0523,
+      "wt_share_pool": -0.0322,
+      "party_pool_cnt": -0.4278,
+      "party_pool_cbm_share": 0.0986,
+      "party_oldest_fifo": -0.4721,
+      "fifo_vs_party_oldest": 0.4098,
+      "marka_pool_cnt": -0.935,
+      "marka_cbm_share_pool": -0.3898,
+      "marka_oldest_fifo": -0.1739,
+      "fifo_vs_marka_oldest": 0.3177,
+      "wh_code_pool_share": -0.8918,
+      "wh_code_cnt_share": -0.9036,
+      "wh_code_oldest_fifo": -0.5763,
+      "fifo_vs_wh_code_med": -0.6675,
+      "same_day_wh_arrivals": 0.0017,
+      "cum_loaded_ratio_receipt": -0.1081,
+      "india_bis_qco_flag": -0.1032,
+      "china_1039_dg_conflict": 0.0111,
+      "live_india_customs_pressure": -0.0,
+      "live_china_customs_pressure": 0.0,
+      "live_carrier_pressure": 0.0,
+      "density_fit_412": 0.0294,
+      "urgency_density_fit": -0.0473,
+      "avail_qty": -0.1149,
+      "qty_log": 0.253,
+      "avail_cbm": -0.058,
+      "avail_weight_kg": 0.2359,
+      "cbm_per_ctn": -0.0013,
+      "wt_per_ctn": 0.0186,
+      "density_kg_per_cbm": -0.0719,
+      "abs_density_gap_412": 0.1062,
+      "cbm_share_68": -0.0101,
+      "wt_share_28t": 0.0354,
+      "bis_flag": -0.1032,
+      "is_already_partial": 0.1022,
+      "log_cbm_ctn": 0.0545,
+      "log_wt_ctn": -0.0318,
+      "log_density": -0.0186,
+      "wh_cat_key_oof": 0.0361,
+      "wh_pack_key_oof": 0.1415,
+      "wh_party_key_oof": 0.3918,
+      "marka_oof": -0.1088,
+      "party_oof": -0.2861,
+      "txt_prob": 0.2202
     },
-    "logisticIntercept": -0.2015,
+    "logisticIntercept": -0.0537,
     "typeLoadRates": {
       "normal": {
         "loadRate": 0.4872,

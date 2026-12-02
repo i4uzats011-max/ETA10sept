@@ -1200,6 +1200,101 @@ export async function buildFullLoadingAnalytics(modelState: any) {
     }
   }
 
+  // 4b. Dedicated Live Prediction vs Actual Loading Sheet Success Rate Graph starting Dec 2, 2026
+  const TRACKING_START_DATE = '2026-12-02';
+  const startCutoffMs = new Date(`${TRACKING_START_DATE}T00:00:00.000Z`).getTime();
+  const dec2Events: Array<{
+    date: string;
+    label: string;
+    predictedAlias: string;
+    actualContainer: string;
+    warehouseGroup: string;
+    overallAccuracyPct: number;
+    f1Pct: number;
+    quantityMatchPct: number;
+    cbmAccuracyPct: number;
+    weightAccuracyPct: number;
+    predictedCbm: number;
+    actualCbm: number;
+  }> = [];
+
+  for (const row of lpMatchHistory) {
+    const dtStr = String(row.date || '').slice(0, 10);
+    if (dtStr && dtStr >= TRACKING_START_DATE) {
+      dec2Events.push(row);
+    }
+  }
+
+  const allPredsDec2 = [
+    ...((predictedPlansList as any[]) || []),
+    ...((allMatchedPredictions as any[]) || []),
+  ].filter((p: any) => {
+    const ms = p?.createdAt ? new Date(p.createdAt).getTime() : 0;
+    return ms >= startCutoffMs;
+  });
+  const uniqueDec2PredIds = new Set(allPredsDec2.map((p: any) => String(p._id)));
+  const predCountByDate = new Map<string, number>();
+  const seenPredForDay = new Set<string>();
+  for (const p of allPredsDec2) {
+    const pid = String(p._id);
+    if (seenPredForDay.has(pid)) continue;
+    seenPredForDay.add(pid);
+    const dStr = new Date(p.createdAt).toISOString().slice(0, 10);
+    if (dStr >= TRACKING_START_DATE) {
+      predCountByDate.set(dStr, (predCountByDate.get(dStr) || 0) + 1);
+    }
+  }
+
+  const todayIsoDate = new Date().toISOString().slice(0, 10);
+  const allDatesSet = new Set<string>([TRACKING_START_DATE]);
+  if (todayIsoDate >= TRACKING_START_DATE) allDatesSet.add(todayIsoDate);
+  for (const k of predCountByDate.keys()) allDatesSet.add(k);
+  for (const ev of dec2Events) if (ev.date) allDatesSet.add(ev.date);
+
+  const dec2DailySeries = Array.from(allDatesSet)
+    .sort((a, b) => a.localeCompare(b))
+    .map((dateStr) => {
+      const dayMatches = dec2Events.filter((e) => e.date === dateStr);
+      const avgSuccess = dayMatches.length
+        ? Math.round((dayMatches.reduce((s, e) => s + Number(e.overallAccuracyPct || 0), 0) / dayMatches.length) * 10) / 10
+        : null;
+      const avgF1 = dayMatches.length
+        ? Math.round((dayMatches.reduce((s, e) => s + Number(e.f1Pct || 0), 0) / dayMatches.length) * 10) / 10
+        : null;
+      const avgCbm = dayMatches.length
+        ? Math.round((dayMatches.reduce((s, e) => s + Number(e.cbmAccuracyPct || 0), 0) / dayMatches.length) * 10) / 10
+        : null;
+      const avgQty = dayMatches.length
+        ? Math.round((dayMatches.reduce((s, e) => s + Number(e.quantityMatchPct || 0), 0) / dayMatches.length) * 10) / 10
+        : null;
+      return {
+        date: dateStr,
+        predictedCount: predCountByDate.get(dateStr) || 0,
+        matchedCount: dayMatches.length,
+        avgSuccessRatePct: avgSuccess,
+        avgF1Pct: avgF1,
+        avgCbmAccuracyPct: avgCbm,
+        avgQtyMatchPct: avgQty,
+      };
+    });
+
+  const dec2SuccessTracking = {
+    startDate: TRACKING_START_DATE,
+    predictedCount: uniqueDec2PredIds.size,
+    matchedCount: dec2Events.length,
+    avgSuccessRatePct: dec2Events.length
+      ? Math.round((dec2Events.reduce((s, e) => s + Number(e.overallAccuracyPct || 0), 0) / dec2Events.length) * 10) / 10
+      : 0,
+    avgF1Pct: dec2Events.length
+      ? Math.round((dec2Events.reduce((s, e) => s + Number(e.f1Pct || 0), 0) / dec2Events.length) * 10) / 10
+      : 0,
+    avgCbmAccuracyPct: dec2Events.length
+      ? Math.round((dec2Events.reduce((s, e) => s + Number(e.cbmAccuracyPct || 0), 0) / dec2Events.length) * 10) / 10
+      : 0,
+    dailySeries: dec2DailySeries,
+    matchedEvents: dec2Events,
+  };
+
   let etaOptunaSummary: any = null;
   try {
     const etaJsonPath = path.join(process.cwd(), 'ml', 'trained_model_summary.json');
@@ -1262,8 +1357,10 @@ export async function buildFullLoadingAnalytics(modelState: any) {
       learnedAvgCbm: Number(m.containerCbmAvg || 0),
       learnedAvgPayloadKg: Number(m.containerPayloadKgAvg || 0),
       optuna50LoopTrace: Array.isArray(m.optuna50LoopTrace) ? m.optuna50LoopTrace : [],
+      liveRegulationSignals: modelState?.liveRegulationSignals || null,
     },
     learningCurve: lpMatchHistory,
+    dec2SuccessTracking,
   };
 
   return {

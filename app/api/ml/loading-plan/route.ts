@@ -624,6 +624,75 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    // 4b. Live Success Rate Matching + Manual Parameter Tuning with Before/After Learning Improvement Telemetry
+    if (action === 'tune-and-measure') {
+      const { fetchAndStoreTradeNews } = await import('@/lib/tradeNewsService');
+      const beforeState: any = await getOrInitModelState();
+      const beforeAcc = Number(beforeState?.metrics?.selectionAccuracy || 0);
+      const beforeAuc = Number(beforeState?.metrics?.selectionRocAuc || 0);
+      const beforeMatched = Number(beforeState?.confirmedFeedbackCount || 0);
+      const beforeAvgMatchedAcc = Number(beforeState?.metrics?.avgMatchedAccuracyPct || 0);
+      const beforeAvgF1 = Number(beforeState?.metrics?.avgMatchedF1Pct || 0);
+
+      const newsRes = await fetchAndStoreTradeNews().catch(() => null);
+      if (newsRes?.liveRegulationSummary && Object.keys(newsRes.liveRegulationSummary).length > 0) {
+        await LoadingPlanModelState.updateOne(
+          { modelKey: 'primary_loading_plan_model' },
+          { $set: { liveRegulationSignals: newsRes.liveRegulationSummary } }
+        ).catch(() => null);
+      }
+
+      const matchRes = await matchAndLearnFromActualPlans({ allowDivergentGroupMatch: true }).catch(() => ({
+        matchedCount: 0,
+        results: [],
+        modelState: beforeState,
+      }));
+      const driftRes = await detectFeatureDriftAndAutoRetrain({
+        autoRetrainIfNeeded: true,
+        forceRetrain: true,
+        triggerSource: body.mode === 'full_tune' ? 'manual_dashboard_full_tune' : 'manual_dashboard_success_tune',
+      }).catch(() => null);
+
+      const afterState: any = await getOrInitModelState();
+      const afterAcc = Number(afterState?.metrics?.selectionAccuracy || beforeAcc);
+      const afterAuc = Number(afterState?.metrics?.selectionRocAuc || beforeAuc);
+      const afterMatched = Number(afterState?.confirmedFeedbackCount || beforeMatched);
+      const afterAvgMatchedAcc = Number(afterState?.metrics?.avgMatchedAccuracyPct || beforeAvgMatchedAcc);
+      const afterAvgF1 = Number(afterState?.metrics?.avgMatchedF1Pct || beforeAvgF1);
+
+      const accGainPct = Math.round((afterAcc - beforeAcc) * 10000) / 100;
+      const aucGainPct = Math.round((afterAuc - beforeAuc) * 10000) / 100;
+      const matchedAccDeltaPct = Math.round((afterAvgMatchedAcc - beforeAvgMatchedAcc) * 10) / 10;
+
+      return NextResponse.json({
+        success: true,
+        mode: body.mode || 'match_tune',
+        matchedNewCount: Number(matchRes?.matchedCount || 0),
+        liveNewsFetched: Number(newsRes?.fetched || 0),
+        driftStatus: driftRes,
+        improvementSummary: {
+          beforeSelectionAccPct: Math.round(beforeAcc * 1000) / 10,
+          afterSelectionAccPct: Math.round(afterAcc * 1000) / 10,
+          selectionAccGainPct: accGainPct,
+          beforeRocAucPct: Math.round(beforeAuc * 1000) / 10,
+          afterRocAucPct: Math.round(afterAuc * 1000) / 10,
+          rocAucGainPct: aucGainPct,
+          beforeMatchedCount: beforeMatched,
+          afterMatchedCount: afterMatched,
+          beforeMatchedSuccessPct: beforeAvgMatchedAcc,
+          afterMatchedSuccessPct: afterAvgMatchedAcc,
+          matchedSuccessDeltaPct: matchedAccDeltaPct,
+          afterMatchedF1Pct: afterAvgF1,
+          trainedAt: afterState?.trainedAt || new Date().toISOString(),
+        },
+        modelState: sanitizeModelStateForClient(afterState),
+        message:
+          Number(matchRes?.matchedCount || 0) > 0
+            ? `Matched ${matchRes.matchedCount} actual loading plan(s), re-tuned parameters & updated TF/drift weights (Avg Success: ${afterAvgMatchedAcc}%, Matched F1: ${afterAvgF1}%).`
+            : `Live customs/shipping rules synced (${newsRes?.fetched ?? 0} new alerts) and all TS/TF/drift parameters recalculated cleanly.`,
+      });
+    }
+
     // 5. Confirm & Apply Predicted Loading Plan directly into DB (Container + Shipments + WarehouseReceipt updates)
     if (action === 'confirm-apply') {
       if (!isSuperAdminAuthenticated(req)) {

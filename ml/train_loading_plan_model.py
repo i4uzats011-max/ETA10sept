@@ -339,8 +339,25 @@ def main():
             {"warehouseGroup": 1, "items": 1, "feedbackMatch": 1, "predictedTotals": 1},
         )
     )
-    news_count = db["tradenews"].count_documents({})
-    news_risk = min(100.0, news_count * 4.0)
+    news_docs = list(db["tradenews"].find({}, {"title": 1, "description": 1, "category": 1, "publishedAt": 1, "regulatoryRiskWeight": 1}))
+    rel_news_re = re.compile(r"\b(customs|cbic|icegate|bis|qco|gacc|1039|container|freight|shipping|vessel|port|vgm|imdg|blank sailing|maersk|cma cgm|cosco|oocl|msc|hmm|nhava sheva|mundra|ningbo|guangzhou|nansha|yiwu|lithium|tariff|import|export|maritime|cargo|red sea)\b", re.I)
+    valid_news = [n for n in news_docs if rel_news_re.search(f"{n.get('title') or ''} {n.get('description') or ''}")]
+    india_news_score = max([float(n.get("regulatoryRiskWeight") or 55.0) for n in valid_news if n.get("category") in ("india_customs", "customs")], default=45.0)
+    china_news_score = max([float(n.get("regulatoryRiskWeight") or 52.0) for n in valid_news if n.get("category") == "china_customs"], default=42.0)
+    carrier_news_score = max([float(n.get("regulatoryRiskWeight") or 48.0) for n in valid_news if n.get("category") in ("shipping_line", "port_congestion")], default=40.0)
+    news_risk = round(min(100.0, (india_news_score * 0.4 + china_news_score * 0.35 + carrier_news_score * 0.25) + min(15.0, len(valid_news) * 1.2)), 1)
+    live_regulation_signals = {
+        "updatedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "indiaCustomsPressure": round(india_news_score, 1),
+        "chinaCustomsPressure": round(china_news_score, 1),
+        "shippingLinePressure": round(carrier_news_score, 1),
+        "relevantArticlesCount": len(valid_news),
+        "activeRules": [
+            "India CBIC ICEGATE / BIS QCO & FMCS-CRS (IS/IEC 62368-1) strict RMS port check",
+            "China GACC Mode 1039 vs General Trade 0110 & UN38.3 / 危包证 DG screening",
+            "SOLAS VGM Zero-Tolerance & Carrier SoC <= 30% (CMA CGM, COSCO, OOCL, HMM, Maersk, MSC)",
+        ],
+    }
 
     print(
         f"Loaded {len(containers)} containers, {len(shipments)} shipments, {len(receipts)} receipts, {len(confirmed_preds)} feedback plans.",
@@ -532,8 +549,14 @@ def main():
         cat_counts_pool = {}
         party_counts_pool = {}
         party_cbm_pool = {}
+        party_oldest_pool = {}
         marka_counts_pool = {}
+        marka_cbm_pool = {}
+        marka_oldest_pool = {}
         wh_code_cbm_pool = {}
+        wh_code_cnt_pool = {}
+        wh_code_fifos = {}
+        same_day_wh_cnt = {}
         fifo_rank_by_id = {}
         cand_with_fifo = sorted(
             candidates,
@@ -543,11 +566,21 @@ def main():
             fifo_rank_by_id[it["id"]] = rk_idx
             rem_q_c = max(1, it["qty"] - cum_loaded_hist.get((wh_group, it["receipt"]), 0))
             rem_cbm_c = rem_q_c * it["cbm_per_ctn"]
+            age_c = max(0, min(180, (ld_dt - it["rec_dt"]).days))
             cat_counts_pool[it["category"]] = cat_counts_pool.get(it["category"], 0) + 1
             party_counts_pool[it["party"]] = party_counts_pool.get(it["party"], 0) + 1
             party_cbm_pool[it["party"]] = party_cbm_pool.get(it["party"], 0.0) + rem_cbm_c
+            party_oldest_pool[it["party"]] = max(party_oldest_pool.get(it["party"], 0), age_c)
             marka_counts_pool[it["marka"]] = marka_counts_pool.get(it["marka"], 0) + 1
+            marka_cbm_pool[it["marka"]] = marka_cbm_pool.get(it["marka"], 0.0) + rem_cbm_c
+            marka_oldest_pool[it["marka"]] = max(marka_oldest_pool.get(it["marka"], 0), age_c)
             wh_code_cbm_pool[it["wh_code"]] = wh_code_cbm_pool.get(it["wh_code"], 0.0) + rem_cbm_c
+            wh_code_cnt_pool[it["wh_code"]] = wh_code_cnt_pool.get(it["wh_code"], 0) + 1
+            wh_code_fifos.setdefault(it["wh_code"], []).append(age_c)
+            day_key = (it["wh_code"], it["rec_dt"].strftime("%Y-%m-%d"))
+            same_day_wh_cnt[day_key] = same_day_wh_cnt.get(day_key, 0) + 1
+        wh_code_med_fifo = {wk: float(np.median(vals)) for wk, vals in wh_code_fifos.items()}
+        wh_code_max_fifo = {wk: float(max(vals)) for wk, vals in wh_code_fifos.items()}
 
         c_cbm = 0.0
         c_wt = 0.0
@@ -628,6 +661,7 @@ def main():
             avail_cbm_v = round(avail_before * cbm_pc, 3)
             avail_wt_v = round(avail_before * wt_pc, 2)
             fifo_rk = fifo_rank_by_id.get(wr["id"], pool_cnt) if wr else max(1, int((1.0 - fifo_pct_pool) * pool_cnt) + 1)
+            r_day_str = r_dt.strftime("%Y-%m-%d")
             if len(candidates) >= 3 or len(candidates) == 0:
                 seg_rec["shipments"] += 1
                 training_rows.append({
@@ -660,8 +694,16 @@ def main():
                     "wt_share_pool": avail_wt_v / max(1.0, pool_total_wt),
                     "party_pool_cnt": party_counts_pool.get(party, 1),
                     "party_pool_cbm_share": party_cbm_pool.get(party, avail_cbm_v) / max(1.0, pool_total_cbm),
+                    "party_oldest_fifo": party_oldest_pool.get(party, fifo_age),
                     "marka_pool_cnt": marka_counts_pool.get(marka, 1),
+                    "marka_cbm_share_pool": marka_cbm_pool.get(marka, avail_cbm_v) / max(1.0, pool_total_cbm),
+                    "marka_oldest_fifo": marka_oldest_pool.get(marka, fifo_age),
                     "wh_code_pool_share": wh_code_cbm_pool.get(wh_code, avail_cbm_v) / max(1.0, pool_total_cbm),
+                    "wh_code_cnt_share": wh_code_cnt_pool.get(wh_code, 1) / pool_cnt,
+                    "wh_code_oldest_fifo": wh_code_max_fifo.get(wh_code, fifo_age),
+                    "fifo_vs_wh_code_med": fifo_age - wh_code_med_fifo.get(wh_code, fifo_age),
+                    "same_day_wh_arrivals": same_day_wh_cnt.get((wh_code, r_day_str), 1),
+                    "cum_loaded_ratio_receipt": min(1.0, already_loaded / max(1, orig_q)),
                     "avail_qty": avail_before,
                     "avail_cbm": avail_cbm_v,
                     "avail_weight_kg": avail_wt_v,
@@ -714,6 +756,8 @@ def main():
                 avail_cbm_n = round(rem_q * it["cbm_per_ctn"], 3)
                 avail_wt_n = round(rem_q * it["wt_per_ctn"], 2)
                 fifo_rk_n = fifo_rank_by_id.get(it["id"], pool_cnt)
+                n_day_str = it["rec_dt"].strftime("%Y-%m-%d")
+                alr_n = cum_loaded_hist.get((wh_group, it["receipt"]), 0)
                 seg_rec["deferredSampled"] += 1
                 training_rows.append({
                     "temporal_seg": seg_id,
@@ -745,8 +789,16 @@ def main():
                     "wt_share_pool": avail_wt_n / max(1.0, pool_total_wt),
                     "party_pool_cnt": party_counts_pool.get(it["party"], 1),
                     "party_pool_cbm_share": party_cbm_pool.get(it["party"], avail_cbm_n) / max(1.0, pool_total_cbm),
+                    "party_oldest_fifo": party_oldest_pool.get(it["party"], fifo_age),
                     "marka_pool_cnt": marka_counts_pool.get(it["marka"], 1),
+                    "marka_cbm_share_pool": marka_cbm_pool.get(it["marka"], avail_cbm_n) / max(1.0, pool_total_cbm),
+                    "marka_oldest_fifo": marka_oldest_pool.get(it["marka"], fifo_age),
                     "wh_code_pool_share": wh_code_cbm_pool.get(it["wh_code"], avail_cbm_n) / max(1.0, pool_total_cbm),
+                    "wh_code_cnt_share": wh_code_cnt_pool.get(it["wh_code"], 1) / pool_cnt,
+                    "wh_code_oldest_fifo": wh_code_max_fifo.get(it["wh_code"], fifo_age),
+                    "fifo_vs_wh_code_med": fifo_age - wh_code_med_fifo.get(it["wh_code"], fifo_age),
+                    "same_day_wh_arrivals": same_day_wh_cnt.get((it["wh_code"], n_day_str), 1),
+                    "cum_loaded_ratio_receipt": min(1.0, alr_n / max(1, it["qty"])),
                     "avail_qty": rem_q,
                     "avail_cbm": avail_cbm_n,
                     "avail_weight_kg": avail_wt_n,
@@ -816,8 +868,16 @@ def main():
                 "wt_share_pool": float(it.get("availableWeightKg") or 100.0) / 80000.0,
                 "party_pool_cnt": 1,
                 "party_pool_cbm_share": float(it.get("availableCbm") or 1.0) / 500.0,
+                "party_oldest_fifo": fifo_fb,
                 "marka_pool_cnt": 1,
+                "marka_cbm_share_pool": float(it.get("availableCbm") or 1.0) / 500.0,
+                "marka_oldest_fifo": fifo_fb,
                 "wh_code_pool_share": 0.5,
+                "wh_code_cnt_share": 0.5,
+                "wh_code_oldest_fifo": fifo_fb,
+                "fifo_vs_wh_code_med": 0.0,
+                "same_day_wh_arrivals": 1,
+                "cum_loaded_ratio_receipt": 0.0,
                 "avail_qty": avail_q,
                 "avail_cbm": float(it.get("availableCbm") or 1.0),
                 "avail_weight_kg": float(it.get("availableWeightKg") or 100.0),
@@ -855,6 +915,13 @@ def main():
     df["density_fit_412"] = np.exp(-df["abs_density_gap_412"] / 260.0)
     df["pool_pressure_cbm"] = (df["pool_total_cbm"].fillna(120.0) / 68.0).clip(0.1, 15.0)
     df["urgency_density_fit"] = df["fifo_pct_pool"].fillna(0.5) * df["density_fit_412"]
+    df["fifo_vs_party_oldest"] = df["party_oldest_fifo"].fillna(df["fifo_age_days"]) - df["fifo_age_days"]
+    df["fifo_vs_marka_oldest"] = df["marka_oldest_fifo"].fillna(df["fifo_age_days"]) - df["fifo_age_days"]
+    df["india_bis_qco_flag"] = df["item_category"].isin(["ELECTRONICS_BIS", "TOYS_BIS", "FOOTWEAR_BIS"]).astype(int)
+    df["china_1039_dg_conflict"] = ((df["wh_group"] == "YIWU_GROUP") & (df["cargo_type"].isin(["battery", "copy", "custom"]))).astype(int)
+    df["live_india_customs_pressure"] = round(india_news_score / 100.0, 3)
+    df["live_china_customs_pressure"] = round(china_news_score / 100.0, 3)
+    df["live_carrier_pressure"] = round(carrier_news_score / 100.0, 3)
     df["wh_cat_key"] = df["wh_code"].astype(str) + "|" + df["item_category"].astype(str)
     df["wh_pack_key"] = df["wh_code"].astype(str) + "|" + df["packaging"].astype(str)
     df["wh_party_key"] = df["wh_code"].astype(str) + "|" + df["party"].astype(str)
@@ -865,8 +932,12 @@ def main():
         "fifo_pct_pool", "fifo_vs_p25", "fifo_vs_med", "fifo_vs_p75", "fifo_ratio_max",
         "fifo_inv_rank", "is_top10_fifo", "days_since_last_c", "arrived_since_last_c",
         "pool_cnt", "pool_total_cbm", "pool_pressure_cbm", "cat_share_pool", "cbm_share_pool",
-        "wt_share_pool", "party_pool_cnt", "party_pool_cbm_share", "marka_pool_cnt",
-        "wh_code_pool_share", "density_fit_412", "urgency_density_fit",
+        "wt_share_pool", "party_pool_cnt", "party_pool_cbm_share", "party_oldest_fifo",
+        "fifo_vs_party_oldest", "marka_pool_cnt", "marka_cbm_share_pool", "marka_oldest_fifo",
+        "fifo_vs_marka_oldest", "wh_code_pool_share", "wh_code_cnt_share", "wh_code_oldest_fifo",
+        "fifo_vs_wh_code_med", "same_day_wh_arrivals", "cum_loaded_ratio_receipt",
+        "india_bis_qco_flag", "china_1039_dg_conflict", "live_india_customs_pressure",
+        "live_china_customs_pressure", "live_carrier_pressure", "density_fit_412", "urgency_density_fit",
         "avail_qty", "qty_log", "avail_cbm", "avail_weight_kg", "cbm_per_ctn",
         "wt_per_ctn", "density_kg_per_cbm", "abs_density_gap_412", "cbm_share_68",
         "wt_share_28t", "bis_flag", "is_already_partial", "log_cbm_ctn", "log_wt_ctn", "log_density",
@@ -889,82 +960,83 @@ def main():
     groups_cls = df["receipt_key"].astype(str).values
     g_load_mean = float(y_cls.mean())
 
-    def build_cls_learners(reg_profile="balanced"):
-        strict = reg_profile == "strict"
+    def build_cls_learners(hp=None):
+        hp = hp or {}
         learners = {
             "gb": GradientBoostingClassifier(
-                n_estimators=120 if strict else 150,
+                n_estimators=150,
                 max_depth=3,
-                min_samples_leaf=26 if strict else 18,
+                min_samples_leaf=18,
                 learning_rate=0.04,
                 subsample=0.75,
                 max_features="sqrt",
                 random_state=42,
             ),
             "hgb": HistGradientBoostingClassifier(
-                max_iter=200 if strict else 240,
-                max_depth=4 if strict else 5,
-                learning_rate=0.035,
-                min_samples_leaf=32 if strict else 24,
-                l2_regularization=14.0 if strict else 8.0,
+                max_iter=int(hp.get("hgb_max_iter", 210)),
+                max_depth=int(hp.get("hgb_max_depth", 5)),
+                learning_rate=float(hp.get("hgb_lr", 0.038)),
+                min_samples_leaf=int(hp.get("hgb_min_leaf", 26)),
+                l2_regularization=float(hp.get("hgb_l2", 9.0)),
                 random_state=42,
             ),
             "et": ExtraTreesClassifier(
                 n_estimators=180,
-                max_depth=8 if strict else 10,
-                min_samples_leaf=14 if strict else 9,
+                max_depth=10,
+                min_samples_leaf=9,
                 min_samples_split=20,
                 max_features="sqrt",
-                ccp_alpha=0.0008 if strict else 0.0004,
+                ccp_alpha=0.0004,
                 n_jobs=4,
                 random_state=42,
             ),
             "rf": RandomForestClassifier(
                 n_estimators=180,
-                max_depth=8 if strict else 9,
-                min_samples_leaf=14 if strict else 9,
+                max_depth=9,
+                min_samples_leaf=9,
                 min_samples_split=20,
                 max_features="sqrt",
-                ccp_alpha=0.0008 if strict else 0.0004,
+                ccp_alpha=0.0004,
                 n_jobs=4,
                 random_state=42,
             ),
             "lr": LogisticRegression(
-                C=0.18 if strict else 0.28,
+                C=0.25,
                 max_iter=600,
                 random_state=42,
             ),
         }
         if LGBMClassifier is not None:
             learners["lgbm"] = LGBMClassifier(
-                n_estimators=220 if strict else 260,
-                max_depth=4 if strict else 5,
-                num_leaves=15 if strict else 21,
-                min_child_samples=38 if strict else 28,
-                learning_rate=0.035,
-                subsample=0.75,
+                n_estimators=int(hp.get("lgbm_n_est", 220)),
+                max_depth=int(hp.get("lgbm_max_depth", 5)),
+                num_leaves=int(hp.get("lgbm_num_leaves", 19)),
+                min_child_samples=int(hp.get("lgbm_min_child", 28)),
+                learning_rate=float(hp.get("lgbm_lr", 0.038)),
+                subsample=float(hp.get("lgbm_sub", 0.78)),
                 subsample_freq=1,
-                colsample_bytree=0.7,
-                reg_alpha=3.0 if strict else 2.0,
-                reg_lambda=10.0 if strict else 7.0,
-                n_jobs=4,
+                colsample_bytree=float(hp.get("lgbm_col", 0.72)),
+                reg_alpha=float(hp.get("lgbm_alpha", 2.0)),
+                reg_lambda=float(hp.get("lgbm_lambda", 8.0)),
+                n_jobs=1,
                 random_state=42,
                 verbose=-1,
             )
         if XGBClassifier is not None:
             learners["xgb"] = XGBClassifier(
-                n_estimators=220 if strict else 260,
-                max_depth=4 if strict else 5,
-                min_child_weight=10 if strict else 7,
-                gamma=0.6 if strict else 0.35,
-                learning_rate=0.035,
-                subsample=0.75,
-                colsample_bytree=0.7,
-                reg_alpha=3.0 if strict else 2.0,
-                reg_lambda=10.0 if strict else 7.0,
+                n_estimators=int(hp.get("xgb_n_est", 210)),
+                max_depth=int(hp.get("xgb_max_depth", 4)),
+                min_child_weight=int(hp.get("xgb_min_child", 8)),
+                gamma=float(hp.get("xgb_gamma", 0.35)),
+                learning_rate=float(hp.get("xgb_lr", 0.038)),
+                subsample=float(hp.get("xgb_sub", 0.78)),
+                colsample_bytree=float(hp.get("xgb_col", 0.72)),
+                reg_alpha=float(hp.get("xgb_alpha", 2.0)),
+                reg_lambda=float(hp.get("xgb_lambda", 8.0)),
+                tree_method="hist",
                 eval_metric="logloss",
                 random_state=42,
-                n_jobs=4,
+                n_jobs=1,
                 verbosity=0,
             )
         return learners
@@ -1021,41 +1093,91 @@ def main():
         ))
         print(f"  Prepared Grouped CV Fold {fold_i + 1}", flush=True)
 
-    cls_names = list(build_cls_learners("balanced").keys())
-    reg_results = {}
-    for reg_prof in ["balanced", "strict"]:
-        va_oof = {k: np.zeros(len(df), dtype=float) for k in cls_names}
-        tr_fold_probs = {k: [] for k in cls_names}
-        va_fold_probs = {k: [] for k in cls_names}
-        fold_splits_meta = []
+    cls_names = list(build_cls_learners().keys())
+    fixed_keys = [k for k in ["gb", "hgb", "et", "rf", "lr"] if k in cls_names]
+    tuned_keys = [k for k in ["lgbm", "xgb"] if k in cls_names]
+
+    fixed_va_oof = {k: np.zeros(len(df), dtype=float) for k in fixed_keys}
+    fixed_tr_fold_probs = {k: [] for k in fixed_keys}
+    fixed_va_fold_probs = {k: [] for k in fixed_keys}
+    fold_splits_meta = []
+
+    print(f"Pre-fitting regularized baseline learners ({', '.join(fixed_keys)}) across 5 Receipt-Grouped Folds...", flush=True)
+    for (fold_i, tr_idx, va_idx, X_tr_arr, y_tr_f, w_tr_f, X_va_arr, y_va_f) in fold_cache:
+        f_learners = build_cls_learners()
+        fold_splits_meta.append((tr_idx, va_idx, y_tr_f, y_va_f))
+        for l_name in fixed_keys:
+            est = f_learners[l_name]
+            est.fit(X_tr_arr, y_tr_f, sample_weight=w_tr_f)
+            tr_p = est.predict_proba(X_tr_arr)[:, 1]
+            va_p = est.predict_proba(X_va_arr)[:, 1]
+            fixed_va_oof[l_name][va_idx] = va_p
+            fixed_tr_fold_probs[l_name].append(tr_p)
+            fixed_va_fold_probs[l_name].append(va_p)
+
+    # Evaluate 5 distinct L1/L2 Regularized Hyperparameter Regimes across all 5 Receipt-Grouped Folds
+    hp_regimes = {
+        "balanced_reg": {
+            "lgbm_n_est": 220, "lgbm_max_depth": 5, "lgbm_num_leaves": 19, "lgbm_min_child": 28, "lgbm_lr": 0.038, "lgbm_sub": 0.78, "lgbm_col": 0.72, "lgbm_alpha": 2.0, "lgbm_lambda": 8.0,
+            "xgb_n_est": 210, "xgb_max_depth": 4, "xgb_min_child": 8, "xgb_gamma": 0.35, "xgb_lr": 0.038, "xgb_sub": 0.78, "xgb_col": 0.72, "xgb_alpha": 2.0, "xgb_lambda": 8.0,
+        },
+        "strict_l1_l2": {
+            "lgbm_n_est": 200, "lgbm_max_depth": 4, "lgbm_num_leaves": 15, "lgbm_min_child": 38, "lgbm_lr": 0.035, "lgbm_sub": 0.72, "lgbm_col": 0.65, "lgbm_alpha": 3.5, "lgbm_lambda": 14.0,
+            "xgb_n_est": 200, "xgb_max_depth": 4, "xgb_min_child": 12, "xgb_gamma": 0.60, "xgb_lr": 0.035, "xgb_sub": 0.72, "xgb_col": 0.65, "xgb_alpha": 3.5, "xgb_lambda": 14.0,
+        },
+        "shallow_generalizer": {
+            "lgbm_n_est": 260, "lgbm_max_depth": 4, "lgbm_num_leaves": 14, "lgbm_min_child": 32, "lgbm_lr": 0.032, "lgbm_sub": 0.75, "lgbm_col": 0.70, "lgbm_alpha": 2.5, "lgbm_lambda": 10.0,
+            "xgb_n_est": 250, "xgb_max_depth": 3, "xgb_min_child": 10, "xgb_gamma": 0.45, "xgb_lr": 0.035, "xgb_sub": 0.75, "xgb_col": 0.70, "xgb_alpha": 2.5, "xgb_lambda": 10.0,
+        },
+        "fine_interaction": {
+            "lgbm_n_est": 240, "lgbm_max_depth": 5, "lgbm_num_leaves": 23, "lgbm_min_child": 24, "lgbm_lr": 0.036, "lgbm_sub": 0.80, "lgbm_col": 0.78, "lgbm_alpha": 1.4, "lgbm_lambda": 6.5,
+            "xgb_n_est": 230, "xgb_max_depth": 5, "xgb_min_child": 6, "xgb_gamma": 0.25, "xgb_lr": 0.036, "xgb_sub": 0.80, "xgb_col": 0.78, "xgb_alpha": 1.4, "xgb_lambda": 6.5,
+        },
+        "colsample_robust": {
+            "lgbm_n_est": 250, "lgbm_max_depth": 5, "lgbm_num_leaves": 18, "lgbm_min_child": 30, "lgbm_lr": 0.034, "lgbm_sub": 0.70, "lgbm_col": 0.60, "lgbm_alpha": 2.2, "lgbm_lambda": 11.0,
+            "xgb_n_est": 240, "xgb_max_depth": 4, "xgb_min_child": 8, "xgb_gamma": 0.40, "xgb_lr": 0.034, "xgb_sub": 0.70, "xgb_col": 0.60, "xgb_alpha": 2.2, "xgb_lambda": 11.0,
+        },
+    }
+
+    def eval_hp_across_5folds(hp_cand):
+        va_oof_t = {k: np.zeros(len(df), dtype=float) for k in cls_names}
+        tr_fp_t = {k: [] for k in cls_names}
+        va_fp_t = {k: [] for k in cls_names}
+        for k in fixed_keys:
+            va_oof_t[k] = fixed_va_oof[k]
+            tr_fp_t[k] = fixed_tr_fold_probs[k]
+            va_fp_t[k] = fixed_va_fold_probs[k]
         for (fold_i, tr_idx, va_idx, X_tr_arr, y_tr_f, w_tr_f, X_va_arr, y_va_f) in fold_cache:
-            f_learners = build_cls_learners(reg_prof)
-            if len(tr_fold_probs[cls_names[0]]) <= fold_i:
-                fold_splits_meta.append((tr_idx, va_idx, y_tr_f, y_va_f))
-            for l_name, est in f_learners.items():
+            t_learners = build_cls_learners(hp_cand)
+            for l_name in tuned_keys:
+                est = t_learners[l_name]
                 est.fit(X_tr_arr, y_tr_f, sample_weight=w_tr_f)
                 tr_p = est.predict_proba(X_tr_arr)[:, 1]
                 va_p = est.predict_proba(X_va_arr)[:, 1]
-                va_oof[l_name][va_idx] = va_p
-                tr_fold_probs[l_name].append(tr_p)
-                va_fold_probs[l_name].append(va_p)
-        reg_results[reg_prof] = {
-            "va_oof": va_oof,
-            "tr_fold_probs": tr_fold_probs,
-            "va_fold_probs": va_fold_probs,
-            "fold_splits_meta": fold_splits_meta,
-        }
-        print(f"  Evaluated Regularization Regime '{reg_prof}' across 5 Grouped Folds.", flush=True)
+                va_oof_t[l_name][va_idx] = va_p
+                tr_fp_t[l_name].append(tr_p)
+                va_fp_t[l_name].append(va_p)
+        return va_oof_t, tr_fp_t, va_fp_t
 
-    best_reg_profile = "balanced"
+    regime_cache = {}
+    for r_name, r_hp in hp_regimes.items():
+        regime_cache[r_name] = eval_hp_across_5folds(r_hp)
+        print(f"  Cross-validated hyperparameter regime '{r_name}' across 5 Receipt-Grouped Folds.", flush=True)
+
+    best_hp = hp_regimes["balanced_reg"]
+    best_regime_name = "balanced_reg"
     best_cls_weights = {k: round(1.0 / len(cls_names), 4) for k in cls_names}
     best_cls_threshold = 0.5
     lp_optuna_trace = []
 
     if optuna is not None:
+        print("Running 50-Loop New Loading Prediction Optuna Hyperparameter-Regime & Anti-Overfit CV Search...", flush=True)
+        regime_keys = list(hp_regimes.keys())
+
         def _lp_cls_obj(trial):
-            prof = trial.suggest_categorical("reg_profile", ["balanced", "strict"])
-            res_p = reg_results[prof]
+            r_sel = trial.suggest_categorical("hp_regime", regime_keys)
+            va_oof_t, tr_fp_t, va_fp_t = regime_cache[r_sel]
+
             rw = [trial.suggest_float(f"w_{k}", 0.0, 1.0) for k in cls_names]
             sw = sum(rw)
             if sw <= 1e-6:
@@ -1063,34 +1185,43 @@ def main():
             wts = [x / sw for x in rw]
             blend = np.zeros(len(y_cls), dtype=float)
             for idx_k, k in enumerate(cls_names):
-                blend += wts[idx_k] * res_p["va_oof"][k]
-            thr = trial.suggest_float("thresh", 0.44, 0.56)
+                blend += wts[idx_k] * va_oof_t[k]
+            thr = trial.suggest_float("thresh", 0.43, 0.57)
             auc_v = float(roc_auc_score(y_cls, blend, sample_weight=w_cls))
             acc_v = float(accuracy_score(y_cls, (blend >= thr).astype(int), sample_weight=w_cls))
 
-            # Penalize fold-to-fold variance and Train-vs-Val overfitting gap!
             fold_gaps = []
             fold_aucs = []
-            for f_i, (_, _, y_tr_f, y_va_f) in enumerate(res_p["fold_splits_meta"]):
+            fold_tr_aucs = []
+            for f_i, (_, _, y_tr_f, y_va_f) in enumerate(fold_splits_meta):
                 f_tr_b = np.zeros(len(y_tr_f), dtype=float)
                 f_va_b = np.zeros(len(y_va_f), dtype=float)
                 for idx_k, k in enumerate(cls_names):
-                    f_tr_b += wts[idx_k] * res_p["tr_fold_probs"][k][f_i]
-                    f_va_b += wts[idx_k] * res_p["va_fold_probs"][k][f_i]
+                    f_tr_b += wts[idx_k] * tr_fp_t[k][f_i]
+                    f_va_b += wts[idx_k] * va_fp_t[k][f_i]
                 f_tr_auc = float(roc_auc_score(y_tr_f, f_tr_b))
                 f_va_auc = float(roc_auc_score(y_va_f, f_va_b))
+                fold_tr_aucs.append(f_tr_auc)
                 fold_aucs.append(f_va_auc)
                 fold_gaps.append(max(0.0, f_tr_auc - f_va_auc))
 
             mean_gap = float(np.mean(fold_gaps)) if fold_gaps else 0.0
             std_auc = float(np.std(fold_aucs)) if fold_aucs else 0.0
-            overfit_pen = 0.25 * max(0.0, mean_gap - 0.03) + 0.15 * std_auc
-            return (1.0 - acc_v) * 0.58 + (1.0 - auc_v) * 0.42 + overfit_pen
+            overfit_pen = 0.30 * max(0.0, mean_gap - 0.025) + 0.15 * std_auc
+            loss_val = (1.0 - acc_v) * 0.58 + (1.0 - auc_v) * 0.42 + overfit_pen
+            trial.set_user_attr("valRocAucPct", round(auc_v * 100.0, 2))
+            trial.set_user_attr("valAccPct", round(acc_v * 100.0, 2))
+            trial.set_user_attr("trainRocAucPct", round(float(np.mean(fold_tr_aucs)) * 100.0, 2))
+            trial.set_user_attr("overfitGapPct", round(mean_gap * 100.0, 2))
+            if (int(trial.number) + 1) % 10 == 0 or int(trial.number) == 0:
+                print(f"  Loop {int(trial.number) + 1:02d}/50 ({r_sel}): ValAUC={auc_v*100:.2f}% ValAcc={acc_v*100:.2f}% Gap={mean_gap*100:.2f}%", flush=True)
+            return loss_val
 
         lp_study = optuna.create_study(direction="minimize", sampler=optuna.samplers.TPESampler(seed=42))
         lp_study.optimize(_lp_cls_obj, n_trials=50)
         bp = lp_study.best_params
-        best_reg_profile = str(bp.get("reg_profile", "balanced"))
+        best_regime_name = str(bp.get("hp_regime", "balanced_reg"))
+        best_hp = hp_regimes[best_regime_name]
         rw_b = [max(0.0, float(bp.get(f"w_{k}", 0.1))) for k in cls_names]
         sw_b = max(1e-6, sum(rw_b))
         best_cls_weights = {k: round(rw_b[i] / sw_b, 4) for i, k in enumerate(cls_names)}
@@ -1105,11 +1236,15 @@ def main():
                 "loop": int(tr_obj.number) + 1,
                 "errorLoss": round(float(tr_obj.value), 5),
                 "bestLoss": round(float(run_min_loss), 5),
+                "valRocAucPct": tr_obj.user_attrs.get("valRocAucPct", 0.0),
+                "valAccPct": tr_obj.user_attrs.get("valAccPct", 0.0),
+                "trainRocAucPct": tr_obj.user_attrs.get("trainRocAucPct", 0.0),
+                "overfitGapPct": tr_obj.user_attrs.get("overfitGapPct", 0.0),
             })
 
-    selected_res = reg_results[best_reg_profile]
-    cls_oof_preds = selected_res["va_oof"]
-    cls_learners = build_cls_learners(best_reg_profile)
+    best_reg_profile = f"optuna-50loop-{best_regime_name}"
+    cls_oof_preds, selected_tr_fp, selected_va_fp = regime_cache[best_regime_name]
+    cls_learners = build_cls_learners(best_hp)
 
     oof_probs = np.zeros(len(y_cls), dtype=float)
     for k in cls_names:
@@ -1120,12 +1255,12 @@ def main():
     cv_val_aucs = []
     cv_train_accs = []
     cv_val_accs = []
-    for f_i, (_, _, y_tr_f, y_va_f) in enumerate(selected_res["fold_splits_meta"]):
+    for f_i, (_, _, y_tr_f, y_va_f) in enumerate(fold_splits_meta):
         f_tr_b = np.zeros(len(y_tr_f), dtype=float)
         f_va_b = np.zeros(len(y_va_f), dtype=float)
         for k in cls_names:
-            f_tr_b += best_cls_weights[k] * selected_res["tr_fold_probs"][k][f_i]
-            f_va_b += best_cls_weights[k] * selected_res["va_fold_probs"][k][f_i]
+            f_tr_b += best_cls_weights[k] * selected_tr_fp[k][f_i]
+            f_va_b += best_cls_weights[k] * selected_va_fp[k][f_i]
         cv_train_aucs.append(float(roc_auc_score(y_tr_f, f_tr_b)))
         cv_val_aucs.append(float(roc_auc_score(y_va_f, f_va_b)))
         cv_train_accs.append(float(accuracy_score(y_tr_f, (f_tr_b >= best_cls_threshold).astype(int))))
@@ -1139,7 +1274,7 @@ def main():
     oof_f1 = round(float(f1_score(y_cls, (oof_probs >= best_cls_threshold).astype(int), sample_weight=w_cls)), 4)
     unweighted_cv_auc = round(float(roc_auc_score(y_cls, oof_probs)), 4)
     unweighted_cv_acc = round(float(accuracy_score(y_cls, (oof_probs >= best_cls_threshold).astype(int))), 4)
-    print(f"  Optuna chose regime='{best_reg_profile}', Grouped 5-CV: AUC={roc_auc}, Acc={acc}, F1={oof_f1}, TrainAUC={mean_cv_train_auc}, OverfitGap={mean_cv_overfit_gap}", flush=True)
+    print(f"  Optuna 50-Loop Best CV: AUC={roc_auc}, Acc={acc}, F1={oof_f1}, TrainAUC={mean_cv_train_auc}, OverfitGap={mean_cv_overfit_gap}", flush=True)
 
     # Progressive Sample-Size Learning Curve (25% -> 50% -> 75% -> 100% receipt groups evaluated on fixed 5-Fold Held-Out CV)
     cv_learning_curve = []
@@ -1173,7 +1308,7 @@ def main():
             if int(keep_m.sum()) < 30 or len(set(y_tr_f[keep_m])) < 2:
                 keep_m = np.ones(len(tr_idx), dtype=bool)
             total_tr_rows_used += int(keep_m.sum())
-            lc_learners = build_cls_learners(best_reg_profile)
+            lc_learners = build_cls_learners(best_hp)
             p_tr_f = np.zeros(int(keep_m.sum()), dtype=float)
             p_va_f = np.zeros(len(va_idx), dtype=float)
             for k_l in active_lc_keys:
@@ -1221,7 +1356,7 @@ def main():
         w_wf_tr = tr_wf["sample_weight"].astype(float).values
         wf_tr_p = np.zeros(len(tr_wf), dtype=float)
         wf_va_p = np.zeros(len(va_wf), dtype=float)
-        wf_learners = build_cls_learners(best_reg_profile)
+        wf_learners = build_cls_learners(best_hp)
         for k_w in active_wf_keys:
             est_wf = wf_learners[k_w]
             est_wf.fit(X_wf_tr, y_wf_tr, sample_weight=w_wf_tr)
@@ -1926,6 +2061,8 @@ def main():
         "clusteringModel": clustering_model_summary,
         "rlPolicy": rl_policy_summary,
         "gnnModel": gnn_model_summary,
+        "liveRegulationSignals": live_regulation_signals,
+        "tunedHyperparameters": best_hp,
         "learnedConstraints": {
             "targetCbm": 67.7,
             "maxCbm": 68.5,

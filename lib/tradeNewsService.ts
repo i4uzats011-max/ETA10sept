@@ -4,7 +4,7 @@ import mongoose, { Schema } from 'mongoose';
 
 const GNEWS_API_KEY = process.env.NEWS_API_KEY || '344c24367fcabde95eecd76d7a0be9ff';
 
-// Schema for cached trade & shipping news
+// Schema for cached trade & shipping news + structured India/China/Carrier regulatory signals
 const TradeNewsSchema = new Schema(
   {
     title: { type: String, required: true },
@@ -12,8 +12,11 @@ const TradeNewsSchema = new Schema(
     url: { type: String, default: '' },
     source: { type: String, default: 'Maritime/Trade News' },
     publishedAt: { type: Date, default: Date.now },
-    category: { type: String, default: 'trade_policy' }, // 'customs', 'shipping_line', 'port_congestion', 'general'
+    category: { type: String, default: 'trade_policy' }, // 'india_customs', 'china_customs', 'shipping_line', 'port_congestion'
     excuseSnippet: { type: String, default: '' },
+    regulatoryRiskWeight: { type: Number, default: 25 }, // 0..100
+    affectedCategories: { type: [String], default: [] },
+    carrierTags: { type: [String], default: [] },
   },
   { timestamps: true }
 );
@@ -61,40 +64,131 @@ const BASE_TRADE_EXCUSES: string[] = [
   "Heavy monsoon weather and swell conditions along the Bay of Bengal shipping corridor required safety convoy speed reductions, adding 3 days to sea transit."
 ];
 
+const RELEVANCE_RE =
+  /\b(customs|cbic|icegate|bis|qco|gacc|1039|container|freight|shipping|vessel|port|vgm|imdg|blank sailing|maersk|cma cgm|cosco|oocl|msc|hmm|nhava sheva|mundra|ningbo|guangzhou|nansha|yiwu|lithium|tariff|import|export|maritime|cargo|red sea)\b/i;
+
+function classifyRegulatoryArticle(title: string, description: string) {
+  const txt = `${title} ${description}`.toLowerCase();
+  const carrierTags: string[] = [];
+  if (txt.includes('cma')) carrierTags.push('CMA_CGM');
+  if (txt.includes('cosco')) carrierTags.push('COSCO');
+  if (txt.includes('oocl')) carrierTags.push('OOCL');
+  if (txt.includes('hmm')) carrierTags.push('HMM');
+  if (txt.includes('maersk')) carrierTags.push('MAERSK');
+  if (/\bmsc\b/.test(txt)) carrierTags.push('MSC');
+
+  const affectedCategories: string[] = [];
+  if (/battery|lithium|imdg|hazard|un3480/.test(txt)) affectedCategories.push('BATTERY_POWER');
+  if (/bis|qco|electronics|led|charger|toy|footwear/.test(txt)) affectedCategories.push('ELECTRONICS_BIS', 'TOYS_BIS', 'FOOTWEAR_BIS');
+  if (/chemical|cosmetic|powder|liquid/.test(txt)) affectedCategories.push('CHEM_COSMETIC');
+  if (/steel|aluminum|auto|hardware/.test(txt)) affectedCategories.push('HARDWARE_AUTO');
+
+  let category = 'shipping_line';
+  let weight = 35;
+  if (/cbic|icegate|bis|qco|india customs|nhava sheva|mundra|chennai customs|import duty|anti-dumping/.test(txt)) {
+    category = 'india_customs';
+    weight = 68;
+  } else if (/gacc|china customs|1039|ningbo|yiwu|guangzhou|nansha|export control|weibaozheng/.test(txt)) {
+    category = 'china_customs';
+    weight = 65;
+  } else if (/congestion|anchorage|blank sailing|rollover|red sea|delay|feeder/.test(txt)) {
+    category = 'port_congestion';
+    weight = 58;
+  } else if (carrierTags.length > 0 || /vgm|carrier|freight|container/.test(txt)) {
+    category = 'shipping_line';
+    weight = 48;
+  }
+
+  return { category, regulatoryRiskWeight: weight, affectedCategories, carrierTags };
+}
+
 /**
- * Fetch fresh news using GNews API key and store in MongoDB
+ * Fetch fresh India-China Customs, BIS QCO & Shipping Line news via GNews and store structured signals in MongoDB
  */
-export async function fetchAndStoreTradeNews(): Promise<{ fetched: number; totalInDb: number }> {
+export async function fetchAndStoreTradeNews(): Promise<{
+  fetched: number;
+  totalInDb: number;
+  liveRegulationSummary: Record<string, any>;
+}> {
+  const queries = [
+    '("CBIC" OR "ICEGATE" OR "BIS QCO" OR "Indian Customs") (import OR cargo OR China OR port)',
+    '("China customs" OR "GACC" OR "Ningbo" OR "Guangzhou" OR "lithium battery") (export OR shipping OR container)',
+    '("CMA CGM" OR "COSCO" OR "OOCL" OR "Maersk" OR "MSC" OR "HMM") ("blank sailing" OR "VGM" OR "Red Sea" OR "port congestion" OR "India")',
+  ];
+
   try {
     await connectToDatabase();
-    const query = encodeURIComponent('(China India trade) OR (shipping container delay port customs)');
-    const url = `https://gnews.io/api/v4/search?q=${query}&lang=en&max=10&token=${GNEWS_API_KEY}`;
-
-    const res = await axios.get(url, { timeout: 15000 });
-    const articles = res.data?.articles || [];
-
     let count = 0;
-    for (const art of articles) {
-      if (!art.title) continue;
-      const exists = await TradeNewsModel.findOne({ title: art.title });
-      if (!exists) {
-        await TradeNewsModel.create({
-          title: art.title,
-          description: art.description || '',
-          url: art.url || '',
-          source: art.source?.name || 'Maritime Trade News',
-          publishedAt: art.publishedAt ? new Date(art.publishedAt) : new Date(),
-          category: art.title.toLowerCase().includes('custom') ? 'customs' : 'shipping_line',
-        });
-        count++;
+
+    for (const qRaw of queries) {
+      try {
+        const url = `https://gnews.io/api/v4/search?q=${encodeURIComponent(qRaw)}&lang=en&max=8&token=${GNEWS_API_KEY}`;
+        const res = await axios.get(url, { timeout: 12000 });
+        const articles = res.data?.articles || [];
+
+        for (const art of articles) {
+          if (!art.title) continue;
+          const combined = `${art.title} ${art.description || ''}`;
+          if (!RELEVANCE_RE.test(combined)) continue;
+
+          const exists = await TradeNewsModel.findOne({ title: art.title });
+          const parsed = classifyRegulatoryArticle(art.title, art.description || '');
+          if (!exists) {
+            await TradeNewsModel.create({
+              title: art.title,
+              description: art.description || '',
+              url: art.url || '',
+              source: art.source?.name || 'Maritime Trade News',
+              publishedAt: art.publishedAt ? new Date(art.publishedAt) : new Date(),
+              ...parsed,
+            });
+            count++;
+          } else if (!exists.regulatoryRiskWeight) {
+            await TradeNewsModel.updateOne({ _id: exists._id }, { $set: parsed });
+          }
+        }
+      } catch {
+        // continue other queries cleanly
       }
     }
 
     const totalInDb = await TradeNewsModel.countDocuments();
-    return { fetched: count, totalInDb };
+    const recentDocs = await TradeNewsModel.find({
+      regulatoryRiskWeight: { $gte: 30 },
+    })
+      .sort({ publishedAt: -1 })
+      .limit(20)
+      .lean();
+
+    const indiaScore = recentDocs
+      .filter((d: any) => d.category === 'india_customs' || d.category === 'customs')
+      .reduce((m: number, d: any) => Math.max(m, Number(d.regulatoryRiskWeight || 50)), 45);
+    const chinaScore = recentDocs
+      .filter((d: any) => d.category === 'china_customs')
+      .reduce((m: number, d: any) => Math.max(m, Number(d.regulatoryRiskWeight || 50)), 42);
+    const shippingScore = recentDocs
+      .filter((d: any) => d.category === 'shipping_line' || d.category === 'port_congestion')
+      .reduce((m: number, d: any) => Math.max(m, Number(d.regulatoryRiskWeight || 45)), 40);
+
+    return {
+      fetched: count,
+      totalInDb,
+      liveRegulationSummary: {
+        updatedAt: new Date().toISOString(),
+        indiaCustomsPressure: indiaScore,
+        chinaCustomsPressure: chinaScore,
+        shippingLinePressure: shippingScore,
+        relevantArticlesCount: recentDocs.length,
+        activeRules: [
+          'India CBIC ICEGATE / BIS QCO & FMCS-CRS (incl. IS/IEC 62368-1) strict port RMS check',
+          'China GACC Mode 1039 Market Procurement vs General Trade 0110 & UN38.3/危包证 DG screening',
+          'SOLAS VGM Zero-Tolerance & Carrier SoC <= 30% / Blank-Sailing Capacity Management (CMA CGM, COSCO, OOCL, HMM, Maersk, MSC)',
+        ],
+      },
+    };
   } catch (err: any) {
     console.error('[TradeNewsService] Fetch failed:', err?.message || err);
-    return { fetched: 0, totalInDb: 0 };
+    return { fetched: 0, totalInDb: 0, liveRegulationSummary: {} };
   }
 }
 

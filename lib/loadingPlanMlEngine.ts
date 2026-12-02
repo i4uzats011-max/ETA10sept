@@ -2735,6 +2735,7 @@ export async function detectFeatureDriftAndAutoRetrain(options?: {
     isRisky: boolean;
   }>;
   autoRetrainIfNeeded?: boolean;
+  forceRetrain?: boolean;
   triggerSource?: string;
 }) {
   const modelState = options?.modelState || (await getOrInitModelState());
@@ -2810,10 +2811,10 @@ export async function detectFeatureDriftAndAutoRetrain(options?: {
   const lastAutoTriggeredAtMs = modelState?.driftStatus?.lastAutoRetrainAt
     ? new Date(modelState.driftStatus.lastAutoRetrainAt).getTime()
     : 0;
-  const cooldownElapsed = !lastAutoTriggeredAtMs || now.getTime() - lastAutoTriggeredAtMs > 60 * 60 * 1000;
+  const cooldownElapsed = !lastAutoTriggeredAtMs || now.getTime() - lastAutoTriggeredAtMs > 12 * 60 * 1000;
 
   let autoRetrainTriggered = false;
-  if (options?.autoRetrainIfNeeded && status === 'DRIFT_ALERT' && cooldownElapsed) {
+  if ((options?.forceRetrain || (options?.autoRetrainIfNeeded && status === 'DRIFT_ALERT')) && cooldownElapsed) {
     await trainLoadingPlanModelInTs().catch(() => null);
     await matchAndLearnFromActualPlans({ allowDivergentGroupMatch: true }).catch(() => null);
     await Promise.race([
