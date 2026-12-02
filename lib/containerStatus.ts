@@ -83,17 +83,21 @@ export function getTodayIstYmd(): string {
  */
 export function resolveFinalDestinationDate(c: ContainerStatusInput): string | null {
   const explicitDest = toYmd(c.destinationDate);
+  const etaYmd = toYmd(c.eta);
+  // If live carrier ETA is later than stale destinationDate (e.g. shipping line pushed ETA out), honor live ETA
+  if (explicitDest && etaYmd && etaYmd > explicitDest) return etaYmd;
   if (explicitDest) return explicitDest;
 
   const portYmd = toYmd(c.rawEta) || toYmd(c.portDate);
   if (portYmd) {
     const isRailOut = isRailOutDestination(c.shippedTo || '', c.remarks);
-    if (!isRailOut) return portYmd;
+    if (!isRailOut) return etaYmd && etaYmd > portYmd ? etaYmd : portYmd;
     const { railTransitDays } = calculateRailTransitInfo(c.shippedTo || '', c.remarks);
-    return addFilingBufferDays(portYmd, railTransitDays);
+    const derivedRail = addFilingBufferDays(portYmd, railTransitDays);
+    return etaYmd && etaYmd > derivedRail ? etaYmd : derivedRail;
   }
 
-  return toYmd(c.eta);
+  return etaYmd;
 }
 
 /**

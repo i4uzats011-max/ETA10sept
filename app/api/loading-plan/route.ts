@@ -6,7 +6,7 @@ import WarehouseReceipt from '@/models/WarehouseReceipt';
 import { isStaffOrAdminAuthenticated, isSuperAdminAuthenticated, getAuthenticatedUser } from '@/lib/auth';
 import { recordEditLog } from '@/lib/auditLog';
 import { addFilingBufferDays } from '@/lib/jsoncargo';
-import { computeContainerStatus, hasActualContainerNumber } from '@/lib/containerStatus';
+import { computeContainerStatus, getTodayIstYmd, hasActualContainerNumber } from '@/lib/containerStatus';
 import { parseMetricNumber } from '@/lib/metricUtils';
 import { invalidateContainerCache } from '@/lib/redis';
 import { notifyWebPushOfGoodsLoaded } from '@/lib/webPushNotifier';
@@ -1093,6 +1093,21 @@ export async function POST(req: NextRequest) {
 
       if (!targetContainer) {
         return NextResponse.json({ error: `Container '${cleanAlias}' not found` }, { status: 404 });
+      }
+
+      const todayIst = getTodayIstYmd();
+      const etaYmd = String(targetContainer.eta || '').trim().slice(0, 10);
+      const destYmd = String(targetContainer.destinationDate || '').trim().slice(0, 10);
+      const effectiveEtaYmd = etaYmd > destYmd ? etaYmd : (etaYmd || destYmd);
+      if (effectiveEtaYmd && /^\d{4}-\d{2}-\d{2}$/.test(effectiveEtaYmd) && effectiveEtaYmd > todayIst && !body?.confirmBeforeEta) {
+        return NextResponse.json(
+          {
+            error: `Container '${targetContainer.container}' ETA (${effectiveEtaYmd}) is still in the future (Today IST: ${todayIst}). Status remains In Transit until Arrival.`,
+            blockedByFutureEtaGuard: true,
+            eta: effectiveEtaYmd,
+          },
+          { status: 400 }
+        );
       }
 
       // Fetch all cargo shipments loaded in this container

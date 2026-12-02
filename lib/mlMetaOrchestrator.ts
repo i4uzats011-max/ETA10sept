@@ -9,7 +9,8 @@ import { evaluateItemCustomsRisk } from '@/lib/customsRulesEngine';
 import { getHsnTaxProfile } from '@/lib/hsnCatalog';
 import { tuneClearanceRiskMlModel } from '@/lib/salesClearanceRemarkEngine';
 import { callAiFromMlPipeline, getAiGatewayStatusSnapshot, tuneAiGatewayBalancerModel } from '@/lib/aiGatewayBalancer';
-import { tunePublicReplyAccuracyModel, tuneAuditLogLearningModel } from '@/lib/auditLogLearningModel';
+import { tunePublicReplyAccuracyModel, tuneAuditLogLearningModel, auditAndRepairPublicTrackingReplies } from '@/lib/auditLogLearningModel';
+import { reconcileContainerStatusesAndFutureEtas, tuneContainerStatusGuardModel } from '@/lib/containerStatusMlModel';
 
 export interface IRegisteredMlModel {
   modelId: string;
@@ -436,15 +437,28 @@ export async function tuneMasterMetaOrchestrator(options: { iterations?: number;
 
 /**
  * Full Nightly Inter-Model Cycle (runs 4x nightly between 12 AM - 8 AM IST):
- * Tunes Clearance HS Risk/Pricing priors + AI Failsafe Balancer (50-iter) + Public Reply Verifier (10-iter) + Audit Log Learner (5-iter) + Master Meta-Orchestrator across all 8+ models.
+ * Tunes ALL 9 Models (Clearance HS/Tax, AI Failsafe Balancer, Container Status Guard + Future-ETA Reconcile,
+ * Public Reply Verifier, Audit Log Learner, Master Meta-Orchestrator) and repairs stale/wrong public replies.
  */
 export async function runNightlyInterModelSynchronization(triggerSource = 'nightly_4x_sync') {
+  const statusGuardReconcile = await reconcileContainerStatusesAndFutureEtas({ triggeredBy: 'nightly_meta_sync' }).catch(() => null);
+  const replyRepairRes = await auditAndRepairPublicTrackingReplies().catch(() => null);
   const clearanceRes = await tuneClearanceRiskMlModel({ iterations: 10, triggerSource }).catch(() => null);
   const aiBalancerRes = await tuneAiGatewayBalancerModel({ iterations: 50, triggerSource }).catch(() => null);
+  const statusGuardRes = await tuneContainerStatusGuardModel({ iterations: 10, triggerSource }).catch(() => null);
   const replyVerifierRes = await tunePublicReplyAccuracyModel({ iterations: 10, triggerSource }).catch(() => null);
   const auditLearnerRes = await tuneAuditLogLearningModel({ iterations: 5, triggerSource }).catch(() => null);
   const metaRes = await tuneMasterMetaOrchestrator({ iterations: 10, triggerSource });
-  return { clearanceRes, aiBalancerRes, replyVerifierRes, auditLearnerRes, metaRes };
+  return {
+    statusGuardReconcile,
+    replyRepairRes,
+    clearanceRes,
+    aiBalancerRes,
+    statusGuardRes,
+    replyVerifierRes,
+    auditLearnerRes,
+    metaRes,
+  };
 }
 
 export { callAiFromMlPipeline };

@@ -5,6 +5,7 @@ import Shipment from '@/models/Shipment';
 import { isStaffOrAdminAuthenticated, isBillerAuthenticated, isDispatcherAuthenticated, getAuthenticatedUser } from '@/lib/auth';
 import { recordEditLog } from '@/lib/auditLog';
 import { calculateDaysBetween, formatReceiptDate } from '@/lib/dateUtils';
+import { getTodayIstYmd } from '@/lib/containerStatus';
 import { invalidateContainerCache } from '@/lib/redis';
 import { notifyWebPushOfDelivery } from '@/lib/webPushNotifier';
 import { notifyTelegramOfDelivery } from '@/lib/telegramNotifier';
@@ -152,8 +153,22 @@ export async function POST(req: NextRequest) {
     // 2. Format delivery date
     const formattedDelivery = formatReceiptDate(rawDeliveryDate);
 
-    // 3. Look up container to calculate days to deliver
+    // 3. Look up container to calculate days to deliver & enforce Future-ETA Guard
     let existing = await Container.findOne({ container: cleanAlias });
+    const todayIst = getTodayIstYmd();
+    const etaYmd = String(existing?.eta || '').trim().slice(0, 10);
+    const destYmd = String(existing?.destinationDate || '').trim().slice(0, 10);
+    const effectiveEtaYmd = etaYmd > destYmd ? etaYmd : (etaYmd || destYmd);
+    if (effectiveEtaYmd && /^\d{4}-\d{2}-\d{2}$/.test(effectiveEtaYmd) && effectiveEtaYmd > todayIst && !body?.confirmBeforeEta) {
+      return NextResponse.json(
+        {
+          error: `Container ${cleanAlias} ETA (${effectiveEtaYmd}) has not arrived yet (Today IST: ${todayIst}). Status remains In Transit until Arrival.`,
+          blockedByFutureEtaGuard: true,
+          eta: effectiveEtaYmd,
+        },
+        { status: 400 }
+      );
+    }
 
     let baseStartDate = existing?.startDate || existing?.loadingDate || '';
 
