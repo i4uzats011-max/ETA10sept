@@ -624,11 +624,7 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
   const planTagById = useMemo(() => {
     const map = new Map<string, string>();
     activeBatchPlans.forEach((p, idx) => {
-      if (p.containerSlotLabel && p.optionKey) {
-        map.set(p._id, `${p.containerSlotLabel}-${p.optionKey}`);
-      } else {
-        map.set(p._id, `P${idx + 1}`);
-      }
+      map.set(p._id, p.optionKey || `P${idx + 1}`);
     });
     return map;
   }, [activeBatchPlans]);
@@ -639,18 +635,12 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
   );
 
   const activeSlotsGrouped = useMemo(() => {
-    const slotMap = new Map<string, any[]>();
-    for (const p of activeBatchPlans) {
-      const slotKey = `${p.warehouseGroup}::${p.containerSlotLabel || `C${p.containerSlot || 1}`}`;
-      if (!slotMap.has(slotKey)) slotMap.set(slotKey, []);
-      slotMap.get(slotKey)!.push(p);
-    }
-    return Array.from(slotMap.entries()).map(([slotKey, items]) => ({
-      slotKey,
-      slotLabel: items[0]?.containerSlotLabel || `C${items[0]?.containerSlot || 1}`,
-      warehouseGroup: items[0]?.warehouseGroup || '',
-      containerSlot: items[0]?.containerSlot || 1,
-      items,
+    return activeBatchPlans.map((p, idx) => ({
+      slotKey: `${p.warehouseGroup}::${p._id}`,
+      slotLabel: p.optionKey || p.containerSlotLabel || `P${idx + 1}`,
+      warehouseGroup: p.warehouseGroup || '',
+      containerSlot: p.containerSlot || idx + 1,
+      items: [p],
     }));
   }, [activeBatchPlans]);
 
@@ -666,14 +656,21 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
       });
       const data = await safeParseJson(res);
       if (!res.ok) throw new Error(data.error || 'Freeze failed');
+      const frozenTargets = predictions.filter((p) => predictionIds.includes(p._id));
       if (Array.isArray(data.predictions)) {
         setPredictions(data.predictions);
       } else {
         await fetchStatus(false);
       }
+      // Auto-download Excel sheet right when freezing ("फिर मैं फ्रीज़ करूँ, वो प्लानिंग डाउनलोड हो जाए")
+      if (frozenTargets.length === 1) {
+        await handleDownloadPredictionExcel(frozenTargets[0], 'container_list');
+      } else if (frozenTargets.length > 1) {
+        await handleDownloadCombinedBalancePlanExcel();
+      }
       setBannerMsg({
         type: 'success',
-        text: `❄️ Frozen ${label} (${predictionIds.length} option${predictionIds.length > 1 ? 's' : ''})! Now download .xlsx, upload your actual loading sheet, and click "Calibrate & Tune" to score & clear.`,
+        text: `❄️ Frozen ${label} (${predictionIds.length} plan${predictionIds.length > 1 ? 's' : ''}) & downloaded .xlsx sheet! After uploading your actual loading sheet, click "Calculate Success/Failure, Tune & Clear".`,
       });
       notifyAnalyticsUpdated();
     } catch (err: any) {
@@ -1536,7 +1533,9 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                 'Main Marka': it.mainMarka || '',
                 'Sub Marka': it.subMarka || '',
                 'Warehouse Origin': it.warehouse || '',
+                'Risk Tier': `${rSc >= 80 || rType === 'BATTERY' || rLvl === 'CRITICAL' ? 'VERY RISKY' : rSc >= 60 || rType === 'CUSTOM' || rType === 'COPY' || rLvl === 'HIGH' ? 'RISKY' : rSc >= 35 || rLvl === 'MEDIUM' ? 'MODERATE' : 'SAFE'}`,
                 'Risk Level': `${rLvl} (${rSc}) • ${rType}`,
+                'BIS / Customs Rule': it.indiaCustomsRule || '',
               },
             };
           })
@@ -1674,35 +1673,81 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
     }
   };
 
-  // Live recalculated totals when user edits quantities inline
-  const liveEditedTotals = useMemo(() => {
-    if (!activePrediction) return null;
-    let cbm = 0;
-    let wt = 0;
-    let ctn = 0;
-    let riskyCbm = 0;
-    for (const it of activePrediction.items || []) {
-      const k = `${activePrediction._id}_${it.receiptId}`;
-      const q = editedQtyMap[k] !== undefined ? editedQtyMap[k] : it.plannedQty;
-      const scale = it.plannedQty > 0 ? q / it.plannedQty : 0;
-      const iCbm = it.plannedCbm * scale;
-      const iWt = it.plannedWeightKg * scale;
+  const computePlanRiskMetrics = (pred: any, editsMap: Record<string, number> = {}) => {
+    let cbm = 0, wt = 0, ctn = 0, safeCbm = 0, modCbm = 0, riskyTierCbm = 0, vrCbm = 0;
+    let safeCnt = 0, modCnt = 0, riskyTierCnt = 0, vrCnt = 0, bisCnt = 0;
+    const itemsList = pred?.items || [];
+    for (const it of itemsList) {
+      const k = `${pred._id}_${it.receiptId}`;
+      const q = editsMap[k] !== undefined ? editsMap[k] : Number(it.plannedQty || 0);
+      if (q <= 0) continue;
+      const scale = Number(it.plannedQty || 0) > 0 ? q / Number(it.plannedQty || 1) : 1;
+      const iCbm = Number(it.plannedCbm || 0) * scale;
+      const iWt = Number(it.plannedWeightKg || 0) * scale;
       cbm += iCbm;
       wt += iWt;
       ctn += q;
-      if (it.riskScore >= 60 || it.cargoType !== 'normal') riskyCbm += iCbm;
+      const rl = String(it.riskLevel || 'LOW').toUpperCase();
+      const rs = Number(it.riskScore || 0);
+      const ct = String(it.cargoType || 'normal').toLowerCase();
+      if (rl === 'CRITICAL' || ct === 'battery' || rs >= 80) {
+        vrCbm += iCbm;
+        vrCnt++;
+      } else if (rl === 'HIGH' || ct === 'custom' || ct === 'copy' || rs >= 60) {
+        riskyTierCbm += iCbm;
+        riskyTierCnt++;
+      } else if (rl === 'MEDIUM' || rs >= 35) {
+        modCbm += iCbm;
+        modCnt++;
+      } else {
+        safeCbm += iCbm;
+        safeCnt++;
+      }
+      const txtU = `${it.commodity || ''} ${it.english || ''} ${it.itemCategory || ''} ${it.indiaCustomsRule || ''}`.toUpperCase();
+      if (/BIS|QCO|CRS|IS-|IS\/IEC|TOY|FOOTWEAR|LED|SMPS|BATTERY|LITHIUM|STEEL|FMCS|WPC|CDSCO/.test(txtU)) {
+        bisCnt++;
+      }
     }
+    const pct = (part: number) => (cbm > 0 ? Math.round((part / cbm) * 1000) / 10 : 0);
+    const totalRiskyCombinedCbm = riskyTierCbm + vrCbm;
+    const pt = pred?.predictedTotals || {};
+    const requiredSafePct =
+      pt.requiredSafeCbmPct ??
+      pred?.warehouseRiskAssessment?.requiredSafeCbmPct ??
+      Math.max(55, Math.min(95, Math.round((100 - (pred?.targetSpecs?.maxRiskyCbmRatio ?? 0.30) * 100) * 10) / 10));
+    const safePct = editsMap && Object.keys(editsMap).length > 0 ? pct(safeCbm) : (pt.safeCbmPct ?? pct(safeCbm));
+    return {
+      cbm: Math.round(cbm * 100) / 100,
+      payloadKg: Math.round(wt * 10) / 10,
+      ctn,
+      entries: safeCnt + modCnt + riskyTierCnt + vrCnt,
+      safeCnt,
+      safeCbmPct: safePct,
+      modCnt,
+      modCbmPct: pt.moderateCbmPct ?? pct(modCbm),
+      riskyTierCnt,
+      riskyTierCbmPct: pt.riskyTierCbmPct ?? pct(riskyTierCbm),
+      vrCnt,
+      vrCbmPct: pt.veryRiskyCbmPct ?? pct(vrCbm),
+      riskyCombinedPct: pct(totalRiskyCombinedCbm),
+      requiredSafePct,
+      bisCnt: pred?.bisRequirementsSummary?.bisItemCount ?? bisCnt,
+    };
+  };
+
+  // Live recalculated totals when user edits quantities inline
+  const liveEditedTotals = useMemo(() => {
+    if (!activePrediction) return null;
+    const rm = computePlanRiskMetrics(activePrediction, editedQtyMap);
     const tare = activePrediction.targetSpecs?.tareWeightKg ?? tareWeightKg;
     const tCbm = activePrediction.targetSpecs?.targetCbm ?? 68.0;
     const hPayload = activePrediction.targetSpecs?.hardMaxPayloadKg ?? 28750;
     return {
-      cbm: Math.round(cbm * 100) / 100,
-      payloadKg: Math.round(wt * 10) / 10,
-      grossKg: Math.round((tare + wt) * 10) / 10,
-      ctn,
-      riskyCbmPct: cbm > 0 ? Math.round((riskyCbm / cbm) * 1000) / 10 : 0,
-      cbmPct: Math.round((cbm / Math.max(1, tCbm)) * 1000) / 10,
-      payloadPct: Math.round((wt / Math.max(1, hPayload)) * 1000) / 10,
+      ...rm,
+      grossKg: Math.round((tare + rm.payloadKg) * 10) / 10,
+      riskyCbmPct: rm.riskyCombinedPct,
+      cbmPct: Math.round((rm.cbm / Math.max(1, tCbm)) * 1000) / 10,
+      payloadPct: Math.round((rm.payloadKg / Math.max(1, hPayload)) * 1000) / 10,
     };
   }, [activePrediction, editedQtyMap, tareWeightKg]);
 
@@ -3138,13 +3183,13 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
                     onClick={() =>
                       handleFreezePlans(
                         activeBatchPlans.filter((p) => p.status === 'Predicted').map((p) => p._id),
-                        `All Options (${activeSlotsGrouped.map((s) => `${s.slotLabel} P1-P3`).join(', ')})`
+                        `All Containers (${activeBatchPlans.map((p, idx) => p.optionKey || `P${idx + 1}`).join(', ')})`
                       )
                     }
                     className="flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50 text-white text-xs font-black shadow transition"
                   >
                     <Lock className="w-4 h-4" />
-                    <span>{freezing ? 'Freezing...' : `Freeze All (${activeBatchPlans.filter((p) => p.status === 'Predicted').length} Plans)`}</span>
+                    <span>{freezing ? 'Freezing & Downloading...' : `Freeze All & Download (${activeBatchPlans.filter((p) => p.status === 'Predicted').length})`}</span>
                   </button>
                 )}
                 {!readOnly && activeBatchPlans.some((p) => p.status !== 'Confirmed') && (
@@ -3166,66 +3211,175 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
             </div>
           )}
 
-          {/* Per-Container Slot Selector Pills (C1 -> P1, P2, P3 | C2 -> P1, P2, P3 ...) */}
-          {activeSlotsGrouped.length > 0 && (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {activeSlotsGrouped.map((slot) => {
-                const unfrozenSlotIds = slot.items.filter((x) => x.status === 'Predicted').map((x) => x._id);
-                const allFrozen = slot.items.every((x) => x.status === 'Frozen');
+          {/* Container Plan Assessment Blocks (1 Container = P1, 2 Containers = P1 & P2, 3 Containers = P1, P2, P3) — Click Card to Download .xlsx */}
+          {activeBatchPlans.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {activeBatchPlans.map((p, idx) => {
+                const pTag = planTagById.get(p._id) || p.optionKey || `P${idx + 1}`;
+                const isSel = activePrediction?._id === p._id;
+                const isFrozen = p.status === 'Frozen';
+                const rm = computePlanRiskMetrics(p, editedQtyMap);
+                const wra = p.warehouseRiskAssessment;
+                const bis = p.bisRequirementsSummary;
+                const safeDelta = Math.round((rm.safeCbmPct - rm.requiredSafePct) * 10) / 10;
+
                 return (
                   <div
-                    key={slot.slotKey}
-                    className={`rounded-xl border p-2.5 space-y-2 ${
-                      allFrozen ? 'bg-cyan-50/70 border-cyan-300' : 'bg-white border-slate-200'
+                    key={p._id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      setSelectedPredictionId(p._id);
+                      handleDownloadPredictionExcel(p, 'container_list');
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedPredictionId(p._id);
+                        handleDownloadPredictionExcel(p, 'container_list');
+                      }
+                    }}
+                    title={`Click ${pTag} block to select & download ${p.suggestedPlanAlias}.xlsx immediately`}
+                    className={`rounded-2xl border-2 p-3.5 space-y-2.5 text-left cursor-pointer transition shadow-xs hover:shadow-md ${
+                      isSel
+                        ? 'bg-indigo-50/70 border-indigo-600 ring-2 ring-indigo-200'
+                        : isFrozen
+                        ? 'bg-cyan-50/80 border-cyan-400'
+                        : 'bg-white border-slate-200 hover:border-indigo-300'
                     }`}
                   >
+                    {/* Header Row: P1 Badge, Alias, Freeze & Inspect buttons */}
                     <div className="flex items-center justify-between gap-2">
-                      <div className="text-[11px] font-black text-slate-900 flex items-center gap-1.5">
-                        <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-mono">{slot.slotLabel}</span>
-                        <span>{slot.warehouseGroup === 'YIWU_GROUP' ? 'Yiwu' : 'GZ RS-21'}</span>
-                        <span className="text-[10px] font-normal text-slate-500">({slot.items.length} options)</span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="px-2 py-0.5 rounded-lg bg-slate-900 text-white font-mono text-xs font-black">
+                          {pTag}
+                        </span>
+                        <span className="font-mono font-black text-xs text-slate-900 truncate">
+                          {p.suggestedPlanAlias}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold">
+                          {p.warehouseGroup === 'YIWU_GROUP' ? 'Yiwu' : 'RS-21'}
+                        </span>
                       </div>
-                      {unfrozenSlotIds.length > 0 ? (
+                      <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
-                          disabled={freezing}
-                          onClick={() => handleFreezePlans(unfrozenSlotIds, `${slot.slotLabel} (P1, P2, P3)`)}
-                          className="px-2 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50 text-white text-[10px] font-black"
+                          onClick={() => setSelectedPredictionId(p._id)}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition ${
+                            isSel
+                              ? 'bg-indigo-600 text-white border-indigo-600'
+                              : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                          }`}
+                          title="Inspect items table below without downloading"
                         >
-                          Freeze {slot.slotLabel} (All 3)
+                          Inspect
                         </button>
-                      ) : (
-                        <span className="px-2 py-0.5 rounded bg-cyan-700 text-white text-[10px] font-black">
-                          ❄️ {slot.slotLabel} Frozen
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {slot.items.map((optP) => {
-                        const isSel = activePrediction?._id === optP._id;
-                        return (
+                        {p.status === 'Predicted' ? (
                           <button
-                            key={optP._id}
                             type="button"
-                            onClick={() => setSelectedPredictionId(optP._id)}
-                            className={`flex-1 min-w-[84px] px-2 py-1.5 rounded-lg border text-left transition ${
-                              isSel
-                                ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                                : optP.status === 'Frozen'
-                                ? 'bg-cyan-100/80 text-cyan-950 border-cyan-300'
-                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                            }`}
+                            disabled={freezing}
+                            onClick={() => handleFreezePlans([p._id], `${pTag} (${p.suggestedPlanAlias})`)}
+                            className="px-2 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-700 disabled:opacity-50 text-white text-[10px] font-black transition"
+                            title="Freeze this plan & download .xlsx"
                           >
-                            <div className="flex items-center justify-between text-[11px] font-black font-mono">
-                              <span>{optP.optionKey || 'P1'}</span>
-                              <span>{optP.status === 'Frozen' ? '❄️' : `${optP.predictedTotals?.totalCbm}m³`}</span>
-                            </div>
-                            <div className={`text-[9px] truncate ${isSel ? 'text-indigo-100' : 'text-slate-500'}`}>
-                              {optP.optionStrategyLabel || 'Balanced ML'}
-                            </div>
+                            Freeze {pTag}
                           </button>
-                        );
-                      })}
+                        ) : (
+                          <span className="px-2 py-0.5 rounded bg-cyan-700 text-white text-[10px] font-black">
+                            {isFrozen ? '❄️ Frozen' : p.status}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Core Volume, Weight & Entry Count Metrics */}
+                    <div className="grid grid-cols-3 gap-1.5 bg-slate-50 rounded-xl p-2 border border-slate-200/80 text-center">
+                      <div>
+                        <div className="text-[9px] font-bold text-slate-500 uppercase">Volume</div>
+                        <div className="text-xs font-black font-mono text-indigo-700">{rm.cbm} m³</div>
+                      </div>
+                      <div>
+                        <div className="text-[9px] font-bold text-slate-500 uppercase">Weight</div>
+                        <div className="text-xs font-black font-mono text-slate-900">
+                          {Math.round(rm.payloadKg).toLocaleString()} kg
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[9px] font-bold text-slate-500 uppercase">Entries / CTN</div>
+                        <div className="text-xs font-black font-mono text-slate-900">
+                          {rm.entries} <span className="text-[10px] font-semibold text-slate-500">({rm.ctn})</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Safe Taken % vs Required Safe % & Total Risky % */}
+                    <div className="rounded-xl bg-slate-900 text-white p-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px] font-mono">
+                        <span>
+                          Safe Taken: <strong className="text-emerald-400">{rm.safeCbmPct}%</strong>{' '}
+                          <span className="text-slate-300">(Req: {rm.requiredSafePct}%)</span>
+                        </span>
+                        <span className={safeDelta >= -2 ? 'text-emerald-300 font-bold' : 'text-amber-300 font-bold'}>
+                          {safeDelta >= 0 ? `+${safeDelta}%` : `${safeDelta}%`}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 bg-slate-700 rounded-full overflow-hidden flex">
+                        <div className="bg-emerald-400 h-full" style={{ width: `${Math.min(100, rm.safeCbmPct)}%` }} />
+                        <div className="bg-amber-400 h-full" style={{ width: `${Math.min(100, rm.modCbmPct)}%` }} />
+                        <div className="bg-orange-500 h-full" style={{ width: `${Math.min(100, rm.riskyTierCbmPct)}%` }} />
+                        <div className="bg-rose-500 h-full" style={{ width: `${Math.min(100, rm.vrCbmPct)}%` }} />
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] font-mono text-slate-300">
+                        <span>Risky + Very Risky: <strong className="text-rose-300">{rm.riskyCombinedPct}%</strong></span>
+                        <span>WH Pool Safe: <strong>{wra?.warehouseSafeCbmPct ?? rm.requiredSafePct}%</strong></span>
+                      </div>
+                    </div>
+
+                    {/* 4-Tier Risk Category Breakdown (Safe / Moderate / Risky / Very Risky) */}
+                    <div className="grid grid-cols-4 gap-1 text-[10px] font-mono">
+                      <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-1.5 py-1 text-center">
+                        <div className="font-bold text-emerald-800 text-[9px]">Safe</div>
+                        <div className="font-black text-emerald-950">{rm.safeCbmPct}%</div>
+                        <div className="text-[9px] text-emerald-700">{rm.safeCnt} lot</div>
+                      </div>
+                      <div className="rounded-lg bg-amber-50 border border-amber-200 px-1.5 py-1 text-center">
+                        <div className="font-bold text-amber-800 text-[9px]">Moderate</div>
+                        <div className="font-black text-amber-950">{rm.modCbmPct}%</div>
+                        <div className="text-[9px] text-amber-700">{rm.modCnt} lot</div>
+                      </div>
+                      <div className="rounded-lg bg-orange-50 border border-orange-200 px-1.5 py-1 text-center">
+                        <div className="font-bold text-orange-800 text-[9px]">Risky</div>
+                        <div className="font-black text-orange-950">{rm.riskyTierCbmPct}%</div>
+                        <div className="text-[9px] text-orange-700">{rm.riskyTierCnt} lot</div>
+                      </div>
+                      <div className="rounded-lg bg-rose-50 border border-rose-200 px-1.5 py-1 text-center">
+                        <div className="font-bold text-rose-800 text-[9px]">Very Risky</div>
+                        <div className="font-black text-rose-950">{rm.vrCbmPct}%</div>
+                        <div className="text-[9px] text-rose-700">{rm.vrCnt} lot</div>
+                      </div>
+                    </div>
+
+                    {/* BIS + Monthly Clearance Regime & Direct Click-to-Download Footer */}
+                    <div className="flex items-center justify-between text-[10px] pt-0.5 border-t border-slate-100">
+                      <span className="text-slate-600 font-semibold truncate">
+                        BIS: <strong>{bis?.bisItemCount ?? rm.bisCnt}</strong> •{' '}
+                        {wra?.monthLabel || 'Month'} Clearance:{' '}
+                        <strong
+                          className={
+                            wra?.monthlyClearanceRegime === 'SMOOTH'
+                              ? 'text-emerald-700'
+                              : wra?.monthlyClearanceRegime === 'STRICT'
+                              ? 'text-rose-700'
+                              : 'text-amber-700'
+                          }
+                        >
+                          {wra?.monthlyClearanceRegime || 'MODERATE'}
+                        </strong>
+                      </span>
+                      <span className="text-blue-700 font-black flex items-center gap-1 shrink-0">
+                        <Download className="w-3 h-3" />
+                        <span>Download .xlsx</span>
+                      </span>
                     </div>
                   </div>
                 );
@@ -3491,21 +3645,103 @@ export default function MlLoadingPlanPredictor({ readOnly = false, onPlanApplied
 
                   <div className="bg-white rounded-xl p-3 border border-slate-200">
                     <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 mb-1">
-                      <span>India/China Customs Safety</span>
+                      <span>Safe vs Risky Balance (India/China)</span>
                       <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono text-[10px]">
                         {activePrediction.predictedTotals?.complianceScore || 90}/100
                       </span>
                     </div>
-                    <div className="text-sm font-black text-slate-900">
-                      Risky CBM: {liveEditedTotals?.riskyCbmPct ?? activePrediction.predictedTotals?.riskyCbmPct}%
+                    <div className="text-xs font-black text-slate-900 font-mono">
+                      Safe: <span className="text-emerald-700">{liveEditedTotals?.safeCbmPct ?? activePrediction.predictedTotals?.safeCbmPct ?? 0}%</span>{' '}
+                      <span className="text-slate-400">(Req {liveEditedTotals?.requiredSafePct ?? activePrediction.predictedTotals?.requiredSafeCbmPct ?? 70}%)</span>
                     </div>
-                    <div className="text-[10px] text-slate-500 mt-1">
-                      Custom: {activePrediction.predictedTotals?.customCount || 0} • Copy:{' '}
-                      {activePrediction.predictedTotals?.copyCount || 0} • Battery:{' '}
-                      {activePrediction.predictedTotals?.batteryCount || 0}
+                    <div className="text-[10px] text-slate-600 mt-1 font-mono">
+                      Mod: {liveEditedTotals?.modCbmPct ?? 0}% • Risky: {liveEditedTotals?.riskyTierCbmPct ?? 0}% • Very Risky: {liveEditedTotals?.vrCbmPct ?? 0}%
                     </div>
                   </div>
                 </div>
+
+                {/* Warehouse Proportional Risk Allocation, Seasonal Clearance & BIS Requirements */}
+                {(activePrediction.warehouseRiskAssessment || activePrediction.bisRequirementsSummary) && (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                    {activePrediction.warehouseRiskAssessment && (
+                      <div className="bg-white rounded-xl p-3.5 border border-slate-200 space-y-2 text-xs">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="font-black text-slate-800 flex items-center space-x-1.5">
+                            <ShieldCheck className="w-4 h-4 text-indigo-600" />
+                            <span>Warehouse Inventory Risk vs Container Balance</span>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-black ${
+                              activePrediction.warehouseRiskAssessment.monthlyClearanceRegime === 'SMOOTH'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : activePrediction.warehouseRiskAssessment.monthlyClearanceRegime === 'STRICT'
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {activePrediction.warehouseRiskAssessment.monthLabel} Clearance:{' '}
+                            {activePrediction.warehouseRiskAssessment.monthlyClearanceRegime}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-4 gap-2 text-[10px] font-mono">
+                          <div className="rounded-lg bg-slate-50 border border-slate-200 p-1.5 text-center">
+                            <div className="text-slate-500">WH Safe</div>
+                            <div className="font-black text-emerald-700">{activePrediction.warehouseRiskAssessment.warehouseSafeCbmPct}%</div>
+                            <div className="text-[9px] text-slate-400">{activePrediction.warehouseRiskAssessment.warehouseSafeItemCount} lots</div>
+                          </div>
+                          <div className="rounded-lg bg-slate-50 border border-slate-200 p-1.5 text-center">
+                            <div className="text-slate-500">WH Moderate</div>
+                            <div className="font-black text-amber-700">{activePrediction.warehouseRiskAssessment.warehouseModerateCbmPct}%</div>
+                            <div className="text-[9px] text-slate-400">{activePrediction.warehouseRiskAssessment.warehouseModerateCount} lots</div>
+                          </div>
+                          <div className="rounded-lg bg-slate-50 border border-slate-200 p-1.5 text-center">
+                            <div className="text-slate-500">WH Risky</div>
+                            <div className="font-black text-orange-700">{activePrediction.warehouseRiskAssessment.warehouseRiskyCbmPct}%</div>
+                            <div className="text-[9px] text-slate-400">{activePrediction.warehouseRiskAssessment.warehouseRiskyCount} lots</div>
+                          </div>
+                          <div className="rounded-lg bg-slate-50 border border-slate-200 p-1.5 text-center">
+                            <div className="text-slate-500">WH Very Risky</div>
+                            <div className="font-black text-rose-700">{activePrediction.warehouseRiskAssessment.warehouseVeryRiskyCbmPct}%</div>
+                            <div className="text-[9px] text-slate-400">{activePrediction.warehouseRiskAssessment.warehouseVeryRiskyCount} lots</div>
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-slate-600 leading-snug">
+                          {activePrediction.warehouseRiskAssessment.rationale}
+                        </p>
+                      </div>
+                    )}
+
+                    {activePrediction.bisRequirementsSummary && (
+                      <div className="bg-white rounded-xl p-3.5 border border-slate-200 space-y-2 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="font-black text-slate-800 flex items-center space-x-1.5">
+                            <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                            <span>BIS QCO / CRS &amp; Regulatory Requirements</span>
+                          </div>
+                          <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-mono text-[10px] font-bold">
+                            {activePrediction.bisRequirementsSummary.bisItemCount} BIS Lots ({activePrediction.bisRequirementsSummary.bisCbm} m³ • {activePrediction.bisRequirementsSummary.bisCbmPct}%)
+                          </span>
+                        </div>
+                        {(activePrediction.bisRequirementsSummary.qcoCategories || []).length > 0 && (
+                          <div className="space-y-1 max-h-24 overflow-auto">
+                            {activePrediction.bisRequirementsSummary.qcoCategories.map((qc: any, idx: number) => (
+                              <div key={idx} className="text-[10px] bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 text-amber-950">
+                                <strong>{qc.ruleName}</strong> — {qc.count} lot(s), {qc.cbm} m³ ({(qc.receipts || []).join(', ')})
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        <div className="space-y-1">
+                          {(activePrediction.bisRequirementsSummary.checklist || []).slice(0, 4).map((ck: string, i: number) => (
+                            <div key={i} className="text-[10px] text-slate-700 bg-slate-50 px-2 py-1 rounded border border-slate-200">
+                              ✓ {ck}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* 3D Container Space Management (GNN Bays + Weight Balance) & Anomaly / RL Telemetry */}
                 {(activePrediction.stackingSummary || activePrediction.anomalyReport || activePrediction.rlPolicySummary) && (

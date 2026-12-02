@@ -561,6 +561,7 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
   let wtSum = 0;
   let validContCount = 0;
   const groupBuckets: Record<string, { cbms: number[]; wts: number[]; items: number[]; splits: number }> = {};
+  const monthBuckets: Record<number, { count: number; riskyPctSum: number; transitSum: number; transitCnt: number }> = {};
 
   for (const c of containers as any[]) {
     const cAlias = String(c.container || '').trim().toUpperCase();
@@ -570,6 +571,7 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
     let cbm = 0;
     let wt = 0;
     let splits = 0;
+    let cRiskyCbm = 0;
 
     for (const s of cShips) {
       const q = Math.max(1, parseInt(String(s.quantity || '1'), 10) || 1);
@@ -598,6 +600,7 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
         remainingQuantity: q,
         quantity: origQ,
       });
+      if (evalRes.isRisky) cRiskyCbm += v;
 
       const ldStr = String(c.loadingDate || c.startDate || s.loadingDate || '').slice(0, 10);
       const recStr = String(s.date || '').slice(0, 10);
@@ -632,6 +635,25 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
       groupBuckets[whGroup].wts.push(wt);
       groupBuckets[whGroup].items.push(cShips.length);
       groupBuckets[whGroup].splits += splits;
+
+      const ldDateStr = String(c.loadingDate || c.startDate || '').slice(0, 10);
+      const monthMatch = /^\d{4}-(\d{2})-\d{2}$/.exec(ldDateStr);
+      if (monthMatch) {
+        const mNum = parseInt(monthMatch[1], 10);
+        if (mNum >= 1 && mNum <= 12) {
+          if (!monthBuckets[mNum]) monthBuckets[mNum] = { count: 0, riskyPctSum: 0, transitSum: 0, transitCnt: 0 };
+          monthBuckets[mNum].count += 1;
+          monthBuckets[mNum].riskyPctSum += cbm > 0 ? (cRiskyCbm / cbm) * 100 : 0;
+          const endStr = String(c.destinationDate || c.eta || '').slice(0, 10);
+          if (/^\d{4}-\d{2}-\d{2}$/.test(endStr)) {
+            const tDays = Math.round((new Date(endStr).getTime() - new Date(ldDateStr).getTime()) / 86400000);
+            if (tDays >= 5 && tDays <= 75) {
+              monthBuckets[mNum].transitSum += tDays;
+              monthBuckets[mNum].transitCnt += 1;
+            }
+          }
+        }
+      }
     }
   }
 
@@ -728,37 +750,86 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
       avgMatchedF1Pct: existing?.metrics?.avgMatchedF1Pct ?? null,
       avgMatchedAccuracyPct: existing?.metrics?.avgMatchedAccuracyPct ?? null,
     },
-    learnedConstraints: jsonFallback?.learnedConstraints || existing?.learnedConstraints || {
-      targetCbm: FORTY_FT_SPECS.targetCbm,
-      maxCbm: FORTY_FT_SPECS.maxCbm,
-      tareWeightKg: FORTY_FT_SPECS.tareWeightKg,
-      targetMaxPayloadKg: FORTY_FT_SPECS.recommendedMaxPayloadKg,
-      hardMaxPayloadKg: FORTY_FT_SPECS.hardMaxPayloadKg,
-      maxGrossWeightKg: FORTY_FT_SPECS.maxGrossWeightKg,
-      maxCustomPerContainer: 2,
-      maxCopyPerContainer: 2,
-      maxBatteryPerContainer: 1,
-      maxRiskyCbmRatio: 0.32,
-      groupProfiles: {
-        YIWU_GROUP: {
-          warehouses: ['AS-14', 'YW-55'],
-          cityLabel: 'Yiwu',
-          canCombineWarehouses: true,
-          avgCbm: avgCbm || 67.7,
-          avgPayloadKg: avgPayload || 21000,
-          avgItems: 14,
-          avgSplitCount: 2,
+    learnedConstraints: {
+      ...(jsonFallback?.learnedConstraints || existing?.learnedConstraints || {
+        targetCbm: FORTY_FT_SPECS.targetCbm,
+        maxCbm: FORTY_FT_SPECS.maxCbm,
+        tareWeightKg: FORTY_FT_SPECS.tareWeightKg,
+        targetMaxPayloadKg: FORTY_FT_SPECS.recommendedMaxPayloadKg,
+        hardMaxPayloadKg: FORTY_FT_SPECS.hardMaxPayloadKg,
+        maxGrossWeightKg: FORTY_FT_SPECS.maxGrossWeightKg,
+        maxCustomPerContainer: 2,
+        maxCopyPerContainer: 2,
+        maxBatteryPerContainer: 1,
+        maxRiskyCbmRatio: 0.32,
+        groupProfiles: {
+          YIWU_GROUP: {
+            warehouses: ['AS-14', 'YW-55'],
+            cityLabel: 'Yiwu',
+            canCombineWarehouses: true,
+            avgCbm: avgCbm || 67.7,
+            avgPayloadKg: avgPayload || 21000,
+            avgItems: 14,
+            avgSplitCount: 2,
+          },
+          GUANGZHOU_GROUP: {
+            warehouses: ['RS-21'],
+            cityLabel: 'Guangzhou',
+            canCombineWarehouses: false,
+            avgCbm: avgCbm || 67.7,
+            avgPayloadKg: avgPayload || 18500,
+            avgItems: 14,
+            avgSplitCount: 2,
+          },
         },
-        GUANGZHOU_GROUP: {
-          warehouses: ['RS-21'],
-          cityLabel: 'Guangzhou',
-          canCombineWarehouses: false,
-          avgCbm: avgCbm || 67.7,
-          avgPayloadKg: avgPayload || 18500,
-          avgItems: 14,
-          avgSplitCount: 2,
-        },
-      },
+      }),
+      monthlyClearanceProfiles: (() => {
+        const allTransits = Object.values(monthBuckets).flatMap((mb) =>
+          mb.transitCnt > 0 ? [mb.transitSum / mb.transitCnt] : []
+        );
+        const globalAvgTransitDays =
+          allTransits.length > 0
+            ? Math.round((allTransits.reduce((a, b) => a + b, 0) / allTransits.length) * 10) / 10
+            : 26;
+        const out: Record<string, any> = { globalAvgTransitDays };
+        const mNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        for (let m = 1; m <= 12; m++) {
+          const b = monthBuckets[m];
+          if (!b || b.count === 0) {
+            out[String(m)] = {
+              month: m,
+              monthLabel: mNames[m - 1],
+              sampleCount: 0,
+              avgRiskyCbmPct: 24,
+              avgTransitDays: globalAvgTransitDays,
+              clearanceDifficulty: 'MODERATE',
+              recommendedRiskDelta: 0,
+            };
+            continue;
+          }
+          const avgRiskyPct = Math.round((b.riskyPctSum / b.count) * 10) / 10;
+          const avgTransit = b.transitCnt > 0 ? Math.round((b.transitSum / b.transitCnt) * 10) / 10 : globalAvgTransitDays;
+          let regime: 'SMOOTH' | 'MODERATE' | 'STRICT' = 'MODERATE';
+          let delta = 0;
+          if (avgTransit <= globalAvgTransitDays - 1.5 || avgRiskyPct >= 28) {
+            regime = 'SMOOTH';
+            delta = 0.04;
+          } else if (avgTransit >= globalAvgTransitDays + 2.0 || avgRiskyPct <= 14) {
+            regime = 'STRICT';
+            delta = -0.04;
+          }
+          out[String(m)] = {
+            month: m,
+            monthLabel: mNames[m - 1],
+            sampleCount: b.count,
+            avgRiskyCbmPct: avgRiskyPct,
+            avgTransitDays: avgTransit,
+            clearanceDifficulty: regime,
+            recommendedRiskDelta: delta,
+          };
+        }
+        return out;
+      })(),
     },
     featureWeights: jsonFallback?.featureWeights || {
       ...(existing?.featureWeights || {}),
@@ -1484,76 +1555,143 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
     const groupContainersCount = Math.max(1, Math.min(10, groupCountRaw > 0 ? groupCountRaw : containersPerGroup));
 
     const existingSeqCount = await LoadingPlanPrediction.countDocuments({ warehouseGroup: groupKey });
-    const stratPrefs = cal?.strategyPreferenceWeights || { P1: 0, P2: 0, P3: 0 };
-    const optionProfiles = [
-      {
-        optionKey: 'P1',
-        optionStrategyLabel: 'FIFO + Balanced ML Optimal',
-        fifoMult: 1.0,
-        densityMult: 1.0,
-        gnnMult: 1.0,
-        safetyMult: 1.0,
-        velocityMult: 1.0,
-        spaceGainMult: 1.0,
-        prefBonus: Number(stratPrefs.P1 || 0),
-      },
-      {
-        optionKey: 'P2',
-        optionStrategyLabel: '3D Space & Density Co-Load Fit',
-        fifoMult: 0.72,
-        densityMult: 2.1,
-        gnnMult: 2.2,
-        safetyMult: 0.9,
-        velocityMult: 0.9,
-        spaceGainMult: 1.55,
-        prefBonus: Number(stratPrefs.P2 || 0),
-      },
-      {
-        optionKey: 'P3',
-        optionStrategyLabel: 'Low-Risk & Party Consolidation',
-        fifoMult: 0.85,
-        densityMult: 0.9,
-        gnnMult: 1.1,
-        safetyMult: 2.2,
-        velocityMult: 1.9,
-        spaceGainMult: 0.95,
-        prefBonus: Number(stratPrefs.P3 || 0),
-      },
-    ];
+    const classifyTier = (it: { riskLevel?: string; riskScore?: number; cargoType?: string }): 'SAFE' | 'MODERATE' | 'RISKY' | 'VERY_RISKY' => {
+      const rl = String(it.riskLevel || 'LOW').toUpperCase();
+      const rs = Number(it.riskScore || 0);
+      const ct = String(it.cargoType || 'normal').toLowerCase();
+      if (rl === 'CRITICAL' || ct === 'battery' || rs >= 80) return 'VERY_RISKY';
+      if (rl === 'HIGH' || ct === 'custom' || ct === 'copy' || rs >= 60) return 'RISKY';
+      if (rl === 'MEDIUM' || rs >= 35) return 'MODERATE';
+      return 'SAFE';
+    };
+
+    const currentMonth = new Date().getMonth() + 1;
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const mProfiles = (lc as any)?.monthlyClearanceProfiles || {};
+    const curMonthProfile = mProfiles[String(currentMonth)] || {
+      month: currentMonth,
+      monthLabel: monthNames[currentMonth - 1],
+      avgRiskyCbmPct: 24,
+      avgTransitDays: mProfiles.globalAvgTransitDays || 26,
+      clearanceDifficulty: 'MODERATE',
+      recommendedRiskDelta: 0,
+    };
+    const effectiveClearanceRegime: 'SMOOTH' | 'MODERATE' | 'STRICT' = newsAlertActive
+      ? 'STRICT'
+      : (curMonthProfile.clearanceDifficulty || 'MODERATE');
+    const seasonalRiskDelta = newsAlertActive
+      ? -0.04
+      : Number(curMonthProfile.recommendedRiskDelta || 0);
+
+    // Baseline warehouse risk inventory across entire group pool (before C1/P1, C2/P2, C3/P3 splits)
+    const initPoolStats = (() => {
+      let totalCbm = 0;
+      let safeCbm = 0, modCbm = 0, riskyCbm = 0, vrCbm = 0;
+      let safeCnt = 0, modCnt = 0, riskyCnt = 0, vrCnt = 0;
+      for (const item of pool) {
+        if (item.availableQty <= 0 || item.availableCbm <= 0.005) continue;
+        totalCbm += item.availableCbm;
+        const tier = classifyTier(item);
+        if (tier === 'VERY_RISKY') { vrCbm += item.availableCbm; vrCnt++; }
+        else if (tier === 'RISKY') { riskyCbm += item.availableCbm; riskyCnt++; }
+        else if (tier === 'MODERATE') { modCbm += item.availableCbm; modCnt++; }
+        else { safeCbm += item.availableCbm; safeCnt++; }
+      }
+      return {
+        totalCbm: Math.round(totalCbm * 100) / 100,
+        totalItems: safeCnt + modCnt + riskyCnt + vrCnt,
+        safeCbm: Math.round(safeCbm * 100) / 100,
+        modCbm: Math.round(modCbm * 100) / 100,
+        riskyCbm: Math.round(riskyCbm * 100) / 100,
+        vrCbm: Math.round(vrCbm * 100) / 100,
+        safeCnt, modCnt, riskyCnt, vrCnt,
+      };
+    })();
 
     for (let seq = 1; seq <= groupContainersCount; seq++) {
-      const slotPoolSnapshot = pool.filter((p) => p.availableQty > 0 && p.availableCbm > 0.005);
-      if (slotPoolSnapshot.length === 0) break;
+      const remainingPool = pool.filter((p) => p.availableQty > 0 && p.availableCbm > 0.005).map((p) => ({ ...p }));
+      if (remainingPool.length === 0) break;
 
-      let primaryChosenItemsForSlot: IPredictedLoadingItem[] = [];
+      // Compute remaining slot risk distribution for equal proportional risk sharing across P1, P2, P3...
+      const remSlots = Math.max(1, groupContainersCount - seq + 1);
+      let remTotalCbm = 0;
+      let remSafeCbm = 0;
+      let remHighRiskCbm = 0;
+      for (const it of remainingPool) {
+        remTotalCbm += it.availableCbm;
+        const t = classifyTier(it);
+        if (t === 'SAFE') remSafeCbm += it.availableCbm;
+        if (t === 'RISKY' || t === 'VERY_RISKY') remHighRiskCbm += it.availableCbm;
+      }
 
-      for (let optIdx = 0; optIdx < optionProfiles.length; optIdx++) {
-        const optProf = optionProfiles[optIdx];
-        const remainingPool = slotPoolSnapshot.map((p) => ({ ...p }));
-        const prevChosenReceiptBoost =
-          optIdx > 0 && primaryChosenItemsForSlot.length > 0
-            ? new Set(primaryChosenItemsForSlot.slice(0, 4).map((x) => x.receiptId))
-            : null;
+      const whHighRiskRatio = remTotalCbm > 0 ? remHighRiskCbm / remTotalCbm : 0;
+      const whSafeCbmRatio = remTotalCbm > 0 ? remSafeCbm / remTotalCbm : 1;
 
-        let curCbm = 0;
-        let curPayloadKg = 0;
-        let curNormalCbm = 0;
-        let curRiskyCbm = 0;
-        let curCustomCount = 0;
-        let curCopyCount = 0;
-        let curBatteryCount = 0;
-        const bayWeights: [number, number, number, number] = [0, 0, 0, 0];
-        const bayCbms: [number, number, number, number] = [0, 0, 0, 0];
-        let rlBonusSum = 0;
-        let gnnAffinitySum = 0;
-        const chosenItems: IPredictedLoadingItem[] = [];
-        const chosenMeta: Array<{ gnnNodeKey: string; stackingZone: string }> = [];
-        const chosenReceiptSet = new Set<string>();
-        const skipReasons = new Map<string, string>();
+      // Proportional Warehouse + Monthly Clearance Adjusted Risk Target:
+      // Unless user explicitly forced ultra-strict (< 15%) or disabled splitting, spread warehouse risky cargo evenly!
+      const userStrictCap = options.maxRiskyCbmRatio !== undefined && Number(options.maxRiskyCbmRatio) < 0.15;
+      const adaptiveRiskyRatio = !riskSplitEnabled
+        ? 1.0
+        : userStrictCap
+        ? maxRiskyCbmRatio
+        : remHighRiskCbm <= 0.2
+        ? 0
+        : Math.max(
+            0.08,
+            Math.min(
+              0.48,
+              Math.max(maxRiskyCbmRatio, Math.min(0.45, whHighRiskRatio)) + seasonalRiskDelta
+            )
+          );
+
+      // Distribute remaining warehouse risky CBM equally across remaining containers in this request
+      const equalBatchRiskySliceCbm = remHighRiskCbm / remSlots;
+      const effectiveRiskCbmCeiling = !riskSplitEnabled
+        ? targetCbm
+        : userStrictCap
+        ? targetCbm * maxRiskyCbmRatio
+        : remHighRiskCbm <= 0.2
+        ? 0
+        : Math.min(
+            targetCbm * adaptiveRiskyRatio,
+            Math.max(equalBatchRiskySliceCbm, targetCbm * Math.min(adaptiveRiskyRatio, whHighRiskRatio + 0.05))
+          );
+      const effectiveRiskRatio = targetCbm > 0 ? effectiveRiskCbmCeiling / targetCbm : adaptiveRiskyRatio;
+      const requiredSafeCbmPct = Math.round(
+        Math.max(
+          45,
+          Math.min(
+            100,
+            remHighRiskCbm <= 0.2
+              ? 100
+              : Math.min(whSafeCbmRatio * 100 + (effectiveClearanceRegime === 'STRICT' ? 4 : effectiveClearanceRegime === 'SMOOTH' ? -3 : 0), 100 - effectiveRiskRatio * 100)
+          )
+        ) * 10
+      ) / 10;
+
+      const slotCustomCap = userStrictCap ? maxCustomPerCont : Math.max(maxCustomPerCont, Math.ceil(initPoolStats.riskyCnt / groupContainersCount) + 1);
+      const slotCopyCap = userStrictCap ? maxCopyPerCont : Math.max(maxCopyPerCont, Math.min(4, Math.ceil(initPoolStats.riskyCnt / groupContainersCount) + 1));
+      const slotBatteryCap = userStrictCap ? maxBatteryPerCont : Math.max(maxBatteryPerCont, Math.min(2, Math.ceil(initPoolStats.vrCnt / groupContainersCount)));
+
+      let curCbm = 0;
+      let curPayloadKg = 0;
+      let curNormalCbm = 0;
+      let curRiskyCbm = 0;
+      let curCustomCount = 0;
+      let curCopyCount = 0;
+      let curBatteryCount = 0;
+      const bayWeights: [number, number, number, number] = [0, 0, 0, 0];
+      const bayCbms: [number, number, number, number] = [0, 0, 0, 0];
+      let rlBonusSum = 0;
+      let gnnAffinitySum = 0;
+      const chosenItems: IPredictedLoadingItem[] = [];
+      const chosenMeta: Array<{ gnnNodeKey: string; stackingZone: string }> = [];
+      const chosenReceiptSet = new Set<string>();
+      const skipReasons = new Map<string, string>();
 
       // Multi-pass greedy + density-balanced optimizer
-      // Pass 1: Strict FIFO + Risk-capped + Density-balanced filling
-      // Pass 2: Fine-tuning top-up to hit ~67.7 CBM without violating payload/risk
+      // Pass 1: Strict FIFO + Proportional Warehouse Risk + Density-balanced filling
+      // Pass 2: Fine-tuning top-up to hit ~68.0 CBM without violating payload/risk
       for (let pass = 1; pass <= 2; pass++) {
         let progress = true;
         while (progress && curCbm < targetCbm - 0.15) {
@@ -1594,22 +1732,22 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
 
             // Check customs container concentration limits (bypassed only if user explicitly marked customer compulsory)
             if (!isMandatoryCustomer) {
-              if (cand.cargoType === 'custom' && curCustomCount >= maxCustomPerCont) {
+              if (cand.cargoType === 'custom' && curCustomCount >= slotCustomCap) {
                 skipReasons.set(cand.receiptId, `Deferred: Container already has ${curCustomCount} CUSTOM items (India/China RMS limit)`);
                 continue;
               }
-              if (cand.cargoType === 'copy' && curCopyCount >= maxCopyPerCont) {
+              if (cand.cargoType === 'copy' && curCopyCount >= slotCopyCap) {
                 skipReasons.set(cand.receiptId, `Deferred: Container already has ${curCopyCount} COPY items (IPR customs limit)`);
                 continue;
               }
-              if (cand.cargoType === 'battery' && curBatteryCount >= maxBatteryPerCont) {
+              if (cand.cargoType === 'battery' && curBatteryCount >= slotBatteryCap) {
                 skipReasons.set(cand.receiptId, `Deferred: Container already has ${curBatteryCount} BATTERY item (IMDG/DG limit)`);
                 continue;
               }
 
-              const maxRiskyCbmLeft = targetCbm * maxRiskyCbmRatio - curRiskyCbm;
-              if (cand.isRisky && (maxRiskyCbmRatio <= 0.01 || (riskSplitEnabled && maxRiskyCbmLeft < 0.25))) {
-                skipReasons.set(cand.receiptId, `Deferred: Risky cargo share reached ${Math.round(maxRiskyCbmRatio * 100)}% container cap`);
+              const maxRiskyCbmLeft = effectiveRiskCbmCeiling - curRiskyCbm;
+              if (cand.isRisky && (effectiveRiskRatio <= 0.01 || (riskSplitEnabled && maxRiskyCbmLeft < 0.20))) {
+                skipReasons.set(cand.receiptId, `Deferred: Proportional risk share reached ${Math.round(effectiveRiskRatio * 100)}% container budget`);
                 continue;
               }
             }
@@ -1618,24 +1756,24 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
             let allowedQty = cand.availableQty;
 
             if (!isMandatoryCustomer) {
-              const maxRiskyCbmLeft = targetCbm * maxRiskyCbmRatio - curRiskyCbm;
+              const maxRiskyCbmLeft = effectiveRiskCbmCeiling - curRiskyCbm;
               // Rule A: Risky item partial loading rule ("jis time risk hai usko ek sath load nahi kar")
-              if (riskSplitEnabled && cand.requiresPartialLoad && maxRiskyCbmRatio < 0.9) {
-                const fracCap = Math.min(1, Math.max(cand.recommendedMaxFractionPerContainer, cand.mlPredictedSplitRatio || 0.5) + Math.max(0, maxRiskyCbmRatio - 0.35) * 0.6);
+              if (riskSplitEnabled && cand.requiresPartialLoad && effectiveRiskRatio < 0.9) {
+                const fracCap = Math.min(1, Math.max(cand.recommendedMaxFractionPerContainer, cand.mlPredictedSplitRatio || 0.5) + Math.max(0, effectiveRiskRatio - 0.30) * 0.65);
                 const qtyByFrac = Math.max(1, Math.floor(cand.availableQty * fracCap));
-                const singleCbmCap = maxRiskyCbmRatio >= 0.5 ? Math.max(cand.maxSingleItemCbmInContainer, targetCbm * maxRiskyCbmRatio * 0.5) : cand.maxSingleItemCbmInContainer;
+                const singleCbmCap = effectiveRiskRatio >= 0.4 ? Math.max(cand.maxSingleItemCbmInContainer, effectiveRiskCbmCeiling * 0.55) : cand.maxSingleItemCbmInContainer;
                 const qtyBySingleCbm = Math.max(1, Math.floor(singleCbmCap / Math.max(0.001, cand.cbmPerCtn)));
                 const qtyByRiskBudget = Math.max(0, Math.floor(maxRiskyCbmLeft / Math.max(0.001, cand.cbmPerCtn)));
                 allowedQty = Math.min(allowedQty, qtyByFrac, qtyBySingleCbm, qtyByRiskBudget);
                 if (allowedQty <= 0) {
-                  skipReasons.set(cand.receiptId, 'Deferred: Risky CBM budget full in this container');
+                  skipReasons.set(cand.receiptId, 'Deferred: Proportional risky CBM share filled for this container');
                   continue;
                 }
-              } else if (cand.isRisky && maxRiskyCbmRatio < 1.0) {
+              } else if (cand.isRisky && effectiveRiskRatio < 1.0) {
                 const qtyByRiskBudget = Math.max(0, Math.floor(maxRiskyCbmLeft / Math.max(0.001, cand.cbmPerCtn)));
                 allowedQty = Math.min(allowedQty, qtyByRiskBudget);
                 if (allowedQty <= 0) {
-                  skipReasons.set(cand.receiptId, 'Deferred: Risky CBM budget full in this container');
+                  skipReasons.set(cand.receiptId, 'Deferred: Proportional risky CBM share filled for this container');
                   continue;
                 }
               }
@@ -1665,7 +1803,7 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
             const fitWt = fitQty * cand.wtPerCtn;
 
             // Multi-Model Scoring + Dual Space & Weight 2D Knapsack Optimization:
-            // FIFO + Ensemble ML + TensorFlow Live-API Score + RL Q-Policy + GNN Spatial Affinity + Joint CBM & Weight Fit
+            // FIFO + Ensemble ML + TensorFlow Live-API Score + RL Q-Policy + GNN Spatial Affinity + Proportional Risk Balance
             const fifoNorm = 1 - (cand.fifoRank - 1) / Math.max(1, remainingPool.length);
             const densityDiff = Math.abs(cand.densityKgPerCbm - curIdealDensity);
             const densityScore = Math.max(0, 1 - densityDiff / 380);
@@ -1674,12 +1812,11 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
             const afterWtUtil = Math.min(1.05, (curPayloadKg + fitWt) / Math.max(1, targetMaxPayloadKg));
             const utilBalanceGap = Math.abs(afterCbmUtil - afterWtUtil);
             const swBal = Math.max(0, Math.min(1, Number(options.spaceWeightBalance ?? 0.5)));
-            const wSpace = 0.85 - swBal * 0.45; // 0 -> 0.85 space, 0.5 -> 0.625, 1 -> 0.40
-            const wWt = 0.40 + swBal * 0.45;    // 0 -> 0.40 wt,    0.5 -> 0.625, 1 -> 0.85
+            const wSpace = 0.85 - swBal * 0.45;
+            const wWt = 0.40 + swBal * 0.45;
             const jointUtilGain =
               (fitCbm / Math.max(1, targetCbm - curCbm)) * wSpace +
               (fitWt / Math.max(400, targetMaxPayloadKg - curPayloadKg)) * wWt;
-            // Reward items that advance whichever dimension (Space OR Weight) is currently lagging behind
             const cbmUrgencyBonus =
               cbmRemainingRatio > wtRemainingRatio + 0.08 && cand.densityKgPerCbm < curIdealDensity
                 ? 0.26 * (1.2 - swBal * 0.4)
@@ -1694,7 +1831,6 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
               cbmUrgencyBonus +
               wtUrgencyBonus;
 
-            // Guard against exhausting weight ceiling way too early when space is still mostly empty in Pass 1
             const prematureWeightExhaustionPenalty =
               pass === 1 && curPayloadKg + fitWt > targetMaxPayloadKg * 0.94 && curCbm + fitCbm < targetCbm * 0.72
                 ? -0.55
@@ -1703,10 +1839,23 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
               curPayloadKg + fitWt > targetMaxPayloadKg
                 ? -0.45
                 : prematureWeightExhaustionPenalty;
-            const recentRepeatPenalty = cand.inLastPlanRecently && cand.isRisky ? -0.22 : 0;
+            const recentRepeatPenalty = cand.inLastPlanRecently && cand.isRisky ? -0.14 : 0;
             const partialCarryBonus = cand.isAlreadyPartial ? 0.14 : 0;
-            const riskPriorityBias = cand.isRisky ? (maxRiskyCbmRatio - 0.30) * 0.55 - 0.06 : (0.30 - maxRiskyCbmRatio) * 0.20 + 0.12;
-            const safeFillerBonus = riskPriorityBias;
+
+            // Proportional Warehouse Risk Inclusion Bonus:
+            // Pulls container risk steadily up toward equal slice of warehouse risky cargo so risky items don't get left behind!
+            const riskDeficitRatio =
+              effectiveRiskCbmCeiling > 0
+                ? Math.max(-1, (effectiveRiskCbmCeiling - curRiskyCbm) / Math.max(1, effectiveRiskCbmCeiling))
+                : 0;
+            const proportionalRiskBias = cand.isRisky
+              ? riskDeficitRatio > 0.12
+                ? 0.26 * riskDeficitRatio
+                : -0.12
+              : riskDeficitRatio <= 0.12
+              ? 0.18
+              : 0.04;
+
             const cbmBonus = Math.min(0.25, fitCbm / 25);
 
             const rlBonus = computeRlQActionBonus(
@@ -1721,7 +1870,6 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
             );
             const gnnAff = scoreGnnSpatialAffinity(gnnModel, cand.gnnNodeKey, cand.stackingZone, chosenMeta);
 
-            // Stacking-zone phase bonus: heavy/dense floor goods early, light/bulky top filler late
             let zonePhaseBonus = 0;
             if (curCbm < 28 && (cand.stackingZone === 'FLOOR_HEAVY' || cand.stackingZone === 'LOWER_DENSE')) {
               zonePhaseBonus = 0.12;
@@ -1729,39 +1877,30 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
               zonePhaseBonus = 0.12;
             }
 
-            // Priority 3 (Minimized Customs Clearance Risk) & Priority 4 (Fast-Moving Customer Experience)
-            const clearanceSafetyBonus = (1 - Math.min(1, cand.riskScore / 100)) * (maxRiskyCbmRatio < 0.35 ? 0.24 : 0.12);
+            const clearanceSafetyBonus = (1 - Math.min(1, cand.riskScore / 100)) * (effectiveClearanceRegime === 'STRICT' ? 0.22 : 0.10);
             const customerVelocityBonus = cand.customerVelocityScore * customerVelocityWeight * 0.45;
             const anomalyPenalty = cand.anomalyScore >= 50 ? -0.22 : cand.anomalyDetected ? -0.06 : 0;
 
             const mandatoryCustomerBonus = isMandatoryReceipt ? 60.0 : isMandatoryCustomer ? 50.0 : 0;
-            const diversityPenalty =
-              optProf.optionKey === 'P2' && prevChosenReceiptBoost?.has(cand.receiptId)
-                ? -0.22
-                : optProf.optionKey === 'P3' && prevChosenReceiptBoost?.has(cand.receiptId)
-                ? -0.32
-                : 0;
 
             const score =
               mandatoryCustomerBonus +
-              fifoNorm * fifoWeight * optProf.fifoMult +
+              fifoNorm * fifoWeight +
               cand.mlPredictedLoadProb * (1 - fifoWeight * 0.5) * 0.65 +
               cand.tfLoadScore * 0.25 +
               rlBonus * 0.35 +
-              (gnnAff - 0.5) * 0.25 * optProf.gnnMult +
-              densityScore * 0.28 * optProf.densityMult +
-              dualSpaceWeightScore * optProf.spaceGainMult +
-              clearanceSafetyBonus * optProf.safetyMult +
-              customerVelocityBonus * optProf.velocityMult +
+              (gnnAff - 0.5) * 0.25 +
+              densityScore * 0.28 +
+              dualSpaceWeightScore +
+              clearanceSafetyBonus +
+              customerVelocityBonus +
               zonePhaseBonus +
               partialCarryBonus +
-              safeFillerBonus +
+              proportionalRiskBias +
               cbmBonus +
               heavyPenalty +
               recentRepeatPenalty +
-              anomalyPenalty +
-              diversityPenalty +
-              optProf.prefBonus * 0.15;
+              anomalyPenalty;
 
             if (score > bestScore) {
               bestScore = score;
@@ -1894,26 +2033,76 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
 
       if (chosenItems.length === 0) continue;
 
-      if (optIdx === 0) {
-        primaryChosenItemsForSlot = chosenItems.slice();
-      }
-
       const totalCartons = chosenItems.reduce((s, it) => s + it.plannedQty, 0);
       const totalGrossWeightKg = Math.round((tareWeightKg + curPayloadKg) * 100) / 100;
-      const riskyItemCount = chosenItems.filter((it) => it.riskScore >= 60 || it.cargoType !== 'normal').length;
+
+      // Exact 4-tier breakdown (Safe / Moderate / Risky / Very Risky)
+      let planSafeCbm = 0, planModCbm = 0, planRiskyTierCbm = 0, planVrCbm = 0;
+      let planSafeCnt = 0, planModCnt = 0, planRiskyTierCnt = 0, planVrCnt = 0;
+      for (const it of chosenItems) {
+        const tier = classifyTier(it);
+        if (tier === 'VERY_RISKY') { planVrCbm += it.plannedCbm; planVrCnt++; }
+        else if (tier === 'RISKY') { planRiskyTierCbm += it.plannedCbm; planRiskyTierCnt++; }
+        else if (tier === 'MODERATE') { planModCbm += it.plannedCbm; planModCnt++; }
+        else { planSafeCbm += it.plannedCbm; planSafeCnt++; }
+      }
+      const round2 = (n: number) => Math.round(n * 100) / 100;
+      const pctOfCbm = (part: number) => (curCbm > 0 ? Math.round((part / curCbm) * 1000) / 10 : 0);
+      const pctOfItems = (cnt: number) => (chosenItems.length > 0 ? Math.round((cnt / chosenItems.length) * 1000) / 10 : 0);
+
+      const safeCbmPct = pctOfCbm(planSafeCbm);
+      const moderateCbmPct = pctOfCbm(planModCbm);
+      const riskyTierCbmPct = pctOfCbm(planRiskyTierCbm);
+      const veryRiskyCbmPct = pctOfCbm(planVrCbm);
+      const safeItemPct = pctOfItems(planSafeCnt);
+      const riskyItemCount = planRiskyTierCnt + planVrCnt;
+      const riskyItemPct = pctOfItems(riskyItemCount);
       const riskyCbmPct = curCbm > 0 ? Math.round((curRiskyCbm / curCbm) * 1000) / 10 : 0;
+      const safeVsRequiredDeltaPct = Math.round((safeCbmPct - requiredSafeCbmPct) * 10) / 10;
+
       const avgFifoAgeDays = Math.round(
         (chosenItems.reduce((s, it) => s + it.fifoAgeDays, 0) / Math.max(1, chosenItems.length)) * 10
       ) / 10;
       const cbmUtilizationPct = Math.round((curCbm / Math.max(1, targetCbm)) * 1000) / 10;
       const payloadUtilizationPct = Math.round((curPayloadKg / Math.max(1, hardMaxPayloadKg)) * 1000) / 10;
 
+      // BIS QCO / CRS / IS Compliance Aggregation
+      const bisMap = new Map<string, { ruleName: string; count: number; cbm: number; receipts: string[] }>();
+      let bisItemCount = 0;
+      let bisCbm = 0;
+      for (const it of chosenItems) {
+        const ruleStr = String(it.indiaCustomsRule || '');
+        const txtUpper = `${it.commodity || ''} ${it.english || ''} ${it.itemUse || ''} ${ruleStr}`.toUpperCase();
+        if (/BIS|QCO|CRS|IS-|IS\/IEC|TOY|FOOTWEAR|LED|SMPS|BATTERY|LITHIUM|STEEL|FMCS|WPC|CDSCO/.test(txtUpper)) {
+          bisItemCount++;
+          bisCbm += it.plannedCbm;
+          const shortRule = ruleStr.includes('India ') ? ruleStr.split('—')[0].trim() : `${it.itemUse || 'Cargo'} BIS / QCO Check`;
+          const curEntry = bisMap.get(shortRule) || { ruleName: shortRule, count: 0, cbm: 0, receipts: [] };
+          curEntry.count++;
+          curEntry.cbm = round2(curEntry.cbm + it.plannedCbm);
+          if (curEntry.receipts.length < 8) curEntry.receipts.push(`#${it.receipt}`);
+          bisMap.set(shortRule, curEntry);
+        }
+      }
+      const bisChecklist: string[] = [
+        bisMap.size > 0
+          ? `Verified ${bisItemCount} BIS/QCO/CDSCO item entries (${round2(bisCbm)} m³, ${pctOfCbm(bisCbm)}% of load) with pre-shipment split safety.`
+          : 'Zero BIS QCO/CRS regulated SKUs in this container — standard CBIC general cargo verification applies.',
+        curBatteryCount > 0
+          ? 'Lithium / Battery DG Check: Confirm UN38.3 certificate, IS-16046 SoC <= 30%, and IMDG carrier declaration before gate-in.'
+          : 'No hazardous battery / UN3480 segregation blocks.',
+        curCopyCount > 0
+          ? 'IPR / Copy Protection: Ensure brand authorization or plain unbranded inner packaging per ICEGATE IPR Rules 2007.'
+          : 'Zero brand/IPR copy exposure — safe against Customs Section 11 hold.',
+        `Seasonal Regime (${curMonthProfile.monthLabel} ${effectiveClearanceRegime}): Warehouse Safe Mix ${Math.round((initPoolStats.safeCbm / Math.max(0.1, initPoolStats.totalCbm)) * 1000) / 10}% → Container Req Safe ${requiredSafeCbmPct}% vs Actual Safe ${safeCbmPct}%.`,
+      ];
+
       // Customs compliance report for this container
       const indiaRulesTriggered = Array.from(
-        new Set(chosenItems.filter((i) => i.riskScore >= 60 || i.cargoType !== 'normal').map((i) => i.indiaCustomsRule))
+        new Set(chosenItems.filter((i) => i.riskScore >= 35 || i.cargoType !== 'normal').map((i) => i.indiaCustomsRule))
       );
       const chinaRulesTriggered = Array.from(
-        new Set(chosenItems.filter((i) => i.riskScore >= 60 || i.cargoType !== 'normal').map((i) => i.chinaCustomsRule))
+        new Set(chosenItems.filter((i) => i.riskScore >= 35 || i.cargoType !== 'normal').map((i) => i.chinaCustomsRule))
       );
 
       const warnings: string[] = [];
@@ -1925,8 +2114,8 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
       if (totalGrossWeightKg > maxGrossWeightKg) {
         warnings.push(`Gross weight ${totalGrossWeightKg.toLocaleString()} kg exceeds ${maxGrossWeightKg.toLocaleString()} kg road/port limit.`);
       }
-      if (riskyCbmPct > 35) {
-        warnings.push(`Risky cargo CBM (${riskyCbmPct}%) is high; consider adding more normal filler goods.`);
+      if (riskyCbmPct > Math.max(38, Math.round(effectiveRiskRatio * 100) + 5)) {
+        warnings.push(`Risky cargo CBM (${riskyCbmPct}%) exceeds proportional container share; consider more normal filler goods.`);
       }
       if (chosenItems.some((i) => i.dateAnomaly)) {
         warnings.push('One or more items have placeholder receipt dates (e.g., 1999-12-31) — verify warehouse arrival date.');
@@ -1934,12 +2123,13 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
       if (newsAlertActive) {
         recommendations.push('Active maritime/customs trade news detected — verify BIS/RMS documentation before sealing.');
       }
+      recommendations.push(
+        `Proportional Risk Allocation: Container holds ${safeCbmPct}% Safe (${moderateCbmPct}% Moderate, ${riskyTierCbmPct}% Risky, ${veryRiskyCbmPct}% Very Risky) vs Warehouse-Adjusted Target ${requiredSafeCbmPct}% Safe.`
+      );
       if (curCustomCount > 0 || curCopyCount > 0 || curBatteryCount > 0) {
         recommendations.push(
-          `Risky goods loaded partly (${curCustomCount} custom, ${curCopyCount} copy, ${curBatteryCount} battery) mixed with ${Math.round(100 - riskyCbmPct)}% normal filler cargo for smooth India/China clearance.`
+          `Risky items evenly distributed (${curCustomCount} custom, ${curCopyCount} copy, ${curBatteryCount} battery) alongside ${round2(planSafeCbm + planModCbm)} m³ safe/moderate cargo so warehouse risky stock clears smoothly without piling up.`
         );
-      } else {
-        recommendations.push('100% low-risk general cargo mix — ideal for Green Channel India customs clearance.');
       }
 
       const complianceScore = Math.max(
@@ -1948,10 +2138,10 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
           100,
           Math.round(
             100 -
-              Math.max(0, riskyCbmPct - 25) * 0.8 -
+              Math.max(0, riskyCbmPct - Math.max(25, Math.round(effectiveRiskRatio * 100))) * 0.8 -
               (curPayloadKg > hardMaxPayloadKg ? 20 : 0) -
-              (curBatteryCount > 1 ? 15 : 0) -
-              (curCopyCount > 2 ? 12 : 0)
+              (curBatteryCount > 2 ? 15 : 0) -
+              (curCopyCount > 3 ? 12 : 0)
           )
         )
       );
@@ -1973,9 +2163,8 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
         }));
 
       const prefix = groupKey === 'YIWU_GROUP' ? 'ML-YW' : groupKey === 'GUANGZHOU_GROUP' ? 'ML-GZ' : 'ML-CN';
-      const suggestedPlanAlias = `${prefix}-${String(existingSeqCount + seq).padStart(2, '0')}-${optProf.optionKey}`;
+      const suggestedPlanAlias = `${prefix}-${String(existingSeqCount + seq).padStart(2, '0')}`;
 
-      // Anomaly, RL Policy, and 3D Stacking / GNN Spatial Summaries
       const flaggedItems = chosenItems
         .filter((i) => i.anomalyDetected)
         .map((i) => ({
@@ -2008,16 +2197,19 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
           100
       ) / 100;
 
+      const whPct = (part: number) =>
+        initPoolStats.totalCbm > 0 ? Math.round((part / initPoolStats.totalCbm) * 1000) / 10 : 0;
+
       const savedDoc = await LoadingPlanPrediction.create({
         predictionBatchId: batchId,
         warehouseGroup: groupKey,
         warehouses: Array.from(new Set(chosenItems.map((i) => i.warehouse))),
         suggestedPlanAlias,
-        planSequence: (seq - 1) * optionProfiles.length + optIdx + 1,
+        planSequence: seq,
         containerSlot: seq,
-        containerSlotLabel: `C${seq}`,
-        optionKey: optProf.optionKey,
-        optionStrategyLabel: optProf.optionStrategyLabel,
+        containerSlotLabel: `P${seq}`,
+        optionKey: `P${seq}`,
+        optionStrategyLabel: `Container P${seq} • ${effectiveClearanceRegime} Clearance + Proportional Risk ML`,
         status: 'Predicted',
         createdBy: options.createdBy || 'admin',
         modelVersion: modelState.modelVersion || 'lp-sklearn-rl-nlp-cluster-v3.0',
@@ -2042,6 +2234,22 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
           riskyCbm: curRiskyCbm,
           riskyCbmPct,
           riskyItemCount,
+          riskyItemPct,
+          safeCbm: round2(planSafeCbm),
+          safeCbmPct,
+          safeItemCount: planSafeCnt,
+          safeItemPct,
+          requiredSafeCbmPct,
+          safeVsRequiredDeltaPct,
+          moderateItemCount: planModCnt,
+          moderateCbm: round2(planModCbm),
+          moderateCbmPct,
+          riskyTierItemCount: planRiskyTierCnt,
+          riskyTierCbm: round2(planRiskyTierCbm),
+          riskyTierCbmPct,
+          veryRiskyItemCount: planVrCnt,
+          veryRiskyCbm: round2(planVrCbm),
+          veryRiskyCbmPct,
           customCount: curCustomCount,
           copyCount: curCopyCount,
           batteryCount: curBatteryCount,
@@ -2051,12 +2259,48 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
           densityKgPerCbm: curCbm > 0 ? Math.round((curPayloadKg / curCbm) * 10) / 10 : 0,
           complianceScore,
         },
+        warehouseRiskAssessment: {
+          warehouseTotalCbm: initPoolStats.totalCbm,
+          warehouseTotalItems: initPoolStats.totalItems,
+          warehouseSafeCbm: initPoolStats.safeCbm,
+          warehouseSafeCbmPct: whPct(initPoolStats.safeCbm),
+          warehouseSafeItemCount: initPoolStats.safeCnt,
+          warehouseSafeItemPct: initPoolStats.totalItems > 0 ? Math.round((initPoolStats.safeCnt / initPoolStats.totalItems) * 1000) / 10 : 0,
+          warehouseModerateCbm: initPoolStats.modCbm,
+          warehouseModerateCbmPct: whPct(initPoolStats.modCbm),
+          warehouseModerateCount: initPoolStats.modCnt,
+          warehouseRiskyCbm: initPoolStats.riskyCbm,
+          warehouseRiskyCbmPct: whPct(initPoolStats.riskyCbm),
+          warehouseRiskyCount: initPoolStats.riskyCnt,
+          warehouseVeryRiskyCbm: initPoolStats.vrCbm,
+          warehouseVeryRiskyCbmPct: whPct(initPoolStats.vrCbm),
+          warehouseVeryRiskyCount: initPoolStats.vrCnt,
+          requiredSafeCbmPct,
+          targetContainerRiskyCbmPct: Math.round(effectiveRiskRatio * 1000) / 10,
+          evenSlotRiskyCbmBudget: round2(effectiveRiskCbmCeiling),
+          monthlyClearanceRegime: effectiveClearanceRegime,
+          monthNumber: currentMonth,
+          monthLabel: curMonthProfile.monthLabel || monthNames[currentMonth - 1],
+          avgTransitDays: curMonthProfile.avgTransitDays,
+          globalAvgTransitDays: mProfiles.globalAvgTransitDays,
+          historicalMonthRiskyPct: curMonthProfile.avgRiskyCbmPct,
+          newsAlertActive,
+          riskAdjustmentPct: Math.round(seasonalRiskDelta * 1000) / 10,
+          rationale: `Warehouse pool is ${whPct(initPoolStats.safeCbm)}% Safe / ${whPct(initPoolStats.modCbm)}% Moderate / ${whPct(initPoolStats.riskyCbm)}% Risky / ${whPct(initPoolStats.vrCbm)}% Very Risky. ${curMonthProfile.monthLabel} clearance regime is ${effectiveClearanceRegime} (${seasonalRiskDelta >= 0 ? '+' : ''}${Math.round(seasonalRiskDelta * 100)}% risk shift) → allocating ~${round2(effectiveRiskCbmCeiling)} m³ risky budget evenly across ${groupContainersCount} container(s).`,
+        },
+        bisRequirementsSummary: {
+          bisItemCount,
+          bisCbm: round2(bisCbm),
+          bisCbmPct: pctOfCbm(bisCbm),
+          qcoCategories: Array.from(bisMap.values()),
+          checklist: bisChecklist,
+        },
         items: chosenItems,
         deferredItemsSummary: deferredSummary,
         customsComplianceReport: {
           passed: warnings.length === 0 && complianceScore >= 75,
-          indiaRiskLevel: curBatteryCount > 0 || curCopyCount > 1 || riskyCbmPct > 32 ? 'HIGH' : riskyCbmPct > 15 ? 'MEDIUM' : 'LOW',
-          chinaRiskLevel: curBatteryCount > 0 || curCopyCount > 1 ? 'MEDIUM' : 'LOW',
+          indiaRiskLevel: curBatteryCount > 1 || curCopyCount > 2 || riskyCbmPct > 38 ? 'HIGH' : riskyCbmPct > 18 ? 'MEDIUM' : 'LOW',
+          chinaRiskLevel: curBatteryCount > 1 || curCopyCount > 2 ? 'MEDIUM' : 'LOW',
           indiaRulesTriggered,
           chinaRulesTriggered,
           warnings,
@@ -2091,13 +2335,12 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
         },
       });
 
-        generatedPlans.push(savedDoc.toObject());
-      }
+      generatedPlans.push(savedDoc.toObject());
 
-      // Subtract primary P1 items from group pool before planning the next container slot (C2, C3, ...)
-      if (primaryChosenItemsForSlot.length > 0) {
+      // Subtract loaded items from group pool so P2, P3... advance sequentially with even proportional risk!
+      if (chosenItems.length > 0) {
         const consumedByRecId = new Map<string, { qty: number; cbm: number; wt: number }>();
-        for (const ci of primaryChosenItemsForSlot) {
+        for (const ci of chosenItems) {
           const prev = consumedByRecId.get(ci.receiptId);
           if (prev) {
             prev.qty += ci.plannedQty;
