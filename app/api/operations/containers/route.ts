@@ -9,6 +9,7 @@ import { computeContainerStatus } from '@/lib/containerStatus';
 import { evaluateItemCustomsRisk, FORTY_FT_SPECS } from '@/lib/customsRulesEngine';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 function calculateDaysRemaining(dateStr?: string | null): number | null {
   if (!dateStr || dateStr === 'N/A' || dateStr === 'Pending' || dateStr === '—') {
@@ -104,70 +105,68 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // Default: Fetch all containers with full fleet metrics & remarks
-    const storedContainers = await Container.find({})
-      .sort({ container: 1 })
-      .lean();
+    // Fetch containers, shipment aggregates & warehouse receipt metadata in parallel to cut Vercel cold-start latency
+    const [storedContainers, distinctShipmentContainers, whReceiptMetaDocs] = await Promise.all([
+      Container.find({}).sort({ container: 1 }).lean(),
+      Shipment.aggregate([
+        {
+          $match: {
+            container: { $exists: true, $nin: ['', 'Default', null] },
+          },
+        },
+        {
+          $group: {
+            _id: '$container',
+            items: {
+              $push: {
+                receipt: '$receipt',
+                quantity: '$quantity',
+                weight: '$weight',
+                volume: '$volume',
+                commodity: '$commodity',
+                english: '$english',
+                chinese: '$chinese',
+                party: '$party',
+                type: '$type',
+                warehouse: '$warehouse',
+                remarks: '$remarks',
+                notes: '$notes',
+                salesRemarks: '$salesRemarks',
+                packaging: '$packaging',
+                mainMarka: '$mainMarka',
+                subMarka: '$subMarka',
+                isLabblerGoods: '$isLabblerGoods',
+              },
+            },
+            shippedFrom: { $first: '$shippedFrom' },
+            shippedTo: { $first: '$shippedTo' },
+            currentLocation: { $first: '$currentLocation' },
+            startDate: { $first: '$startDate' },
+            destinationDate: { $first: '$destinationDate' },
+            eta: { $first: '$eta' },
+            rawEta: { $first: '$rawEta' },
+            status: { $first: '$status' },
+            vesselName: { $first: '$vesselName' },
+            voyageNumber: { $first: '$voyageNumber' },
+            containerRemarks: { $first: '$containerRemarks' },
+            shipmentCount: { $sum: 1 },
+          },
+        },
+        { $sort: { _id: 1 } },
+      ]),
+      WarehouseReceipt.find(
+        {},
+        { receipt: 1, type: 1, remarks: 1, salesRemarks: 1, notes: 1, isLabblerGoods: 1 }
+      ).lean() as Promise<any[]>,
+    ]);
 
     const containerMap = new Map<string, any>();
-    for (const c of storedContainers) {
+    for (const c of storedContainers as any[]) {
       containerMap.set(c.container.toUpperCase(), c);
     }
 
-    // Aggregate cargo metrics from Shipment
-    const distinctShipmentContainers = await Shipment.aggregate([
-      {
-        $match: {
-          container: { $exists: true, $nin: ['', 'Default', null] },
-        },
-      },
-      {
-        $group: {
-          _id: '$container',
-          items: {
-            $push: {
-              receipt: '$receipt',
-              quantity: '$quantity',
-              weight: '$weight',
-              volume: '$volume',
-              commodity: '$commodity',
-              english: '$english',
-              chinese: '$chinese',
-              party: '$party',
-              type: '$type',
-              warehouse: '$warehouse',
-              remarks: '$remarks',
-              notes: '$notes',
-              salesRemarks: '$salesRemarks',
-              packaging: '$packaging',
-              mainMarka: '$mainMarka',
-              subMarka: '$subMarka',
-              isLabblerGoods: '$isLabblerGoods',
-            },
-          },
-          shippedFrom: { $first: '$shippedFrom' },
-          shippedTo: { $first: '$shippedTo' },
-          currentLocation: { $first: '$currentLocation' },
-          startDate: { $first: '$startDate' },
-          destinationDate: { $first: '$destinationDate' },
-          eta: { $first: '$eta' },
-          rawEta: { $first: '$rawEta' },
-          status: { $first: '$status' },
-          vesselName: { $first: '$vesselName' },
-          voyageNumber: { $first: '$voyageNumber' },
-          containerRemarks: { $first: '$containerRemarks' },
-          shipmentCount: { $sum: 1 },
-        },
-      },
-      { $sort: { _id: 1 } },
-    ]);
-
-    const whReceiptMetaDocs: any[] = await WarehouseReceipt.find(
-      {},
-      { receipt: 1, type: 1, remarks: 1, salesRemarks: 1, notes: 1, isLabblerGoods: 1 }
-    ).lean();
     const whMetaMap = new Map<string, any>();
-    for (const w of whReceiptMetaDocs) {
+    for (const w of whReceiptMetaDocs as any[]) {
       if (w.receipt) {
         whMetaMap.set(String(w.receipt).toLowerCase().trim(), w);
       }
