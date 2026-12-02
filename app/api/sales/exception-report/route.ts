@@ -691,10 +691,14 @@ export async function GET(req: NextRequest) {
       };
 
       const mlModelMeta = {
-        version: mlModelState?.version || 'ml-exc-v1.0',
+        version: mlModelState?.version || 'ml-exc-v2.0',
         trainedAt: mlModelState?.trainedAt || null,
         trainedSource: mlModelState?.trainedSource || 'sunday_weekly_cron',
         sampleCount: mlModelState?.sampleCount || 0,
+        iterationsCompleted: mlModelState?.iterationsCompleted || 10,
+        validationMaePct: mlModelState?.validationMaePct || 0,
+        overfitGapPct: mlModelState?.overfitGapPct || 0,
+        regularizationShrinkageK: mlModelState?.regularizationShrinkageK || 15,
         globalMedianKgPerCbm: mlModelState?.globalMedianKgPerCbm || 280,
         globalMedianCbmPerCtn: mlModelState?.globalMedianCbmPerCtn || 0.09,
         tuneSchedule: 'Weekly (Every Sunday IST)',

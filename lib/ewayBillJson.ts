@@ -112,7 +112,9 @@ export function extractPincode(address?: string, fallback: number = 110006): num
 }
 
 /**
- * Official NIC E-Way Bill Standard UQC Unit Codes & Custom Unit -> 'OTH' Normalizer
+ * Official NIC E-Way Bill Standard UQC Unit Codes & Spelling-Similarity UQC Matcher
+ * Matches typed unit against standard UQCs & aliases via exact/prefix/Levenshtein distance;
+ * ONLY falls back to 'OTH' (Others) when no close spelling match exists.
  */
 export const NIC_STANDARD_UQCS = new Set([
   'BAG', 'BAL', 'BDL', 'BKL', 'BOU', 'BOX', 'BTL', 'BUN', 'CAN', 'CBM',
@@ -122,25 +124,134 @@ export const NIC_STANDARD_UQCS = new Set([
   'THD', 'TON', 'TUB', 'UGS', 'UNT', 'YDS',
 ]);
 
+const NIC_UQC_ALIASES: Record<string, string[]> = {
+  BAG: ['BAG', 'BAGS', 'SACK', 'SACKS', 'BORI', 'BORIYA'],
+  BAL: ['BAL', 'BALE', 'BALES', 'GATHRI'],
+  BDL: ['BDL', 'BUNDLE', 'BUNDLES', 'BUNDL'],
+  BOX: ['BOX', 'BOXES', 'BX', 'BOKS', 'PETI'],
+  BTL: ['BTL', 'BOTTLE', 'BOTTLES', 'BOTL'],
+  BUN: ['BUN', 'BUNCH', 'BUNCHES'],
+  CAN: ['CAN', 'CANS', 'JERRYCAN'],
+  CBM: ['CBM', 'M3', 'CUBICMETER', 'CUBICMETRE'],
+  CCM: ['CCM', 'CC'],
+  CMS: ['CM', 'CMS', 'CENTIMETER', 'CENTIMETRE'],
+  CTN: ['CTN', 'CTNS', 'CARTON', 'CARTONS', 'CARTN', 'CARTOON', 'CRTN'],
+  DOZ: ['DOZ', 'DOZEN', 'DOZENS', 'DZ', 'DARJAN'],
+  DRM: ['DRM', 'DRUM', 'DRUMS', 'BARREL', 'BARRELS'],
+  GMS: ['GM', 'GMS', 'GRAM', 'GRAMS', 'GRAMME'],
+  GRS: ['GRS', 'GROSS'],
+  KGS: ['KG', 'KGS', 'KILO', 'KILOS', 'KILOGRAM', 'KILOGRAMS', 'KILOGRAMME'],
+  LTR: ['LTR', 'LTRS', 'LITER', 'LITERS', 'LITRE', 'LITRES'],
+  MLT: ['ML', 'MLT', 'MILLILITER', 'MILLILITRE'],
+  MTR: ['MTR', 'MTRS', 'METER', 'METERS', 'METRE', 'METRES'],
+  MTS: ['MT', 'MTS', 'METRICTON', 'TONNE', 'TONNES'],
+  NOS: ['NO', 'NOS', 'NUMBER', 'NUMBERS', 'NUM', 'QTY'],
+  PAC: ['PAC', 'PACK', 'PACKS', 'PACKING'],
+  PCS: ['PC', 'PCS', 'PIECE', 'PIECES', 'PEICE', 'PEICES', 'PICE', 'PIC', 'PICS'],
+  PKT: ['PKT', 'PKTS', 'PACKET', 'PACKETS', 'PAKCET', 'POUCH', 'POUCHES'],
+  PRS: ['PR', 'PRS', 'PAIR', 'PAIRS', 'JODI'],
+  QTL: ['QTL', 'QTLS', 'QUINTAL', 'QUINTALS', 'KWINTAL'],
+  ROL: ['ROL', 'ROLS', 'ROLL', 'ROLLS', 'ROOL', 'ROLE', 'ROLES'],
+  SET: ['SET', 'SETS'],
+  SQF: ['SQF', 'SQFT', 'SQUAREFEET', 'SQUAREFOOT'],
+  SQM: ['SQM', 'SQMT', 'SQUAREMETER', 'SQUAREMETRE'],
+  TBS: ['TBS', 'TAB', 'TABS', 'TABLET', 'TABLETS'],
+  THD: ['THD', 'THOUSAND'],
+  TON: ['TON', 'TONS'],
+  TUB: ['TUB', 'TUBE', 'TUBES', 'TYRE', 'PIPE'],
+  UNT: ['UNT', 'UNIT', 'UNITS'],
+  YDS: ['YD', 'YDS', 'YARD', 'YARDS', 'GAZ'],
+};
+
+function levenshteinDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = i - 1;
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j];
+      if (a[i - 1] === b[j - 1]) {
+        dp[j] = prev;
+      } else {
+        dp[j] = 1 + Math.min(prev, dp[j], dp[j - 1]);
+      }
+      prev = temp;
+    }
+  }
+  return dp[n];
+}
+
+export function matchCustomUnitToNicUqc(rawUnit?: string): {
+  uqc: string;
+  matchedBy: 'exact' | 'alias' | 'spelling' | 'other';
+  matchedToken?: string;
+} {
+  const clean = String(rawUnit || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!clean) return { uqc: 'PCS', matchedBy: 'exact', matchedToken: 'PCS' };
+
+  if (NIC_STANDARD_UQCS.has(clean)) {
+    return { uqc: clean, matchedBy: 'exact', matchedToken: clean };
+  }
+
+  // Exact alias check
+  for (const [uqc, aliases] of Object.entries(NIC_UQC_ALIASES)) {
+    if (aliases.includes(clean)) {
+      return { uqc, matchedBy: 'alias', matchedToken: clean };
+    }
+  }
+
+  // Substring / prefix match for multi-word units (e.g. "PLASTIC ROLLS" -> ROL)
+  if (clean.length >= 4) {
+    for (const [uqc, aliases] of Object.entries(NIC_UQC_ALIASES)) {
+      for (const alias of aliases) {
+        if (alias.length >= 3 && (clean.includes(alias) || (clean.length >= 4 && alias.startsWith(clean)))) {
+          return { uqc, matchedBy: 'alias', matchedToken: alias };
+        }
+      }
+    }
+  }
+
+  // Spelling similarity (Levenshtein distance)
+  let bestUqc = 'OTH';
+  let bestDist = Infinity;
+  let bestRatio = Infinity;
+  let bestAlias = '';
+
+  for (const [uqc, aliases] of Object.entries(NIC_UQC_ALIASES)) {
+    for (const alias of aliases) {
+      if (Math.abs(clean.length - alias.length) > 2) continue;
+      const dist = levenshteinDistance(clean, alias);
+      const maxLen = Math.max(clean.length, alias.length);
+      const ratio = dist / maxLen;
+      const maxAllowed = maxLen <= 3 ? 1 : maxLen <= 6 ? 2 : 2;
+      if (dist <= maxAllowed && (ratio < bestRatio || (ratio === bestRatio && dist < bestDist))) {
+        bestDist = dist;
+        bestRatio = ratio;
+        bestUqc = uqc;
+        bestAlias = alias;
+      }
+    }
+  }
+
+  if (bestUqc !== 'OTH' && bestRatio <= 0.45) {
+    return { uqc: bestUqc, matchedBy: 'spelling', matchedToken: bestAlias };
+  }
+
+  return { uqc: 'OTH', matchedBy: 'other' };
+}
+
 export function normalizeNicUqcUnit(rawUnit?: string, mappedUqc?: string): string {
   const override = String(mappedUqc || '').trim().toUpperCase();
-  if (override && NIC_STANDARD_UQCS.has(override)) {
+  if (override && override !== 'OTH' && NIC_STANDARD_UQCS.has(override)) {
     return override;
   }
-  const u = String(rawUnit || '').trim().toUpperCase();
-  if (!u) return 'PCS';
-  if (u === 'KG' || u.includes('KILO')) return 'KGS';
-  if (u.includes('CARTON') || u === 'CTN' || u === 'CTNS') return 'CTN';
-  if (u === 'PC' || u.includes('PIECE')) return 'PCS';
-  if (u === 'PKT' || u.includes('PACKET')) return 'PKT';
-  if (u === 'ROL' || u.includes('ROLL')) return 'ROL';
-  if (u === 'BDL' || u.includes('BUNDLE')) return 'BDL';
-  if (u === 'BOX' || u === 'BOXES') return 'BOX';
-  if (u === 'BAG' || u === 'BAGS') return 'BAG';
-  if (u === 'SET' || u === 'SETS') return 'SET';
-  if (u === 'PAIR' || u === 'PAIRS') return 'PRS';
-  if (u === 'NO' || u === 'NOS' || u === 'NUMBER') return 'NOS';
-  if (NIC_STANDARD_UQCS.has(u)) return u;
+  const matched = matchCustomUnitToNicUqc(rawUnit);
+  if (matched.uqc !== 'OTH') return matched.uqc;
+  if (override && NIC_STANDARD_UQCS.has(override)) return override;
   return 'OTH';
 }
 

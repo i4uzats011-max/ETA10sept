@@ -57,7 +57,7 @@ import ChangePasswordModal from '@/components/ChangePasswordModal';
 import ContainerDeliveryModal from '@/components/ContainerDeliveryModal';
 import EWayBillGeneratorModal from '@/components/EWayBillGeneratorModal';
 import { generateBillPDF, generateEWayBillPDF, generateBothBillAndEWayPDF } from '@/lib/billPdf';
-import { downloadEWayBillJson } from '@/lib/ewayBillJson';
+import { downloadEWayBillJson, matchCustomUnitToNicUqc } from '@/lib/ewayBillJson';
 import { INDIAN_STATES, getStateCode, getStateName, getStateCodeByName, getStateByGstinOrCode, detectStateFromAddress } from '@/lib/states';
 import { inferHsnByItemName, findHsnSuggestions, MASTER_HSN_CATALOG } from '@/lib/hsnCatalog';
 import { translateToEnglish } from '@/lib/translate';
@@ -5760,38 +5760,54 @@ export default function BillerPortalPage() {
                       </div>
 
                       {isCustomUnit && (
-                        <div className="mt-1.5 grid grid-cols-2 gap-1.5">
-                          <input
-                            type="text"
-                            maxLength={12}
-                            value={customUnitName}
-                            onChange={(e) => {
-                              const val = e.target.value.toUpperCase();
-                              setCustomUnitName(val);
-                              setLineUnit(val.trim() || 'OTH');
-                            }}
-                            placeholder="Unit e.g. ROLL, BAG"
-                            className="px-2 py-1.5 bg-slate-900 border border-amber-500/60 rounded-lg text-[11px] text-amber-200 font-bold uppercase focus:outline-none focus:ring-1 focus:ring-amber-400"
-                          />
-                          <select
-                            value={ewayUnitMap}
-                            onChange={(e) => setEwayUnitMap(e.target.value)}
-                            title="NIC E-Way Bill Standard UQC (defaults to OTH - Others)"
-                            className="px-1.5 py-1.5 bg-slate-900 border border-cyan-500/50 rounded-lg text-[10px] text-cyan-200 font-bold focus:outline-none"
-                          >
-                            <option value="OTH">E-Way: OTH (Others)</option>
-                            <option value="PCS">E-Way: PCS</option>
-                            <option value="KGS">E-Way: KGS</option>
-                            <option value="CTN">E-Way: CTN</option>
-                            <option value="NOS">E-Way: NOS</option>
-                            <option value="BOX">E-Way: BOX</option>
-                            <option value="BAG">E-Way: BAG</option>
-                            <option value="SET">E-Way: SET</option>
-                            <option value="PKT">E-Way: PKT</option>
-                            <option value="MTR">E-Way: MTR</option>
-                            <option value="LTR">E-Way: LTR</option>
-                            <option value="ROL">E-Way: ROL</option>
-                          </select>
+                        <div className="mt-1.5 space-y-1">
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <input
+                              type="text"
+                              maxLength={14}
+                              value={customUnitName}
+                              onChange={(e) => {
+                                const val = e.target.value.toUpperCase();
+                                setCustomUnitName(val);
+                                setLineUnit(val.trim() || 'OTH');
+                                const autoMatched = matchCustomUnitToNicUqc(val);
+                                setEwayUnitMap(autoMatched.uqc);
+                              }}
+                              placeholder="Type e.g. ROLL, BAG, BOX"
+                              className="px-2 py-1.5 bg-slate-900 border border-amber-500/60 rounded-lg text-[11px] text-amber-200 font-bold uppercase focus:outline-none focus:ring-1 focus:ring-amber-400"
+                            />
+                            <select
+                              value={ewayUnitMap}
+                              onChange={(e) => setEwayUnitMap(e.target.value)}
+                              title="Matched NIC E-Way Bill UQC (auto-matches similar spelling first; OTH only if no match)"
+                              className="px-1.5 py-1.5 bg-slate-900 border border-cyan-500/50 rounded-lg text-[10px] text-cyan-200 font-bold focus:outline-none"
+                            >
+                              <option value="OTH">E-Way: OTH (Others)</option>
+                              <option value="ROL">E-Way: ROL (Rolls)</option>
+                              <option value="BAG">E-Way: BAG (Bags)</option>
+                              <option value="BOX">E-Way: BOX (Boxes)</option>
+                              <option value="PKT">E-Way: PKT (Packets)</option>
+                              <option value="BDL">E-Way: BDL (Bundles)</option>
+                              <option value="SET">E-Way: SET (Sets)</option>
+                              <option value="PRS">E-Way: PRS (Pairs)</option>
+                              <option value="DOZ">E-Way: DOZ (Dozens)</option>
+                              <option value="MTR">E-Way: MTR (Meters)</option>
+                              <option value="LTR">E-Way: LTR (Liters)</option>
+                              <option value="DRM">E-Way: DRM (Drums)</option>
+                              <option value="PCS">E-Way: PCS (Pieces)</option>
+                              <option value="KGS">E-Way: KGS (Kilograms)</option>
+                              <option value="CTN">E-Way: CTN (Cartons)</option>
+                              <option value="NOS">E-Way: NOS (Numbers)</option>
+                              <option value="UNT">E-Way: UNT (Units)</option>
+                            </select>
+                          </div>
+                          {customUnitName.trim() && (
+                            <div className="text-[10px] text-cyan-300 font-mono">
+                              {ewayUnitMap === 'OTH'
+                                ? `No standard spelling match -> E-Way maps to OTH (Others)`
+                                : `Auto-matched spelling "${customUnitName.trim()}" -> NIC UQC: ${ewayUnitMap}`}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>

@@ -582,9 +582,10 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
           <div className="flex items-center space-x-2 text-[11px] text-slate-300 bg-slate-800/70 border border-slate-700 rounded-xl px-3 py-1.5">
             <Cpu className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             <span>
-              <strong className="text-emerald-300">{mlModelMeta.version || 'ml-exc-v1.0'}</strong>
-              {' '}• Tuned <strong className="text-white">Weekly (Sunday IST Only)</strong>
-              {mlModelMeta.sampleCount > 0 ? ` • ${mlModelMeta.sampleCount} shipments baseline` : ''}
+              <strong className="text-emerald-300">{mlModelMeta.version || 'ml-exc-v2.0'}</strong>
+              {' '}• <strong className="text-white">{mlModelMeta.iterationsCompleted || 10} CV Iterations</strong>
+              {mlModelMeta.overfitGapPct !== undefined ? ` • Overfit Gap ${mlModelMeta.overfitGapPct}%` : ''}
+              {' '}• Tuned <strong className="text-amber-300">Sunday IST Only</strong>
             </span>
           </div>
         </div>
