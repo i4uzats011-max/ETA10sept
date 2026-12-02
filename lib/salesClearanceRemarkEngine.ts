@@ -5,14 +5,35 @@ import { TradeNewsModel } from '@/lib/tradeNewsService';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
 import Shipment from '@/models/Shipment';
 import Container from '@/models/Container';
+import AiCommodityBisCache from '@/models/AiCommodityBisCache';
+import { executeDualAiCompletion } from '@/lib/dualAiService';
 
 export interface RemarkComputationContext {
   modelState?: any;
   tradeNews?: any[];
+  aiBisMap?: Map<string, any>;
+}
+
+function normalizeCommodityCacheKey(raw?: string): string {
+  return String(raw || '').trim().toUpperCase().replace(/\s+/g, ' ');
 }
 
 export type MovementClearanceStatus = 'Movement Allowed' | 'Movement Restricted' | 'Movement Not Allowed';
 export type CargoLocationStatus = 'Goods Delivered' | 'In Container (Not Delivered)' | 'In Warehouse';
+
+export interface AiClearanceFlagDetails {
+  bisStandard: string;
+  bisFrom: string;
+  bisUntil: string;
+  riskReasons: string[];
+  movementReason: string;
+  chinaRule: string;
+  indiaRule: string;
+  ruleBasis: 'loading_date' | 'today_rules';
+  referenceDate: string;
+  splitNote: string;
+  aiProvider: string;
+}
 
 export interface ComputedClearanceRemark {
   remark: string;
@@ -24,6 +45,7 @@ export interface ComputedClearanceRemark {
   cargoLocationStatus: CargoLocationStatus;
   referenceDate: string;
   dateSource: 'Loading Date' | 'Receipt Date' | 'Current Date';
+  details: AiClearanceFlagDetails;
 }
 
 function parseCleanIsoDate(raw?: string): string {
@@ -61,6 +83,7 @@ export function buildSimpleEnglishClearanceRemark(
   doc: any,
   opts: {
     isLoaded: boolean;
+    forceTodayWarehouseEvaluation?: boolean;
     loadingDate?: string;
     receiptDate?: string;
     containerName?: string;
@@ -75,17 +98,32 @@ export function buildSimpleEnglishClearanceRemark(
   const cleanReceiptDate = parseCleanIsoDate(opts.receiptDate || doc.date);
   const todayIso = new Date().toISOString().slice(0, 10);
 
+  const contNameCleanPre = String(opts.containerName || doc.container || '').trim();
+  const contStatCleanPre = String(opts.containerStatus || doc.status || '').trim();
+  const isActuallyLoadedOrDelivered =
+    !opts.forceTodayWarehouseEvaluation &&
+    (opts.isLoaded ||
+      Boolean(contNameCleanPre) ||
+      Boolean(opts.isDelivered ?? doc.isDelivered) ||
+      /^(delivered|fully loaded)$/i.test(String(doc.status || '')) ||
+      /transit|processing|delivered/i.test(contStatCleanPre));
+
+  // STRICT DATE RULE:
+  // - Loaded / Delivered items: evaluate rules as per Container Loading Date
+  // - Unloaded / In Warehouse items: evaluate rules strictly as per TODAY'S current rules
   let referenceDate = todayIso;
   let dateSource: 'Loading Date' | 'Receipt Date' | 'Current Date' = 'Current Date';
-  if (opts.isLoaded && cleanLoadingDate) {
-    referenceDate = cleanLoadingDate;
-    dateSource = 'Loading Date';
-  } else if (cleanReceiptDate) {
-    referenceDate = cleanReceiptDate;
-    dateSource = 'Receipt Date';
-  } else if (cleanLoadingDate) {
-    referenceDate = cleanLoadingDate;
-    dateSource = 'Loading Date';
+  if (isActuallyLoadedOrDelivered) {
+    if (cleanLoadingDate) {
+      referenceDate = cleanLoadingDate;
+      dateSource = 'Loading Date';
+    } else if (cleanReceiptDate) {
+      referenceDate = cleanReceiptDate;
+      dateSource = 'Receipt Date';
+    }
+  } else {
+    referenceDate = todayIso;
+    dateSource = 'Current Date';
   }
 
   const ym = getYearMonthCode(referenceDate);
@@ -118,13 +156,64 @@ export function buildSimpleEnglishClearanceRemark(
 
   const upperTxt = `${doc.commodity || ''} ${doc.english || ''} ${evalRes.itemCategory || ''} ${doc.remarks || ''} ${doc.notes || ''}`.toUpperCase();
 
+  const commKeyEn = normalizeCommodityCacheKey(doc.english || doc.commodity || '');
+  const commKeyRaw = normalizeCommodityCacheKey(doc.commodity || doc.english || '');
+  const aiEntry = opts.context?.aiBisMap?.get(commKeyEn) || opts.context?.aiBisMap?.get(commKeyRaw);
+
   // Weighted Point-by-Point factors (sorted highest weight -> lowest weight at #1, #2, #3, #4...)
   let riskScore = evalRes.riskScore;
   let bisRequired = false;
   let itemNewsCategoryHint = '';
   const weightedPoints: Array<{ weight: number; text: string }> = [];
 
-  if (/BATTERY|LITHIUM|JUMP STARTER|POWER BANK|SOLAR|CELL/.test(upperTxt) || evalRes.cargoType === 'battery') {
+  if (aiEntry && !/REPLICA|FIRST COPY/i.test(upperTxt)) {
+    const effYm = Number(aiEntry.bisEffectiveYm || 0);
+    const ruleAppliesAtRefDate = effYm <= 0 || ym >= effYm;
+    bisRequired = Boolean(aiEntry.bisRequired) && ruleAppliesAtRefDate;
+    itemNewsCategoryHint = String(aiEntry.legalRequirementCategory || '');
+
+    if (bisRequired) {
+      riskScore = Math.max(riskScore, Number(aiEntry.baseRiskPct || 66));
+      weightedPoints.push({
+        weight: 90,
+        text: `BIS Required${aiEntry.bisStandard ? ` (${aiEntry.bisStandard})` : ''} — Reason: ${aiEntry.reasonSimple || aiEntry.indiaRuleSimple}`,
+      });
+      weightedPoints.push({
+        weight: 60,
+        text: aiEntry.indiaRuleSimple || 'India Port: Valid BIS certificate & English labeling mandatory',
+      });
+      weightedPoints.push({
+        weight: 48,
+        text: aiEntry.chinaRuleSimple || chinaOriginText,
+      });
+    } else if (aiEntry.bisRequired && !ruleAppliesAtRefDate && isActuallyLoadedOrDelivered) {
+      bisRequired = false;
+      riskScore = Math.min(Number(aiEntry.baseRiskPct || 35), 34);
+      weightedPoints.push({
+        weight: 68,
+        text: `No BIS at Loading Time (${referenceDate}) — Loaded before ${aiEntry.bisStandard || 'BIS QCO'} (${Math.floor(effYm / 100)}-${String(effYm % 100).padStart(2, '0')}); Standard Invoice & HS check applied`,
+      });
+      weightedPoints.push({
+        weight: 46,
+        text: aiEntry.chinaRuleSimple || chinaOriginText,
+      });
+    } else {
+      bisRequired = false;
+      riskScore = Number(aiEntry.baseRiskPct || (aiEntry.legalRequirementCategory === 'CHEM_COSMETIC' ? 70 : 16));
+      weightedPoints.push({
+        weight: aiEntry.legalRequirementCategory === 'CHEM_COSMETIC' || aiEntry.legalRequirementCategory === 'BRAND_IPR' ? 88 : 60,
+        text: `${aiEntry.legalRequirementCategory === 'CHEM_COSMETIC' ? 'CDSCO / MSDS Rule (No BIS)' : aiEntry.legalRequirementCategory === 'BRAND_IPR' ? 'Brand / IPR Rule (No BIS)' : 'No BIS Required'} — Reason: ${aiEntry.reasonSimple || 'General non-BIS commodity'}`,
+      });
+      weightedPoints.push({
+        weight: 48,
+        text: aiEntry.indiaRuleSimple || 'India Port: Standard Invoice, Packing List & Bill of Entry',
+      });
+      weightedPoints.push({
+        weight: 42,
+        text: aiEntry.chinaRuleSimple || chinaOriginText,
+      });
+    }
+  } else if (/BATTERY|LITHIUM|JUMP STARTER|POWER BANK|SOLAR|CELL/.test(upperTxt) || evalRes.cargoType === 'battery') {
     itemNewsCategoryHint = 'BATTERY_POWER';
     bisRequired = true;
     if (ym >= 202208) {
@@ -458,14 +547,107 @@ export function buildSimpleEnglishClearanceRemark(
   const isExplicitlyBanned = /\b(VAPE|E-CIGARETTE|DRONE|UAV|LASER POINTER|COUNTERFEIT|REPLICA|FIRST COPY|WEAPON|PROHIBITED|BANNED|NARCOTIC)\b/i.test(upperTxt);
   const isHoldStatus = String(doc.salesStatus || '').toLowerCase() === 'hold';
   const movementStatus: MovementClearanceStatus =
-    isHoldStatus || isExplicitlyBanned || (evalRes.cargoType === 'battery' && finalRiskPct >= 85) || (evalRes.cargoType === 'copy' && finalRiskPct >= 82)
+    isHoldStatus ||
+    isExplicitlyBanned ||
+    aiEntry?.movementRule === 'Movement Not Allowed' ||
+    (evalRes.cargoType === 'battery' && finalRiskPct >= 85) ||
+    (evalRes.cargoType === 'copy' && finalRiskPct >= 82)
       ? 'Movement Not Allowed'
-      : bisRequired || finalRiskPct >= 35 || evalRes.cargoType !== 'normal'
+      : bisRequired || aiEntry?.movementRule === 'Movement Restricted' || finalRiskPct >= 35 || evalRes.cargoType !== 'normal'
       ? 'Movement Restricted'
       : 'Movement Allowed';
 
-  const statusTag = opts.isLoaded ? `Loaded ${referenceDate}` : `Stock ${referenceDate}`;
+  const statusTag = isActuallyLoadedOrDelivered ? `Loaded ${referenceDate} (One-Time)` : `Today Rules ${todayIso} (Daily 12AM)`;
   const bisBadge: 'BIS Required' | 'No BIS' = bisRequired ? 'BIS Required' : 'No BIS';
+
+  // Build exact BIS Effective Dates & Flag Tooltip Breakdown
+  const inferBisDates = (): { bisStandard: string; bisFrom: string; bisUntil: string } => {
+    const std = String(aiEntry?.bisStandard || '').trim();
+    const effYm = Number(aiEntry?.bisEffectiveYm || 0);
+    const fmtYm = (n: number) => (n > 200000 ? `${Math.floor(n / 100)}-${String(n % 100).padStart(2, '0')}-01` : '');
+    if (bisRequired) {
+      const derivedStd =
+        std ||
+        (itemNewsCategoryHint === 'TOYS_BIS'
+          ? 'IS 9873 (Toys QCO)'
+          : itemNewsCategoryHint === 'FOOTWEAR_BIS'
+          ? 'IS 17043 (Footwear QCO)'
+          : itemNewsCategoryHint === 'ELECTRONICS_BIS'
+          ? 'IS 62368 / CRS R-No'
+          : itemNewsCategoryHint === 'BATTERY_POWER'
+          ? 'IS 16046 (Battery QCO)'
+          : itemNewsCategoryHint === 'HARDWARE_AUTO'
+          ? 'Steel/Metal QCO'
+          : 'India BIS QCO');
+      const derivedFrom =
+        fmtYm(effYm) ||
+        (itemNewsCategoryHint === 'TOYS_BIS'
+          ? '2021-01-01'
+          : itemNewsCategoryHint === 'FOOTWEAR_BIS'
+          ? '2024-08-01'
+          : itemNewsCategoryHint === 'ELECTRONICS_BIS'
+          ? '2023-01-01'
+          : itemNewsCategoryHint === 'BATTERY_POWER'
+          ? '2022-08-01'
+          : itemNewsCategoryHint === 'HARDWARE_AUTO'
+          ? '2024-06-01'
+          : '2023-01-01');
+      return {
+        bisStandard: derivedStd,
+        bisFrom: derivedFrom,
+        bisUntil: 'Active / Currently Enforced',
+      };
+    }
+    if (aiEntry?.bisRequired && effYm > 0 && ym < effYm) {
+      return {
+        bisStandard: std || 'Pre-QCO Window',
+        bisFrom: fmtYm(effYm),
+        bisUntil: `Exempted at Loading (${referenceDate}) — Before BIS start date`,
+      };
+    }
+    if (itemNewsCategoryHint === 'TOYS_BIS' && ym < 202101) {
+      return { bisStandard: 'Toys IS-9873', bisFrom: '2021-01-01', bisUntil: `Exempted on ${referenceDate}` };
+    }
+    if (itemNewsCategoryHint === 'FOOTWEAR_BIS' && ym < 202307) {
+      return { bisStandard: 'Footwear IS-17043', bisFrom: '2023-07-01', bisUntil: `Exempted on ${referenceDate}` };
+    }
+    return {
+      bisStandard: aiEntry?.legalRequirementCategory === 'CHEM_COSMETIC' ? 'CDSCO / MSDS (No BIS)' : 'No BIS Mandatory',
+      bisFrom: 'N/A (Not under BIS QCO)',
+      bisUntil: aiEntry?.legalRequirementCategory === 'NORMAL_GENERAL' ? 'Permanent / No BIS Required' : 'Non-BIS Category',
+    };
+  };
+
+  const bisTimeline = inferBisDates();
+  const totalQtyNum = Number(doc.quantity || 0);
+  const splitNote =
+    loadedQtyNum > 0 && remQtyNum !== null && remQtyNum > 0
+      ? `Partly Loaded Receipt: ${loadedQtyNum} CTN Loaded (Container Loading Date), ${remQtyNum} CTN Remaining in Warehouse (Updated Daily 12 AM using Today Rules)`
+      : cargoLocationStatus === 'Goods Delivered'
+      ? `Delivered Cargo${contNameClean ? ` [${contNameClean}]` : ''} — Locked at Loading Date ${referenceDate}`
+      : cargoLocationStatus === 'In Container (Not Delivered)'
+      ? `Loaded in Container${contNameClean ? ` [${contNameClean}]` : ''} — Evaluated One-Time using Loading Date ${referenceDate}`
+      : `In Warehouse (${totalQtyNum || remQtyNum || 0} CTN) — Recalculated Daily at 12:00 AM using Today Rules (${todayIso})`;
+
+  const movementReason =
+    movementStatus === 'Movement Not Allowed'
+      ? isHoldStatus
+        ? 'Put on HOLD by Sales — Blocked from loading until released'
+        : 'High compliance/banned/replica/DG risk — Deferred from container loading'
+      : movementStatus === 'Movement Restricted'
+      ? bisRequired
+        ? `BIS (${bisTimeline.bisStandard}) mandatory from ${bisTimeline.bisFrom} — Load only with valid BIS / split control`
+        : 'Customs RMS / CDSCO / weight check applies — Load carefully with full packing/HS docs'
+      : 'Safe general goods with No BIS & Green Channel customs clearance — Ready for loading';
+
+  const chinaRule =
+    aiEntry?.chinaRuleSimple ||
+    weightedPoints.find((p) => /china/i.test(p.text))?.text ||
+    chinaOriginText;
+  const indiaRule =
+    aiEntry?.indiaRuleSimple ||
+    weightedPoints.find((p) => /india/i.test(p.text))?.text ||
+    'India Port: Standard Invoice, Packing List & Bill of Entry';
 
   const remark = `Risk: ${finalRiskPct}% (${riskLabel}) | ${cargoLocationStatus} | ${bisBadge} | ${movementStatus} | ${statusTag}\n${sortedPoints.join('\n')}`;
 
@@ -479,34 +661,156 @@ export function buildSimpleEnglishClearanceRemark(
     cargoLocationStatus,
     referenceDate,
     dateSource,
+    details: {
+      bisStandard: bisTimeline.bisStandard,
+      bisFrom: bisTimeline.bisFrom,
+      bisUntil: bisTimeline.bisUntil,
+      riskReasons: sortedPoints,
+      movementReason,
+      chinaRule,
+      indiaRule,
+      ruleBasis: isActuallyLoadedOrDelivered ? 'loading_date' : 'today_rules',
+      referenceDate,
+      splitNote,
+      aiProvider: aiEntry?.aiProvider || 'customs_ml_rules',
+    },
   };
 }
 
 export async function loadRemarkComputationContext(): Promise<RemarkComputationContext> {
-  const [modelState, tradeNews] = await Promise.all([
+  const [modelState, tradeNews, aiCacheDocs] = await Promise.all([
     LoadingPlanModelState.findOne({ modelKey: 'primary_loading_plan_model' }).lean().catch(() => null),
     TradeNewsModel.find({}).sort({ publishedAt: -1 }).limit(120).lean().catch(() => []),
+    AiCommodityBisCache.find({}).lean().catch(() => []),
   ]);
-  return { modelState, tradeNews };
+  const aiBisMap = new Map<string, any>();
+  for (const doc of aiCacheDocs as any[]) {
+    if (doc.commodityKey) aiBisMap.set(String(doc.commodityKey).toUpperCase(), doc);
+  }
+  return { modelState, tradeNews, aiBisMap };
 }
 
 /**
- * Populates or refreshes timeframe-aware clearance remarks across ALL WarehouseReceipts (using Receipt Date)
- * and ALL Shipments (using Loading Date), skipping manually customized non-auto Sales Head notes unless forceAll=true.
+ * Verifies any brand-new unknown commodities with AI API (Groq/Gemini) and caches them in MongoDB
+ * so new uploaded or created warehouse items always receive accurate BIS & China-India clearance rules.
+ */
+export async function ensureAiVerificationForCommodities(commodityNames: string[]): Promise<number> {
+  const uniqueKeys = new Map<string, string>();
+  for (const raw of commodityNames) {
+    const s = String(raw || '').trim();
+    if (!s || s === 'N/A' || s === '//') continue;
+    const k = normalizeCommodityCacheKey(s);
+    if (k && !uniqueKeys.has(k)) uniqueKeys.set(k, s);
+  }
+  if (uniqueKeys.size === 0) return 0;
+
+  const existing = await AiCommodityBisCache.find({
+    commodityKey: { $in: Array.from(uniqueKeys.keys()) },
+  })
+    .select('commodityKey')
+    .lean();
+  const existingSet = new Set((existing as any[]).map((e) => String(e.commodityKey)));
+  const missing = Array.from(uniqueKeys.entries())
+    .filter(([k]) => !existingSet.has(k))
+    .slice(0, 35);
+  if (missing.length === 0) return 0;
+
+  const { text, provider } = await executeDualAiCompletion({
+    systemPrompt: `You are an expert India-China Customs & BIS Compliance Officer (2024-2026 rules).
+Return ONLY a valid JSON array: [{"i":number,"b":0|1,"c":"TOY|FOOT|ELEC|BAT|CHEM|METAL|IPR|CUST|GEN","m":"A|R|N","r":10..90,"s":"short note"}]
+b=1 ONLY when India legally mandates BIS QCO/CRS on import. Generic auto/machine spare parts, bags, fabric, general tools, household plastics, cosmetics/chemicals (use c="CHEM", b=0) do NOT have BIS.`,
+    userPrompt: missing.map(([, sample], idx) => `${idx}: ${sample}`).join('\n'),
+    temperature: 0.05,
+    maxTokens: 1800,
+    actionContext: 'sales_bis_verify',
+  });
+  if (!text) return 0;
+
+  const match = text.match(/\[[\s\S]*\]/);
+  if (!match) return 0;
+  let parsed: any[] = [];
+  try {
+    parsed = JSON.parse(match[0]);
+  } catch {
+    return 0;
+  }
+
+  const catMap: Record<string, { full: string; std: string; ym: number; why: string; cn: string; inRule: string }> = {
+    TOY: { full: 'TOYS_BIS', std: 'IS 9873', ym: 202101, why: 'Toys require BIS IS-9873 test & English MRP label', cn: 'China Port: HS & carton check OK', inRule: 'India Port: Toys BIS IS-9873 & MRP label mandatory' },
+    FOOT: { full: 'FOOTWEAR_BIS', std: 'IS 17043', ym: 202408, why: 'Footwear falls under active India BIS QCO (IS-17043)', cn: 'China Port: Footwear export check OK', inRule: 'India Port: Footwear BIS IS-17043 & box label required' },
+    ELEC: { full: 'ELECTRONICS_BIS', std: 'IS 62368', ym: 202301, why: 'Electronics/LED/adapter requires BIS CRS R-Number', cn: 'China Port: Electronics declaration & battery check', inRule: 'India Port: BIS CRS R-Number (IS 62368) required' },
+    BAT: { full: 'BATTERY_POWER', std: 'IS 16046', ym: 202208, why: 'Battery/lithium requires UN38.3 DG & BIS IS-16046', cn: 'China Port: UN38.3, DG Cert & charge <=30%', inRule: 'India Port: BIS IS-16046 & IMDG DG check required' },
+    CHEM: { full: 'CHEM_COSMETIC', std: 'CDSCO/MSDS', ym: 202012, why: 'Chemical/cosmetic needs China MSDS & India CDSCO NOC (No BIS)', cn: 'China Port: MSDS safety sheet required', inRule: 'India Port: CDSCO NOC & MSDS lab check (No BIS)' },
+    METAL: { full: 'METAL_QCO', std: 'BIS Steel/Metal QCO', ym: 202406, why: 'Steel/metal QCO item checked under BIS & weight rules', cn: 'China Port: Export + SOLAS weight check', inRule: 'India Port: Check BIS Metal QCO or spare exemption' },
+    IPR: { full: 'BRAND_IPR', std: 'IPR 2007', ym: 200701, why: 'Brand/logo risks Customs IPR hold without brand letter', cn: 'China Port: Brand IP check', inRule: 'India Port: Strict Customs IPR verification (No BIS)' },
+    CUST: { full: 'CUSTOMS_SENSITIVE', std: 'RMS Check', ym: 202001, why: 'Subject to random Customs RMS HS/valuation check', cn: 'China Port: Accurate HS & packing declaration', inRule: 'India Port: RMS valuation & invoice check' },
+    GEN: { full: 'NORMAL_GENERAL', std: '', ym: 0, why: 'General goods/parts — no BIS, Brand/IPR, or DG requirement', cn: 'China Port: Standard export clearance OK', inRule: 'India Port: No BIS required — easy Green Channel clearance' },
+  };
+
+  const ops: any[] = [];
+  for (const row of parsed) {
+    const pair = missing[Number(row?.i)];
+    if (!pair) continue;
+    const [key, sample] = pair;
+    const tpl = catMap[row.c] || catMap.GEN;
+    const bisReq = Boolean(row.b === 1 || row.b === true);
+    const mv = row.m === 'N' ? 'Movement Not Allowed' : row.m === 'R' ? 'Movement Restricted' : bisReq ? 'Movement Restricted' : 'Movement Allowed';
+    ops.push({
+      updateOne: {
+        filter: { commodityKey: key },
+        update: {
+          $set: {
+            commodityKey: key,
+            sampleName: sample,
+            bisRequired: bisReq,
+            bisStandard: bisReq ? tpl.std : '',
+            bisEffectiveYm: bisReq ? tpl.ym : 0,
+            legalRequirementCategory: tpl.full,
+            movementRule: mv,
+            baseRiskPct: Math.max(8, Math.min(92, Number(row.r || (bisReq ? 68 : 16)))),
+            reasonSimple: row.s ? `${tpl.why} (${row.s})` : tpl.why,
+            chinaRuleSimple: tpl.cn,
+            indiaRuleSimple: tpl.inRule,
+            aiProvider: provider,
+            verifiedAt: new Date(),
+          },
+        },
+        upsert: true,
+      },
+    });
+  }
+  if (ops.length > 0) {
+    await AiCommodityBisCache.bulkWrite(ops, { ordered: false }).catch(() => null);
+  }
+  return ops.length;
+}
+
+/**
+ * Populates or refreshes timeframe-aware clearance remarks & interactive flag details across WarehouseReceipts
+ * and Shipments while keeping the `salesRemarks` field strictly exclusive to manual Sales Head notes.
+ * - Remaining warehouse cargo (including Partly Loaded remaining cartons): updated DAILY using Today's rules.
+ * - Loaded / Delivered container shipments: evaluated ONE-TIME strictly using Container Loading Date.
  */
 export async function backfillAllSalesClearanceRemarks(options?: {
   forceAll?: boolean;
+  scope?: 'all' | 'warehouse' | 'shipments';
   receiptFilter?: Record<string, any>;
   shipmentFilter?: Record<string, any>;
 }): Promise<{
+  warehouseProcessed: number;
   warehouseUpdated: number;
+  shipmentProcessed: number;
   shipmentUpdated: number;
+  skippedAlreadyEvaluated: number;
+  clearedAutoSalesRemarks: number;
   totalProcessed: number;
 }> {
   const context = await loadRemarkComputationContext();
   const forceAll = Boolean(options?.forceAll);
+  const scope = options?.scope || 'all';
+  const doWh = scope === 'all' || scope === 'warehouse';
+  const doSh = scope === 'all' || scope === 'shipments';
 
-  // Build container & shipment lookups for delivery / transit stage + loadingDate
   const containers = await Container.find({})
     .select('container loadingDate startDate status isDelivered eta destinationDate deliveryDate')
     .lean();
@@ -516,171 +820,207 @@ export async function backfillAllSalesClearanceRemarks(options?: {
     if (k) contMetaMap.set(k, c);
   }
 
-  // Build receipt -> latest shipment lookup for WarehouseReceipts
-  const allShipsForStage = await Shipment.find({})
-    .select('receipt container loadingDate startDate status isDelivered eta destinationDate deliveryDate')
-    .lean();
-  const shipByReceiptMap = new Map<string, any>();
-  for (const sh of allShipsForStage as any[]) {
-    const rk = String(sh.receipt || '').trim().toUpperCase();
-    if (!rk) continue;
-    const prev = shipByReceiptMap.get(rk);
-    const shDel = Boolean(sh.isDelivered || /^delivered$/i.test(String(sh.status || '')));
-    if (!prev || shDel) shipByReceiptMap.set(rk, sh);
-  }
-
-  // 1. Update WarehouseReceipts (Delivered | In Container | In Warehouse)
-  const whQuery: Record<string, any> = options?.receiptFilter ? { ...options.receiptFilter } : {};
-  const whDocs = await WarehouseReceipt.find(whQuery)
-    .select(
-      '_id receipt warehouse date status stockstatus isDelivered deliveryDate unloadStatus goodsReceivedStatus loadedQuantity commodity english chinese notes remarks isLabblerGoods mainMarka subMarka party items goodsItems quantity remainingQuantity weight volume type salesStatus salesRemarks salesRemarksUpdatedBy salesRemarksLockedBySalesHead'
-    )
-    .lean();
-
-  const whOps: any[] = [];
-  const now = new Date();
-  for (const doc of whDocs as any[]) {
-    // STRICT LOCK: Once Sales Head manually edits a remark, ML / Auto-fill MUST NEVER overwrite it
-    const isManualLocked =
-      Boolean(doc.salesRemarksLockedBySalesHead) ||
-      (doc.salesRemarks &&
-        String(doc.salesRemarks).trim().length > 0 &&
-        doc.salesRemarksUpdatedBy &&
-        doc.salesRemarksUpdatedBy !== 'auto_ml_customs' &&
-        !String(doc.salesRemarks).startsWith('Risk:'));
-    if (isManualLocked) continue;
-    if (!forceAll && doc.salesRemarks && String(doc.salesRemarks).trim().length > 0 && doc.salesRemarksUpdatedBy !== 'auto_ml_customs') {
-      continue;
-    }
-
-    const mappedShip = shipByReceiptMap.get(String(doc.receipt || '').trim().toUpperCase());
-    const contKey = String(mappedShip?.container || '').trim().toUpperCase();
-    const contMeta = contKey ? contMetaMap.get(contKey) : null;
-    const resolvedLd = parseCleanIsoDate(mappedShip?.loadingDate || contMeta?.loadingDate || contMeta?.startDate || '');
-    const resolvedDelivered = Boolean(
-      doc.isDelivered ||
-        /^delivered$/i.test(String(doc.status || '')) ||
-        mappedShip?.isDelivered ||
-        /^delivered$/i.test(String(mappedShip?.status || '')) ||
-        contMeta?.isDelivered ||
-        /^delivered$/i.test(String(contMeta?.status || ''))
-    );
-
-    const comp = buildSimpleEnglishClearanceRemark(doc, {
-      isLoaded: Boolean(mappedShip?.container),
-      loadingDate: resolvedLd,
-      receiptDate: doc.date,
-      containerName: mappedShip?.container || '',
-      containerStatus: contMeta?.status || mappedShip?.status || doc.status || '',
-      isDelivered: resolvedDelivered,
-      deliveryDate: doc.deliveryDate || mappedShip?.deliveryDate || contMeta?.deliveryDate || '',
-      eta: contMeta?.eta || mappedShip?.eta || contMeta?.destinationDate || '',
-      context,
-    });
-    if (doc.salesRemarks === comp.remark && doc.cargoLocationStatus === comp.cargoLocationStatus) continue;
-
-    whOps.push({
-      updateOne: {
-        filter: { _id: doc._id },
-        update: {
-          $set: {
-            salesRemarks: comp.remark,
-            salesRemarksUpdatedAt: now,
-            salesRemarksUpdatedBy: 'auto_ml_customs',
-            clearanceRiskPct: comp.riskPct,
-            bisRequired: comp.bisRequired,
-            clearanceMovementStatus: comp.movementStatus,
-            cargoLocationStatus: comp.cargoLocationStatus,
-          },
-        },
-      },
-    });
-  }
-
   let warehouseUpdated = 0;
-  if (whOps.length > 0) {
-    const whChunks: any[][] = [];
-    for (let i = 0; i < whOps.length; i += 500) whChunks.push(whOps.slice(i, i + 500));
-    const whResults = await Promise.all(whChunks.map((chunk) => WarehouseReceipt.bulkWrite(chunk, { ordered: false })));
-    warehouseUpdated = whResults.reduce((sum, r, idx) => sum + (r.modifiedCount || whChunks[idx].length), 0);
-  }
+  let whProcessed = 0;
+  let shipmentUpdated = 0;
+  let shProcessed = 0;
+  let skippedAlreadyEvaluated = 0;
+  let clearedAutoSalesRemarks = 0;
+  const now = new Date();
 
-  // 2. Update Shipments (Loaded / In Container / Delivered -> Loading Date)
-  const shQuery: Record<string, any> = options?.shipmentFilter ? { ...options.shipmentFilter } : {};
-  const shDocs = await Shipment.find(shQuery)
-    .select(
-      '_id receipt container warehouse date loadingDate startDate status isDelivered deliveryDate eta destinationDate unloadStatus commodity english chinese notes remarks isLabblerGoods mainMarka subMarka party goodsItems quantity weight volume type salesStatus salesRemarks salesRemarksUpdatedBy salesRemarksLockedBySalesHead'
-    )
-    .lean();
-
-  const shOps: any[] = [];
-  for (const s of shDocs as any[]) {
-    // STRICT LOCK: Once Sales Head manually edits a remark, ML / Auto-fill MUST NEVER overwrite it
-    const isManualLocked =
-      Boolean(s.salesRemarksLockedBySalesHead) ||
-      (s.salesRemarks &&
-        String(s.salesRemarks).trim().length > 0 &&
-        s.salesRemarksUpdatedBy &&
-        s.salesRemarksUpdatedBy !== 'auto_ml_customs' &&
-        !String(s.salesRemarks).startsWith('Risk:'));
-    if (isManualLocked) continue;
-    if (!forceAll && s.salesRemarks && String(s.salesRemarks).trim().length > 0 && s.salesRemarksUpdatedBy !== 'auto_ml_customs') {
-      continue;
+  if (doWh) {
+    const allShipsForStage = await Shipment.find({})
+      .select('receipt container loadingDate startDate status isDelivered eta destinationDate deliveryDate')
+      .lean();
+    const shipByReceiptMap = new Map<string, any>();
+    for (const sh of allShipsForStage as any[]) {
+      const rk = String(sh.receipt || '').trim().toUpperCase();
+      if (!rk) continue;
+      const prev = shipByReceiptMap.get(rk);
+      const shDel = Boolean(sh.isDelivered || /^delivered$/i.test(String(sh.status || '')));
+      if (!prev || shDel) shipByReceiptMap.set(rk, sh);
     }
 
-    const cKey = String(s.container || '').trim().toUpperCase();
-    const contMeta = cKey ? contMetaMap.get(cKey) : null;
-    const resolvedLoadingDate = parseCleanIsoDate(s.loadingDate || s.startDate) || parseCleanIsoDate(contMeta?.loadingDate || contMeta?.startDate) || '';
-    const resolvedDelivered = Boolean(
-      s.isDelivered ||
-        /^delivered$/i.test(String(s.status || '')) ||
-        contMeta?.isDelivered ||
-        /^delivered$/i.test(String(contMeta?.status || ''))
-    );
+    const whQuery: Record<string, any> = options?.receiptFilter ? { ...options.receiptFilter } : {};
+    const whDocs = await WarehouseReceipt.find(whQuery)
+      .select(
+        '_id receipt warehouse date status stockstatus isDelivered deliveryDate unloadStatus goodsReceivedStatus loadedQuantity commodity english chinese notes remarks isLabblerGoods mainMarka subMarka party items goodsItems quantity remainingQuantity weight volume type salesStatus salesRemarks salesRemarksUpdatedBy salesRemarksLockedBySalesHead aiClearanceSummary aiRemarksEvaluatedOnce clearanceRiskPct bisRequired clearanceMovementStatus cargoLocationStatus'
+      )
+      .lean();
+    whProcessed = whDocs.length;
 
-    const comp = buildSimpleEnglishClearanceRemark(s, {
-      isLoaded: true,
-      loadingDate: resolvedLoadingDate,
-      receiptDate: s.date,
-      containerName: s.container || contMeta?.container || '',
-      containerStatus: contMeta?.status || s.status || '',
-      isDelivered: resolvedDelivered,
-      deliveryDate: s.deliveryDate || contMeta?.deliveryDate || '',
-      eta: contMeta?.eta || s.eta || contMeta?.destinationDate || s.destinationDate || '',
-      context,
-    });
-    if (s.salesRemarks === comp.remark && s.cargoLocationStatus === comp.cargoLocationStatus) continue;
+    const whOps: any[] = [];
+    for (const doc of whDocs as any[]) {
+      const mappedShip = shipByReceiptMap.get(String(doc.receipt || '').trim().toUpperCase());
+      const contKey = String(mappedShip?.container || '').trim().toUpperCase();
+      const contMeta = contKey ? contMetaMap.get(contKey) : null;
+      const resolvedLd = parseCleanIsoDate(mappedShip?.loadingDate || contMeta?.loadingDate || contMeta?.startDate || '');
+      const remQty = doc.remainingQuantity !== undefined && doc.remainingQuantity !== null ? Number(doc.remainingQuantity) : null;
+      const hasWarehouseBalance = !doc.isDelivered && !/^delivered$/i.test(String(doc.status || '')) && (remQty === null || remQty > 0);
+      const resolvedDelivered = Boolean(
+        doc.isDelivered ||
+          /^delivered$/i.test(String(doc.status || '')) ||
+          (!hasWarehouseBalance && (mappedShip?.isDelivered || /^delivered$/i.test(String(mappedShip?.status || '')) || contMeta?.isDelivered))
+      );
 
-    shOps.push({
-      updateOne: {
-        filter: { _id: s._id },
-        update: {
-          $set: {
-            salesRemarks: comp.remark,
-            salesRemarksUpdatedAt: now,
-            salesRemarksUpdatedBy: 'auto_ml_customs',
-            clearanceRiskPct: comp.riskPct,
-            bisRequired: comp.bisRequired,
-            clearanceMovementStatus: comp.movementStatus,
-            cargoLocationStatus: comp.cargoLocationStatus,
-          },
+      const isFullyLoadedNoRem = !hasWarehouseBalance && Boolean(mappedShip?.container || resolvedDelivered);
+      if (!forceAll && isFullyLoadedNoRem && doc.aiRemarksEvaluatedOnce && doc.aiClearanceSummary) {
+        skippedAlreadyEvaluated++;
+        continue;
+      }
+
+      const comp = buildSimpleEnglishClearanceRemark(doc, {
+        isLoaded: isFullyLoadedNoRem,
+        forceTodayWarehouseEvaluation: hasWarehouseBalance,
+        loadingDate: isFullyLoadedNoRem ? resolvedLd : '',
+        receiptDate: doc.date,
+        containerName: mappedShip?.container || '',
+        containerStatus: contMeta?.status || mappedShip?.status || doc.status || '',
+        isDelivered: resolvedDelivered,
+        deliveryDate: doc.deliveryDate || mappedShip?.deliveryDate || contMeta?.deliveryDate || '',
+        eta: contMeta?.eta || mappedShip?.eta || contMeta?.destinationDate || '',
+        context,
+      });
+
+      const wasOldAutoSalesRemark =
+        !doc.salesRemarksLockedBySalesHead &&
+        Boolean(doc.salesRemarks) &&
+        (doc.salesRemarksUpdatedBy === 'auto_ml_customs' || /^Risk:\s*\d+%/i.test(String(doc.salesRemarks)));
+
+      if (
+        !wasOldAutoSalesRemark &&
+        doc.aiClearanceSummary === comp.remark &&
+        doc.cargoLocationStatus === comp.cargoLocationStatus &&
+        doc.bisRequired === comp.bisRequired
+      ) {
+        continue;
+      }
+
+      const setObj: Record<string, any> = {
+        aiClearanceSummary: comp.remark,
+        aiClearanceDetails: comp.details,
+        clearanceRiskPct: comp.riskPct,
+        bisRequired: comp.bisRequired,
+        clearanceMovementStatus: comp.movementStatus,
+        cargoLocationStatus: comp.cargoLocationStatus,
+        aiRemarksEvaluatedAt: now,
+        aiRemarksEvaluatedOnce: comp.details.ruleBasis === 'loading_date',
+      };
+      if (wasOldAutoSalesRemark) {
+        setObj.salesRemarks = '';
+        setObj.salesRemarksUpdatedBy = '';
+        clearedAutoSalesRemarks++;
+      }
+
+      whOps.push({
+        updateOne: {
+          filter: { _id: doc._id },
+          update: { $set: setObj },
         },
-      },
-    });
+      });
+    }
+
+    if (whOps.length > 0) {
+      const whChunks: any[][] = [];
+      for (let i = 0; i < whOps.length; i += 500) whChunks.push(whOps.slice(i, i + 500));
+      const whResults = await Promise.all(whChunks.map((chunk) => WarehouseReceipt.bulkWrite(chunk, { ordered: false })));
+      warehouseUpdated = whResults.reduce((sum, r, idx) => sum + (r.modifiedCount || whChunks[idx].length), 0);
+    }
   }
 
-  let shipmentUpdated = 0;
-  if (shOps.length > 0) {
-    const shChunks: any[][] = [];
-    for (let i = 0; i < shOps.length; i += 500) shChunks.push(shOps.slice(i, i + 500));
-    const shResults = await Promise.all(shChunks.map((chunk) => Shipment.bulkWrite(chunk, { ordered: false })));
-    shipmentUpdated = shResults.reduce((sum, r, idx) => sum + (r.modifiedCount || shChunks[idx].length), 0);
+  // 2. Update Shipments (Loaded / In Container / Delivered -> Container Loading Date ONCE)
+  if (doSh) {
+    const shQuery: Record<string, any> = options?.shipmentFilter ? { ...options.shipmentFilter } : {};
+    const shDocs = await Shipment.find(shQuery)
+      .select(
+        '_id receipt container warehouse date loadingDate startDate status isDelivered deliveryDate eta destinationDate unloadStatus commodity english chinese notes remarks isLabblerGoods mainMarka subMarka party goodsItems quantity weight volume type salesStatus salesRemarks salesRemarksUpdatedBy salesRemarksLockedBySalesHead aiClearanceSummary aiRemarksEvaluatedOnce clearanceRiskPct bisRequired clearanceMovementStatus cargoLocationStatus'
+      )
+      .lean();
+    shProcessed = shDocs.length;
+
+    const shOps: any[] = [];
+    for (const s of shDocs as any[]) {
+      if (!forceAll && s.aiRemarksEvaluatedOnce && s.aiClearanceSummary) {
+        skippedAlreadyEvaluated++;
+        continue;
+      }
+
+      const cKey = String(s.container || '').trim().toUpperCase();
+      const contMeta = cKey ? contMetaMap.get(cKey) : null;
+      const resolvedLoadingDate = parseCleanIsoDate(s.loadingDate || s.startDate) || parseCleanIsoDate(contMeta?.loadingDate || contMeta?.startDate) || '';
+      const resolvedDelivered = Boolean(
+        s.isDelivered ||
+          /^delivered$/i.test(String(s.status || '')) ||
+          contMeta?.isDelivered ||
+          /^delivered$/i.test(String(contMeta?.status || ''))
+      );
+
+      const comp = buildSimpleEnglishClearanceRemark(s, {
+        isLoaded: true,
+        loadingDate: resolvedLoadingDate,
+        receiptDate: s.date,
+        containerName: s.container || contMeta?.container || '',
+        containerStatus: contMeta?.status || s.status || '',
+        isDelivered: resolvedDelivered,
+        deliveryDate: s.deliveryDate || contMeta?.deliveryDate || '',
+        eta: contMeta?.eta || s.eta || contMeta?.destinationDate || s.destinationDate || '',
+        context,
+      });
+
+      const wasOldAutoSalesRemark =
+        !s.salesRemarksLockedBySalesHead &&
+        Boolean(s.salesRemarks) &&
+        (s.salesRemarksUpdatedBy === 'auto_ml_customs' || /^Risk:\s*\d+%/i.test(String(s.salesRemarks)));
+
+      if (
+        !wasOldAutoSalesRemark &&
+        s.aiClearanceSummary === comp.remark &&
+        s.cargoLocationStatus === comp.cargoLocationStatus &&
+        s.bisRequired === comp.bisRequired
+      ) {
+        continue;
+      }
+
+      const setObj: Record<string, any> = {
+        aiClearanceSummary: comp.remark,
+        aiClearanceDetails: comp.details,
+        clearanceRiskPct: comp.riskPct,
+        bisRequired: comp.bisRequired,
+        clearanceMovementStatus: comp.movementStatus,
+        cargoLocationStatus: comp.cargoLocationStatus,
+        aiRemarksEvaluatedAt: now,
+        aiRemarksEvaluatedOnce: true,
+      };
+      if (wasOldAutoSalesRemark) {
+        setObj.salesRemarks = '';
+        setObj.salesRemarksUpdatedBy = '';
+        clearedAutoSalesRemarks++;
+      }
+
+      shOps.push({
+        updateOne: {
+          filter: { _id: s._id },
+          update: { $set: setObj },
+        },
+      });
+    }
+
+    if (shOps.length > 0) {
+      const shChunks: any[][] = [];
+      for (let i = 0; i < shOps.length; i += 500) shChunks.push(shOps.slice(i, i + 500));
+      const shResults = await Promise.all(shChunks.map((chunk) => Shipment.bulkWrite(chunk, { ordered: false })));
+      shipmentUpdated = shResults.reduce((sum, r, idx) => sum + (r.modifiedCount || shChunks[idx].length), 0);
+    }
   }
 
   return {
+    warehouseProcessed: whProcessed,
     warehouseUpdated,
+    shipmentProcessed: shProcessed,
     shipmentUpdated,
-    totalProcessed: whDocs.length + shDocs.length,
+    skippedAlreadyEvaluated,
+    clearedAutoSalesRemarks,
+    totalProcessed: whProcessed + shProcessed,
   };
 }
 

@@ -64,9 +64,30 @@ export interface IWarehouseReceipt extends Document {
   salesRate?: string;           // Rate entered/proposed by Sales Head
   salesRateUpdatedAt?: Date;    // Timestamp when rate updated
   salesRateUpdatedBy?: string;  // User who updated rate
-  salesRemarks?: string;        // Remarks entered by Sales Head
+  salesRemarks?: string;        // Remarks entered manually by Sales Head ONLY
   salesRemarksUpdatedAt?: Date; // Timestamp when remarks updated
   salesRemarksUpdatedBy?: string; // User who updated remarks
+  salesRemarksLockedBySalesHead?: boolean; // Manual lock flag
+  clearanceRiskPct?: number;
+  bisRequired?: boolean;
+  clearanceMovementStatus?: string;
+  cargoLocationStatus?: string;
+  aiClearanceSummary?: string;  // AI/ML point-by-point Customs/BIS remarks (shown via ? and flag popovers)
+  aiClearanceDetails?: {
+    bisStandard?: string;
+    bisFrom?: string;
+    bisUntil?: string;
+    riskReasons?: string[];
+    movementReason?: string;
+    chinaRule?: string;
+    indiaRule?: string;
+    ruleBasis?: 'loading_date' | 'today_rules';
+    referenceDate?: string;
+    splitNote?: string;
+    aiProvider?: string;
+  };
+  aiRemarksEvaluatedAt?: Date;
+  aiRemarksEvaluatedOnce?: boolean;
   salesStatus?: 'Normal' | 'Available to Deliver' | 'Hold'; // Three statuses: Normal, Available to Deliver, Hold
   holdReason?: string;          // Reason if put on Hold
   holdUpdatedAt?: Date;         // Timestamp when hold status changed
@@ -199,6 +220,15 @@ const WarehouseReceiptSchema = new Schema<IWarehouseReceipt>(
     salesRemarks: { type: String, default: '', trim: true },
     salesRemarksUpdatedAt: { type: Date, default: null },
     salesRemarksUpdatedBy: { type: String, default: '', trim: true },
+    salesRemarksLockedBySalesHead: { type: Boolean, default: false },
+    clearanceRiskPct: { type: Number, default: null },
+    bisRequired: { type: Boolean, default: null },
+    clearanceMovementStatus: { type: String, default: '' },
+    cargoLocationStatus: { type: String, default: '' },
+    aiClearanceSummary: { type: String, default: '', trim: true },
+    aiClearanceDetails: { type: Schema.Types.Mixed, default: null },
+    aiRemarksEvaluatedAt: { type: Date, default: null },
+    aiRemarksEvaluatedOnce: { type: Boolean, default: false },
     salesStatus: {
       type: String,
       enum: ['Normal', 'Available to Deliver', 'Hold'],

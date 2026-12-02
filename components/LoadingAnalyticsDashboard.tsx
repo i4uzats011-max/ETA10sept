@@ -2410,6 +2410,224 @@ export default function LoadingAnalyticsDashboard({
           </div>
         </div>
       </div>
+
+      {/* G. 15-Minute ML Training, 12 AM Daily Remarks Performance Sheet & Agent Failure Report */}
+      {(() => {
+        const perf = data?.mlAgentPerformanceAnalytics || {};
+        const runs15m: any[] = perf.runs15Min || [];
+        const runs12am: any[] = perf.routine12AmRuns || [];
+        const providers: any[] = perf.aiProviderStats || [];
+        const failedCalls: any[] = perf.failedCallsReport || [];
+        const cov = perf.remarksCoverageSheet || {};
+        const ok15m = runs15m.filter((r) => r.status === 'success').length;
+        const fail15m = runs15m.filter((r) => r.status !== 'success').length;
+        const ok15mPct = runs15m.length ? Math.round((ok15m / runs15m.length) * 1000) / 10 : 100;
+
+        return (
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-black text-slate-900">
+                  15-Min ML Training Health, 12 AM Daily Remarks Performance Sheet &amp; Agent Failure Report
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  Tracks every 15-minute ML drift/training run, 12:00 AM daily warehouse vs one-time container remarks progress (&quot;kitna hua, kitna nahi hua&quot;), AI model failover rates, and exact failure error logs.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
+                <span className="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-900 font-bold">
+                  AI Cached Commodities: {cov.aiCachedCommodities ?? 0}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold">
+                  WH Daily Updated: {cov.whAiUpdated ?? 0}/{cov.whTotal ?? 0} (Pending {cov.whPending ?? 0})
+                </span>
+                <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-900 font-bold">
+                  Shipments (Loading Date): {cov.shAiUpdated ?? 0}/{cov.shTotal ?? 0} (Pending {cov.shPending ?? 0})
+                </span>
+                <span className="px-2 py-0.5 rounded bg-slate-800 text-white font-bold">
+                  15m ML Uptime: {ok15mPct}% ({ok15m} OK / {fail15m} Failed)
+                </span>
+                <span className={`px-2 py-0.5 rounded font-bold ${failedCalls.length > 0 ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white'}`}>
+                  Total Failed Calls: {failedCalls.length}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Chart 1: 15-Minute ML Training Intervals */}
+              <div className="bg-slate-50 rounded-xl border border-slate-200 p-3 space-y-2">
+                <h5 className="text-xs font-black text-slate-800">
+                  15-Min ML Training Runs — Accuracy (%) &amp; Execution Latency (ms)
+                </h5>
+                <div className="h-56 bg-white rounded-lg border border-slate-100 p-2">
+                  {runs15m.length > 0 ? (
+                    <Line
+                      data={{
+                        labels: runs15m.map((r) => r.label || r.timestamp.slice(11, 16)),
+                        datasets: [
+                          {
+                            label: 'Selection Accuracy (%)',
+                            data: runs15m.map((r) => r.accuracyPct),
+                            borderColor: 'rgba(16, 185, 129, 0.95)',
+                            backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                            fill: true,
+                            tension: 0.25,
+                            pointRadius: 4,
+                          },
+                          {
+                            label: 'ROC-AUC (%)',
+                            data: runs15m.map((r) => r.rocAucPct),
+                            borderColor: 'rgba(99, 102, 241, 0.95)',
+                            borderDash: [4, 3],
+                            tension: 0.25,
+                            pointRadius: 3,
+                          },
+                        ],
+                      }}
+                      options={{
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        scales: { y: { min: 40, max: 100 } },
+                      }}
+                    />
+                  ) : (
+                    <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                      Awaiting next scheduled 15-min ML cron execution log (call /api/cron/ml-retrain to populate immediately).
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Chart 2: AI Provider Failover Performance (Success vs Errors) */}
+              <div className="bg-slate-50 rounded-xl border border-slate-200 p-3 space-y-2">
+                <h5 className="text-xs font-black text-slate-800">
+                  Multi-AI &amp; Agent Provider Performance (Succeeded vs Failed Calls)
+                </h5>
+                <div className="h-56 bg-white rounded-lg border border-slate-100 p-2">
+                  {providers.length > 0 ? (
+                    <Bar
+                      data={{
+                        labels: providers.map((p) => `${p.apiName}:${String(p.model).slice(0, 18)}`),
+                        datasets: [
+                          {
+                            label: 'Success Calls',
+                            data: providers.map((p) => p.success),
+                            backgroundColor: 'rgba(16, 185, 129, 0.85)',
+                            borderRadius: 4,
+                          },
+                          {
+                            label: 'Failed / Rate-Limited (Auto Failover)',
+                            data: providers.map((p) => p.error),
+                            backgroundColor: 'rgba(225, 29, 72, 0.85)',
+                            borderRadius: 4,
+                          },
+                        ],
+                      }}
+                      options={{
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        scales: { x: { stacked: true }, y: { stacked: true, beginAtZero: true } },
+                      }}
+                    />
+                  ) : (
+                    <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                      No AI failover telemetry logged yet.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* 12 AM Daily Remarks Performance Sheet (Kitna Hua, Kitna Nahi Hua) */}
+            <div className="space-y-1.5">
+              <h5 className="text-xs font-black text-slate-800">
+                12:00 AM Daily Remarks Routine &amp; Sync Performance Sheet (Updated vs Pending / Failed)
+              </h5>
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left border-collapse text-[11px]">
+                  <thead className="bg-slate-100 text-slate-700 font-bold">
+                    <tr>
+                      <th className="py-2 px-2.5 border-b">Timestamp</th>
+                      <th className="py-2 px-2.5 border-b">Job / Action</th>
+                      <th className="py-2 px-2.5 border-b">Status</th>
+                      <th className="py-2 px-2.5 border-b text-right">Processed</th>
+                      <th className="py-2 px-2.5 border-b text-right">Updated (Done)</th>
+                      <th className="py-2 px-2.5 border-b text-right">Skipped (Loaded Once)</th>
+                      <th className="py-2 px-2.5 border-b text-right">Pending / Failed</th>
+                      <th className="py-2 px-2.5 border-b text-right">New AI Commodities</th>
+                      <th className="py-2 px-2.5 border-b text-right">Duration</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {runs12am.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="py-4 text-center text-slate-400">
+                          No 12 AM daily routine or remarks sync runs logged yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      runs12am.slice(0, 12).map((r, idx) => (
+                        <tr key={idx} className="hover:bg-slate-50">
+                          <td className="py-1.5 px-2.5 font-mono text-slate-600">{r.timestamp.replace('T', ' ').slice(0, 19)}</td>
+                          <td className="py-1.5 px-2.5 font-semibold text-slate-800">{r.action || r.apiName}</td>
+                          <td className="py-1.5 px-2.5">
+                            <span className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${r.status === 'success' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                              {r.status.toUpperCase()}
+                            </span>
+                          </td>
+                          <td className="py-1.5 px-2.5 text-right font-mono">{r.processedTotal}</td>
+                          <td className="py-1.5 px-2.5 text-right font-mono font-bold text-emerald-700">{r.updatedTotal}</td>
+                          <td className="py-1.5 px-2.5 text-right font-mono text-blue-700">{r.skippedAlreadyEvaluated}</td>
+                          <td className="py-1.5 px-2.5 text-right font-mono font-bold text-rose-700">{r.pendingOrFailedCount}</td>
+                          <td className="py-1.5 px-2.5 text-right font-mono text-indigo-700">{r.aiVerifiedNewCount}</td>
+                          <td className="py-1.5 px-2.5 text-right font-mono text-slate-500">{r.durationMs}ms</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Failed AI API & ML Training Calls Report */}
+            <div className="space-y-1.5">
+              <h5 className="text-xs font-black text-rose-900">
+                Agent &amp; ML Training Failure Report (Exact Failed API / Training Calls)
+              </h5>
+              {failedCalls.length === 0 ? (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">
+                  Zero failed AI API or ML training calls recorded in recent runs.
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-rose-200 rounded-xl bg-rose-50/30">
+                  <table className="w-full text-left border-collapse text-[11px]">
+                    <thead className="bg-rose-100/80 text-rose-900 font-bold">
+                      <tr>
+                        <th className="py-2 px-2.5 border-b border-rose-200">Timestamp</th>
+                        <th className="py-2 px-2.5 border-b border-rose-200">Agent / API</th>
+                        <th className="py-2 px-2.5 border-b border-rose-200">Model</th>
+                        <th className="py-2 px-2.5 border-b border-rose-200">Action</th>
+                        <th className="py-2 px-2.5 border-b border-rose-200">Error / Failure Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-rose-100">
+                      {failedCalls.slice(0, 15).map((f, idx) => (
+                        <tr key={idx} className="hover:bg-rose-50/70">
+                          <td className="py-1.5 px-2.5 font-mono text-slate-600 whitespace-nowrap">{f.timestamp.replace('T', ' ').slice(0, 19)}</td>
+                          <td className="py-1.5 px-2.5 font-bold text-rose-900">{f.apiName}</td>
+                          <td className="py-1.5 px-2.5 font-mono text-slate-700">{f.model}</td>
+                          <td className="py-1.5 px-2.5 text-slate-700">{f.action}</td>
+                          <td className="py-1.5 px-2.5 text-rose-800 font-medium">{f.errorMessage}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

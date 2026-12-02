@@ -7,6 +7,7 @@ import { isAdminAuthenticated } from '@/lib/auth';
 import { detectFeatureDriftAndAutoRetrain, getOrInitModelState } from '@/lib/loadingPlanMlEngine';
 import { fetchAndStoreTradeNews } from '@/lib/tradeNewsService';
 import LoadingPlanModelState from '@/models/LoadingPlanModelState';
+import ApiUsageLog from '@/models/ApiUsageLog';
 
 const execFileAsync = promisify(execFile);
 
@@ -37,6 +38,7 @@ async function handleMlDriftAndRetrain(req: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized cron execution' }, { status: 401 });
   }
 
+  const startedAt = Date.now();
   try {
     await connectToDatabase();
     const newsRes = await fetchAndStoreTradeNews().catch(() => null);
@@ -54,27 +56,58 @@ async function handleMlDriftAndRetrain(req: NextRequest) {
     });
 
     let pythonTrained = false;
+    let pythonTrainError = '';
     if (driftStatus.autoRetrainTriggered) {
       try {
         const scriptPath = path.join(process.cwd(), 'ml', 'train_loading_plan_model.py');
         await execFileAsync('py', [scriptPath], { timeout: 25000 });
         pythonTrained = true;
-      } catch {
-        // Non-fatal if Python unavailable on serverless host; TS ensemble already retrained
+      } catch (pyErr: any) {
+        pythonTrainError = String(pyErr?.message || 'Python trainer skipped/unavailable');
       }
     }
 
     const state = await getOrInitModelState();
+    const durationMs = Date.now() - startedAt;
+    await ApiUsageLog.create({
+      apiName: 'ml_cron_15m',
+      action: forceParam ? 'ml_15m_forced_retrain' : 'ml_15m_drift_check',
+      endpoint: '/api/cron/ml-retrain',
+      model: String(state?.modelVersion || 'loading_plan_v1'),
+      status: 'success',
+      itemCount: Number(state?.historicalContainersAnalyzed || 0),
+      latencyMs: durationMs,
+      errorMessage: pythonTrainError ? `TS retrained OK; Python note: ${pythonTrainError.slice(0, 180)}` : '',
+      metadata: {
+        autoRetrainTriggered: Boolean(driftStatus?.autoRetrainTriggered),
+        driftScore: Number((driftStatus as any)?.driftScore || 0),
+        pythonTrained,
+        selectionAccuracyPct: Math.round(Number(state?.metrics?.selectionAccuracy || 0) * 1000) / 10,
+        selectionRocAucPct: Math.round(Number(state?.metrics?.selectionRocAuc || 0) * 1000) / 10,
+        silhouettePct: Math.round(Number(state?.metrics?.clusteringSilhouette || 0) * 1000) / 10,
+      },
+    }).catch(() => {});
+
     return NextResponse.json({
       success: true,
       driftStatus,
       pythonTrained,
       modelVersion: state?.modelVersion,
       silhouette: state?.metrics?.clusteringSilhouette,
+      durationMs,
       timestamp: new Date().toISOString(),
     });
   } catch (err: any) {
     console.error('[Cron ML Retrain Error]:', err);
+    await ApiUsageLog.create({
+      apiName: 'ml_cron_15m',
+      action: 'ml_15m_retrain_failed',
+      endpoint: '/api/cron/ml-retrain',
+      status: 'error',
+      itemCount: 0,
+      latencyMs: Date.now() - startedAt,
+      errorMessage: String(err?.message || '15-min ML cron drift/retrain failed').slice(0, 300),
+    }).catch(() => {});
     return NextResponse.json({ error: err?.message || 'Cron drift check failed' }, { status: 500 });
   }
 }

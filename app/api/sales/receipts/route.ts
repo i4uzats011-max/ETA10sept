@@ -142,69 +142,71 @@ export async function GET(req: NextRequest) {
               (s.salesRemarksUpdatedBy || wh.salesRemarksUpdatedBy) !== 'auto_ml_customs' &&
               !String(existingRemark).startsWith('Risk:')
           );
-        const shouldAutoCompute =
-          !isLockedBySalesHead &&
-          (!existingRemark ||
-            s.salesRemarksUpdatedBy === 'auto_ml_customs' ||
-            String(existingRemark).startsWith('Risk:'));
+        const manualSalesRemark = isLockedBySalesHead
+          ? existingRemark
+          : existingRemark && (s.salesRemarksUpdatedBy || wh.salesRemarksUpdatedBy) !== 'auto_ml_customs' && !String(existingRemark).startsWith('Risk:')
+          ? existingRemark
+          : '';
 
-        let finalRemark = existingRemark;
-        let finalRiskPct = Number(s.clearanceRiskPct ?? wh.clearanceRiskPct ?? 0) || undefined;
-        let finalBisRequired: boolean = Boolean(s.bisRequired ?? wh.bisRequired ?? /BIS Required/i.test(existingRemark));
-        let finalMovementStatus: string =
-          s.clearanceMovementStatus ||
-          wh.clearanceMovementStatus ||
-          (/Movement Not Allowed/i.test(existingRemark)
-            ? 'Movement Not Allowed'
-            : /Movement Restricted/i.test(existingRemark)
-            ? 'Movement Restricted'
-            : 'Movement Allowed');
-        let finalLocationStatus: string =
-          resolvedDelivered
-            ? 'Goods Delivered'
-            : s.cargoLocationStatus || (s.container || cDoc?.container ? 'In Container (Not Delivered)' : 'In Warehouse');
-        if (shouldAutoCompute) {
-          const comp = buildSimpleEnglishClearanceRemark(
-            {
-              ...wh,
-              ...s,
-              commodity: s.english || s.commodity || wh.english || wh.commodity || '',
-            },
-            {
-              isLoaded: true,
-              loadingDate: resolvedLoadingDate,
-              receiptDate: s.date || wh.date || '',
-              containerName: s.container || cDoc?.container || '',
-              containerStatus: cDoc?.status || s.status || '',
-              isDelivered: resolvedDelivered,
-              deliveryDate: s.deliveryDate || wh.deliveryDate || cDoc?.deliveryDate || '',
-              eta: (cDoc && (cDoc.eta || cDoc.destinationDate)) || s.eta || s.destinationDate || '',
-              context: remarkContext,
-            }
-          );
-          finalRemark = comp.remark;
-          finalRiskPct = comp.riskPct;
-          finalBisRequired = comp.bisRequired;
-          finalMovementStatus = comp.movementStatus;
-          finalLocationStatus = comp.cargoLocationStatus;
-          if (!s.salesRemarks || s.salesRemarks !== comp.remark || !s.clearanceMovementStatus || !s.cargoLocationStatus) {
-            autoSaveShOps.push({
-              updateOne: {
-                filter: { _id: s._id },
-                update: {
-                  $set: {
-                    salesRemarks: comp.remark,
-                    salesRemarksUpdatedAt: nowAuto,
-                    salesRemarksUpdatedBy: 'auto_ml_customs',
-                    clearanceRiskPct: comp.riskPct,
-                    bisRequired: comp.bisRequired,
-                    clearanceMovementStatus: comp.movementStatus,
-                    cargoLocationStatus: comp.cargoLocationStatus,
-                  },
+        const comp =
+          s.aiClearanceSummary && s.aiClearanceDetails && s.aiRemarksEvaluatedOnce
+            ? null
+            : buildSimpleEnglishClearanceRemark(
+                {
+                  ...wh,
+                  ...s,
+                  commodity: s.english || s.commodity || wh.english || wh.commodity || '',
                 },
-              },
-            });
+                {
+                  isLoaded: true,
+                  loadingDate: resolvedLoadingDate,
+                  receiptDate: s.date || wh.date || '',
+                  containerName: s.container || cDoc?.container || '',
+                  containerStatus: cDoc?.status || s.status || '',
+                  isDelivered: resolvedDelivered,
+                  deliveryDate: s.deliveryDate || wh.deliveryDate || cDoc?.deliveryDate || '',
+                  eta: (cDoc && (cDoc.eta || cDoc.destinationDate)) || s.eta || s.destinationDate || '',
+                  context: remarkContext,
+                }
+              );
+
+        const finalAiSummary = comp ? comp.remark : (s.aiClearanceSummary || wh.aiClearanceSummary || '');
+        const finalAiDetails = comp ? comp.details : (s.aiClearanceDetails || wh.aiClearanceDetails || null);
+        const finalRiskPct = comp ? comp.riskPct : (Number(s.clearanceRiskPct ?? wh.clearanceRiskPct ?? 0) || undefined);
+        const finalBisRequired: boolean = comp ? comp.bisRequired : Boolean(s.bisRequired ?? wh.bisRequired ?? /BIS Required/i.test(finalAiSummary));
+        const finalMovementStatus: string = comp
+          ? comp.movementStatus
+          : (s.clearanceMovementStatus || wh.clearanceMovementStatus || 'Movement Allowed');
+        const finalLocationStatus: string = comp
+          ? comp.cargoLocationStatus
+          : (resolvedDelivered ? 'Goods Delivered' : s.cargoLocationStatus || (s.container || cDoc?.container ? 'In Container (Not Delivered)' : 'In Warehouse'));
+
+        const needsCleanSalesRemark =
+          !isLockedBySalesHead &&
+          Boolean(s.salesRemarks) &&
+          (s.salesRemarksUpdatedBy === 'auto_ml_customs' || String(s.salesRemarks).startsWith('Risk:'));
+
+        if (comp || needsCleanSalesRemark) {
+          const shSet: Record<string, any> = {
+            aiClearanceSummary: finalAiSummary,
+            aiClearanceDetails: finalAiDetails,
+            clearanceRiskPct: finalRiskPct,
+            bisRequired: finalBisRequired,
+            clearanceMovementStatus: finalMovementStatus,
+            cargoLocationStatus: finalLocationStatus,
+            aiRemarksEvaluatedAt: nowAuto,
+            aiRemarksEvaluatedOnce: true,
+          };
+          if (needsCleanSalesRemark) {
+            shSet.salesRemarks = '';
+            shSet.salesRemarksUpdatedBy = '';
           }
+          autoSaveShOps.push({
+            updateOne: {
+              filter: { _id: s._id },
+              update: { $set: shSet },
+            },
+          });
         }
 
         return {
@@ -226,9 +228,11 @@ export async function GET(req: NextRequest) {
           rate: (s as any)['Overall / Receipt Freight Rate'] || s.salesRate || s.rate || (wh as any)['Overall / Receipt Freight Rate'] || wh.salesRate || wh.rate || '',
           salesPerson: s.salesPerson || wh.salesPerson || '',
           salesPersonUsername: s.salesPersonUsername || wh.salesPersonUsername || '',
-          salesRemarks: finalRemark,
-          salesRemarksUpdatedBy: shouldAutoCompute ? 'auto_ml_customs' : (s.salesRemarksUpdatedBy || wh.salesRemarksUpdatedBy || ''),
+          salesRemarks: manualSalesRemark,
+          salesRemarksUpdatedBy: isLockedBySalesHead ? (s.salesRemarksUpdatedBy || wh.salesRemarksUpdatedBy || '') : '',
           salesRemarksLockedBySalesHead: isLockedBySalesHead,
+          aiClearanceSummary: finalAiSummary,
+          aiClearanceDetails: finalAiDetails,
           clearanceRiskPct: finalRiskPct,
           bisRequired: finalBisRequired,
           clearanceMovementStatus: finalMovementStatus,
@@ -311,8 +315,10 @@ export async function GET(req: NextRequest) {
       rawReceipts = receipts.map((r: any) => {
         const cInfo = containerInfoMap.get(r.receipt);
         const cStage = containerStageMap.get(r.receipt);
-        const isRowLoaded = Boolean(cInfo?.container);
-        const resolvedDelivered = Boolean(r.isDelivered || /^delivered$/i.test(String(r.status || '')) || cStage?.isDelivered);
+        const remQtyVal = r.remainingQuantity !== undefined && r.remainingQuantity !== null ? Number(r.remainingQuantity) : null;
+        const hasWarehouseBalance = !r.isDelivered && !/^delivered$/i.test(String(r.status || '')) && (remQtyVal === null || remQtyVal > 0);
+        const isRowLoadedNoBalance = Boolean(cInfo?.container) && !hasWarehouseBalance;
+        const resolvedDelivered = Boolean(r.isDelivered || /^delivered$/i.test(String(r.status || '')) || (!hasWarehouseBalance && cStage?.isDelivered));
         const existingRemark = r.salesRemarks || '';
         const isLockedBySalesHead =
           Boolean(r.salesRemarksLockedBySalesHead) ||
@@ -322,61 +328,51 @@ export async function GET(req: NextRequest) {
               r.salesRemarksUpdatedBy !== 'auto_ml_customs' &&
               !String(existingRemark).startsWith('Risk:')
           );
-        const shouldAutoCompute =
-          !isLockedBySalesHead &&
-          (!existingRemark ||
-            r.salesRemarksUpdatedBy === 'auto_ml_customs' ||
-            String(existingRemark).startsWith('Risk:'));
+        const manualSalesRemark = isLockedBySalesHead
+          ? existingRemark
+          : existingRemark && r.salesRemarksUpdatedBy !== 'auto_ml_customs' && !String(existingRemark).startsWith('Risk:')
+          ? existingRemark
+          : '';
 
-        let finalRemark = existingRemark;
-        let finalRiskPct = Number(r.clearanceRiskPct ?? 0) || undefined;
-        let finalBisRequired: boolean = Boolean(r.bisRequired ?? /BIS Required/i.test(existingRemark));
-        let finalMovementStatus: string =
-          r.clearanceMovementStatus ||
-          (/Movement Not Allowed/i.test(existingRemark)
-            ? 'Movement Not Allowed'
-            : /Movement Restricted/i.test(existingRemark)
-            ? 'Movement Restricted'
-            : 'Movement Allowed');
-        let finalLocationStatus: string =
-          resolvedDelivered
-            ? 'Goods Delivered'
-            : r.cargoLocationStatus || (isRowLoaded ? 'In Container (Not Delivered)' : 'In Warehouse');
-        if (shouldAutoCompute) {
-          const comp = buildSimpleEnglishClearanceRemark(r, {
-            isLoaded: isRowLoaded,
-            loadingDate: cInfo?.loadingDate || '',
-            receiptDate: r.date || '',
-            containerName: cInfo?.container || '',
-            containerStatus: cStage?.status || r.status || '',
-            isDelivered: resolvedDelivered,
-            deliveryDate: r.deliveryDate || cStage?.deliveryDate || '',
-            eta: cInfo?.eta || '',
-            context: remarkContext,
-          });
-          finalRemark = comp.remark;
-          finalRiskPct = comp.riskPct;
-          finalBisRequired = comp.bisRequired;
-          finalMovementStatus = comp.movementStatus;
-          finalLocationStatus = comp.cargoLocationStatus;
-          if (!r.salesRemarks || r.salesRemarks !== comp.remark || !r.clearanceMovementStatus || !r.cargoLocationStatus) {
-            autoSaveWhOps.push({
-              updateOne: {
-                filter: { _id: r._id },
-                update: {
-                  $set: {
-                    salesRemarks: comp.remark,
-                    salesRemarksUpdatedAt: nowAuto,
-                    salesRemarksUpdatedBy: 'auto_ml_customs',
-                    clearanceRiskPct: comp.riskPct,
-                    bisRequired: comp.bisRequired,
-                    clearanceMovementStatus: comp.movementStatus,
-                    cargoLocationStatus: comp.cargoLocationStatus,
-                  },
-                },
-              },
-            });
+        const comp = buildSimpleEnglishClearanceRemark(r, {
+          isLoaded: isRowLoadedNoBalance,
+          forceTodayWarehouseEvaluation: hasWarehouseBalance,
+          loadingDate: isRowLoadedNoBalance ? (cInfo?.loadingDate || '') : '',
+          receiptDate: r.date || '',
+          containerName: cInfo?.container || '',
+          containerStatus: cStage?.status || r.status || '',
+          isDelivered: resolvedDelivered,
+          deliveryDate: r.deliveryDate || cStage?.deliveryDate || '',
+          eta: cInfo?.eta || '',
+          context: remarkContext,
+        });
+
+        const needsCleanSalesRemark =
+          !isLockedBySalesHead &&
+          Boolean(r.salesRemarks) &&
+          (r.salesRemarksUpdatedBy === 'auto_ml_customs' || String(r.salesRemarks).startsWith('Risk:'));
+
+        if (!r.aiClearanceSummary || r.aiClearanceSummary !== comp.remark || needsCleanSalesRemark) {
+          const whSet: Record<string, any> = {
+            aiClearanceSummary: comp.remark,
+            aiClearanceDetails: comp.details,
+            clearanceRiskPct: comp.riskPct,
+            bisRequired: comp.bisRequired,
+            clearanceMovementStatus: comp.movementStatus,
+            cargoLocationStatus: comp.cargoLocationStatus,
+            aiRemarksEvaluatedAt: nowAuto,
+            aiRemarksEvaluatedOnce: comp.details.ruleBasis === 'loading_date',
+          };
+          if (needsCleanSalesRemark) {
+            whSet.salesRemarks = '';
+            whSet.salesRemarksUpdatedBy = '';
           }
+          autoSaveWhOps.push({
+            updateOne: {
+              filter: { _id: r._id },
+              update: { $set: whSet },
+            },
+          });
         }
 
         return {
@@ -395,16 +391,20 @@ export async function GET(req: NextRequest) {
           volume: r.volume || '',
           weight: r.weight || '',
           quantity: r.quantity || 0,
+          loadedQuantity: r.loadedQuantity || 0,
+          remainingQuantity: remQtyVal,
           rate: (r as any)['Overall / Receipt Freight Rate'] || r.salesRate || r.rate || '',
           salesPerson: r.salesPerson || '',
           salesPersonUsername: r.salesPersonUsername || '',
-          salesRemarks: finalRemark,
-          salesRemarksUpdatedBy: shouldAutoCompute ? 'auto_ml_customs' : (r.salesRemarksUpdatedBy || ''),
+          salesRemarks: manualSalesRemark,
+          salesRemarksUpdatedBy: isLockedBySalesHead ? (r.salesRemarksUpdatedBy || '') : '',
           salesRemarksLockedBySalesHead: isLockedBySalesHead,
-          clearanceRiskPct: finalRiskPct,
-          bisRequired: finalBisRequired,
-          clearanceMovementStatus: finalMovementStatus,
-          cargoLocationStatus: finalLocationStatus,
+          aiClearanceSummary: comp.remark,
+          aiClearanceDetails: comp.details,
+          clearanceRiskPct: comp.riskPct,
+          bisRequired: comp.bisRequired,
+          clearanceMovementStatus: comp.movementStatus,
+          cargoLocationStatus: comp.cargoLocationStatus,
           salesStatus: r.salesStatus || 'Normal',
           holdReason: r.holdReason || '',
           salesDiscrepancy: r.salesDiscrepancy || null,
@@ -743,15 +743,38 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Only Sales Head or Developer can run bulk remark auto-fill.' }, { status: 403 });
   }
 
+  const startedAt = Date.now();
   try {
     await connectToDatabase();
+    const ApiUsageLog = (await import('@/models/ApiUsageLog')).default;
     const body = await req.json().catch(() => ({}));
     if (body.refreshNews !== false) {
       await fetchAndStoreTradeNews().catch(() => null);
     }
+    const scope = body.scope === 'warehouse' || body.scope === 'shipments' ? body.scope : 'all';
     const result = await backfillAllSalesClearanceRemarks({
       forceAll: Boolean(body.forceAll),
+      scope,
     });
+
+    await ApiUsageLog.create({
+      apiName: 'sales_remarks_sync',
+      action: `manual_${scope}_remarks_sync`,
+      endpoint: '/api/sales/receipts',
+      model: 'multi_ai_plus_ml_rules',
+      status: 'success',
+      itemCount: result.totalProcessed,
+      latencyMs: Date.now() - startedAt,
+      metadata: {
+        warehouseProcessed: result.warehouseProcessed,
+        warehouseUpdated: result.warehouseUpdated,
+        shipmentProcessed: result.shipmentProcessed,
+        shipmentUpdated: result.shipmentUpdated,
+        skippedAlreadyEvaluated: result.skippedAlreadyEvaluated,
+        clearedAutoSalesRemarks: result.clearedAutoSalesRemarks,
+        updatedTotal: result.warehouseUpdated + result.shipmentUpdated,
+      },
+    }).catch(() => {});
 
     await recordEditLog(req, {
       username: currentUser.username,
@@ -759,14 +782,14 @@ export async function POST(req: NextRequest) {
       action: 'UPDATE',
       entityType: 'WarehouseReceipt',
       entityId: 'AUTO_FILL_CLEARANCE_REMARKS',
-      description: `Auto-filled timeframe-aware India-China clearance & BIS risk remarks across ${result.warehouseUpdated} warehouse and ${result.shipmentUpdated} loaded items.`,
+      description: `Synced AI compliance flags & remarks across ${result.warehouseUpdated} warehouse and ${result.shipmentUpdated} loaded items (cleared ${result.clearedAutoSalesRemarks} auto notes from Sales Head box).`,
       details: result,
     });
 
     return NextResponse.json({
       success: true,
       ...result,
-      message: `Updated ${result.warehouseUpdated} warehouse & ${result.shipmentUpdated} loaded item remarks with live BIS rules & Risk %.`,
+      message: `Updated ${result.warehouseUpdated} warehouse & ${result.shipmentUpdated} loaded item compliance flags cleanly.`,
     });
   } catch (error: any) {
     console.error('Auto-fill clearance remarks error:', error);

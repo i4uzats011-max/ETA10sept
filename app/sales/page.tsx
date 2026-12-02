@@ -112,6 +112,10 @@ export default function SalesPortalPage() {
 
   const [holdModalOpen, setHoldModalOpen] = useState(false);
   const [holdTarget, setHoldTarget] = useState<any | null>(null);
+  const [activeFlagInfo, setActiveFlagInfo] = useState<{
+    row: any;
+    tab: 'location' | 'risk' | 'bis' | 'movement' | 'all';
+  } | null>(null);
 
   // Close notifications on outside click
   useEffect(() => {
@@ -579,18 +583,26 @@ export default function SalesPortalPage() {
     setAutoFillingRemarks(true);
     setSaveAllStatusMsg(null);
     try {
-      const res = await fetch('/api/sales/receipts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'auto-fill-all', refreshNews: true, forceAll: true }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Auto-fill remarks failed');
+      const [whRes, shRes] = await Promise.all([
+        fetch('/api/sales/receipts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'auto-fill-all', refreshNews: true, forceAll: true, scope: 'warehouse' }),
+        }),
+        fetch('/api/sales/receipts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'auto-fill-all', refreshNews: false, forceAll: true, scope: 'shipments' }),
+        }),
+      ]);
+      const whData = await whRes.json();
+      const shData = await shRes.json();
+      if (!whRes.ok && !shRes.ok) {
+        throw new Error(whData.error || shData.error || 'Auto-fill remarks failed');
       }
       setSaveAllStatusMsg({
         type: 'success',
-        text: `✓ Auto-Filled Simple English Clearance Risk %, Reasons & BIS Rules across ${data.warehouseUpdated || 0} Warehouse + ${data.shipmentUpdated || 0} Loaded items (Sales Head edited remarks stayed locked!).`,
+        text: `✓ Auto-Filled Stage Status, Risk %, Reasons, BIS & Movement Tags across ${whData.warehouseUpdated || 0} Warehouse + ${shData.shipmentUpdated || 0} Loaded items (Sales Head edited remarks stayed locked!).`,
       });
       // Refresh currently open sheet rows cleanly
       if (mode === 'warehouse_date' && selectedWarehouses.length > 0 && selectedDates.length > 0) {
@@ -644,9 +656,11 @@ export default function SalesPortalPage() {
       'Goods Status (Stage)': r.cargoLocationStatus || (r.container ? 'In Container (Not Delivered)' : 'In Warehouse'),
       'Clearance Risk %': r.clearanceRiskPct !== undefined ? `${r.clearanceRiskPct}%` : '',
       'BIS Status': r.bisRequired ? 'BIS Required' : 'No BIS',
+      'BIS Standard & Effective Dates': r.aiClearanceDetails ? `${r.aiClearanceDetails.bisStandard || ''} (${r.aiClearanceDetails.bisFrom || ''} -> ${r.aiClearanceDetails.bisUntil || ''})` : '',
       'Movement Status': r.clearanceMovementStatus || 'Movement Allowed',
-      'Sales Remarks': r.salesRemarks || '',
-      'Remarks Lock': r.salesRemarksLockedBySalesHead ? 'Locked by Sales Head' : 'ML Live Auto',
+      'Sales Head Remarks': r.salesRemarks || '',
+      'AI Compliance Point-by-Point': r.aiClearanceSummary || '',
+      'Remarks Lock': r.salesRemarksLockedBySalesHead ? 'Locked by Sales Head' : 'Sales Head Open',
       'Sales Status': r.salesStatus || 'Normal',
       'Hold Reason': r.holdReason || '',
       'Discrepancy': r.salesDiscrepancy?.hasDiscrepancy ? 'Yes' : 'No',
@@ -2141,8 +2155,11 @@ export default function SalesPortalPage() {
                                 Remarks 💬:
                               </label>
                               <div className="flex flex-wrap items-center gap-1 text-[10px]">
-                                <span
-                                  className={`px-1.5 py-0.5 rounded font-bold border ${
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveFlagInfo({ row, tab: 'location' })}
+                                  title={row.aiClearanceDetails?.splitNote || row.cargoLocationStatus || 'Click for cargo split & date rule'}
+                                  className={`px-1.5 py-0.5 rounded font-bold border cursor-pointer hover:opacity-90 ${
                                     row.cargoLocationStatus === 'Goods Delivered'
                                       ? 'bg-teal-600 text-white border-teal-700'
                                       : row.cargoLocationStatus === 'In Container (Not Delivered)'
@@ -2154,11 +2171,16 @@ export default function SalesPortalPage() {
                                     ? '✓ Goods Delivered'
                                     : row.cargoLocationStatus === 'In Container (Not Delivered)'
                                     ? '🚢 In Container (Not Delivered)'
+                                    : row.loadedQuantity > 0 && row.remainingQuantity > 0
+                                    ? `🏭 In WH (${row.remainingQuantity}/${row.quantity})`
                                     : '🏭 In Warehouse'}
-                                </span>
+                                </button>
                                 {row.clearanceRiskPct !== undefined && (
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded font-mono font-black ${
+                                  <button
+                                    type="button"
+                                    onClick={() => setActiveFlagInfo({ row, tab: 'risk' })}
+                                    title={(row.aiClearanceDetails?.riskReasons || []).join(' | ') || 'Click for Risk reasons'}
+                                    className={`px-1.5 py-0.5 rounded font-mono font-black cursor-pointer hover:opacity-90 ${
                                       Number(row.clearanceRiskPct ?? 0) >= 70
                                         ? 'bg-rose-100 text-rose-800 border border-rose-200'
                                         : Number(row.clearanceRiskPct ?? 0) >= 35
@@ -2167,19 +2189,29 @@ export default function SalesPortalPage() {
                                     }`}
                                   >
                                     Risk {row.clearanceRiskPct}%
-                                  </span>
+                                  </button>
                                 )}
-                                <span
-                                  className={`px-1.5 py-0.5 rounded font-bold border ${
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveFlagInfo({ row, tab: 'bis' })}
+                                  title={
+                                    row.aiClearanceDetails
+                                      ? `${row.aiClearanceDetails.bisStandard || ''} • From: ${row.aiClearanceDetails.bisFrom || ''} • Until: ${row.aiClearanceDetails.bisUntil || ''}`
+                                      : 'Click for BIS effective start & end dates'
+                                  }
+                                  className={`px-1.5 py-0.5 rounded font-bold border cursor-pointer hover:opacity-90 ${
                                     row.bisRequired
                                       ? 'bg-amber-100 text-amber-900 border-amber-300'
                                       : 'bg-emerald-100 text-emerald-900 border-emerald-300'
                                   }`}
                                 >
                                   {row.bisRequired ? 'BIS Required' : 'No BIS'}
-                                </span>
-                                <span
-                                  className={`px-1.5 py-0.5 rounded font-bold border ${
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveFlagInfo({ row, tab: 'movement' })}
+                                  title={row.aiClearanceDetails?.movementReason || row.clearanceMovementStatus || 'Click for movement restriction reason'}
+                                  className={`px-1.5 py-0.5 rounded font-bold border cursor-pointer hover:opacity-90 ${
                                     row.clearanceMovementStatus === 'Movement Not Allowed'
                                       ? 'bg-rose-600 text-white border-rose-700'
                                       : row.clearanceMovementStatus === 'Movement Restricted'
@@ -2188,20 +2220,26 @@ export default function SalesPortalPage() {
                                   }`}
                                 >
                                   {row.clearanceMovementStatus || 'Movement Allowed'}
-                                </span>
-                                <span
-                                  className={`px-1.5 py-0.5 rounded font-bold ${
-                                    row.salesRemarksLockedBySalesHead ? 'bg-slate-800 text-white' : 'bg-indigo-50 text-indigo-700'
-                                  }`}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveFlagInfo({ row, tab: 'all' })}
+                                  title={row.aiClearanceSummary || 'View all AI China-India clearance remarks & rule dates'}
+                                  className="w-5 h-5 inline-flex items-center justify-center rounded-full bg-indigo-600 text-white font-black text-[11px] hover:bg-indigo-700 shadow-xs cursor-pointer"
                                 >
-                                  {row.salesRemarksLockedBySalesHead ? '🔒 Locked' : '✨ Auto'}
-                                </span>
+                                  ?
+                                </button>
+                                {row.salesRemarksLockedBySalesHead && (
+                                  <span className="px-1.5 py-0.5 rounded font-bold bg-slate-800 text-white">
+                                    🔒 Sales Head
+                                  </span>
+                                )}
                               </div>
                             </div>
                             {isSalesHeadOrDev ? (
                               <div className="flex items-start space-x-1">
                                 <textarea
-                                  rows={5}
+                                  rows={2}
                                   value={sheetEdits[row.receipt]?.remarks !== undefined ? sheetEdits[row.receipt].remarks : (row.salesRemarks || '')}
                                   onChange={(e) => handleSheetRemarksChange(row.receipt, row.warehouse, e.target.value)}
                                   onBlur={(e) => {
@@ -2209,7 +2247,7 @@ export default function SalesPortalPage() {
                                       handleCellSave(row.receipt, row.warehouse, 'remarks', e.target.value);
                                     }
                                   }}
-                                  placeholder="Auto-filled India-China BIS & clearance risk remark..."
+                                  placeholder="Sales Head remarks (weighted in ML loading plans)..."
                                   className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-[11px] leading-snug focus:ring-2 focus:ring-emerald-500 focus:outline-none resize-y"
                                 />
                                 {savingCells[remarksKey] && <span className="text-amber-600 animate-pulse text-xs mt-1">💾</span>}
@@ -2551,8 +2589,11 @@ export default function SalesPortalPage() {
                                 <div className="space-y-1">
                                   <div className="flex items-center justify-between flex-wrap gap-1 text-[10px]">
                                     <div className="flex items-center flex-wrap gap-1">
-                                      <span
-                                        className={`px-1.5 py-0.5 rounded font-bold border ${
+                                      <button
+                                        type="button"
+                                        onClick={() => setActiveFlagInfo({ row, tab: 'location' })}
+                                        title={row.aiClearanceDetails?.splitNote || row.cargoLocationStatus || 'Click for cargo stage & loading split'}
+                                        className={`px-1.5 py-0.5 rounded font-bold border cursor-pointer hover:opacity-90 ${
                                           row.cargoLocationStatus === 'Goods Delivered'
                                             ? 'bg-teal-600 text-white border-teal-700'
                                             : row.cargoLocationStatus === 'In Container (Not Delivered)'
@@ -2564,10 +2605,15 @@ export default function SalesPortalPage() {
                                           ? '✓ Goods Delivered'
                                           : row.cargoLocationStatus === 'In Container (Not Delivered)'
                                           ? '🚢 In Container (Not Delivered)'
+                                          : row.loadedQuantity > 0 && row.remainingQuantity > 0
+                                          ? `🏭 In WH (${row.remainingQuantity}/${row.quantity} CTN)`
                                           : '🏭 In Warehouse'}
-                                      </span>
-                                      <span
-                                        className={`px-1.5 py-0.5 rounded font-mono font-black border ${
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setActiveFlagInfo({ row, tab: 'risk' })}
+                                        title={(row.aiClearanceDetails?.riskReasons || []).join('\n') || 'Click for exact Risk % reasons'}
+                                        className={`px-1.5 py-0.5 rounded font-mono font-black border cursor-pointer hover:opacity-90 ${
                                           Number(row.clearanceRiskPct ?? 0) >= 70
                                             ? 'bg-rose-100 text-rose-800 border-rose-300'
                                             : Number(row.clearanceRiskPct ?? 0) >= 35
@@ -2576,18 +2622,28 @@ export default function SalesPortalPage() {
                                         }`}
                                       >
                                         {row.clearanceRiskPct !== undefined ? `Risk ${row.clearanceRiskPct}%` : 'Auto Risk'}
-                                      </span>
-                                      <span
-                                        className={`px-1.5 py-0.5 rounded font-bold border ${
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setActiveFlagInfo({ row, tab: 'bis' })}
+                                        title={
+                                          row.aiClearanceDetails
+                                            ? `${row.aiClearanceDetails.bisStandard || ''}\nBIS Effective From: ${row.aiClearanceDetails.bisFrom || 'N/A'}\nUntil/Status: ${row.aiClearanceDetails.bisUntil || 'N/A'}`
+                                            : 'Click for BIS effective start & end dates'
+                                        }
+                                        className={`px-1.5 py-0.5 rounded font-bold border cursor-pointer hover:opacity-90 ${
                                           row.bisRequired
                                             ? 'bg-amber-100 text-amber-900 border-amber-300'
                                             : 'bg-emerald-100 text-emerald-900 border-emerald-300'
                                         }`}
                                       >
                                         {row.bisRequired ? 'BIS Required' : 'No BIS'}
-                                      </span>
-                                      <span
-                                        className={`px-1.5 py-0.5 rounded font-bold border ${
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setActiveFlagInfo({ row, tab: 'movement' })}
+                                        title={row.aiClearanceDetails?.movementReason || row.clearanceMovementStatus || 'Click for movement restriction reason'}
+                                        className={`px-1.5 py-0.5 rounded font-bold border cursor-pointer hover:opacity-90 ${
                                           row.clearanceMovementStatus === 'Movement Not Allowed'
                                             ? 'bg-rose-600 text-white border-rose-700'
                                             : row.clearanceMovementStatus === 'Movement Restricted'
@@ -2596,26 +2652,28 @@ export default function SalesPortalPage() {
                                         }`}
                                       >
                                         {row.clearanceMovementStatus || 'Movement Allowed'}
-                                      </span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setActiveFlagInfo({ row, tab: 'all' })}
+                                        title={row.aiClearanceSummary || 'Click (?) for point-by-point China/India AI remarks & date rules'}
+                                        className="w-5 h-5 inline-flex items-center justify-center rounded-full bg-indigo-600 text-white font-black text-[11px] hover:bg-indigo-700 shadow-xs cursor-pointer"
+                                      >
+                                        ?
+                                      </button>
                                     </div>
-                                    <span
-                                      className={`px-1.5 py-0.5 rounded font-bold ${
-                                        row.salesRemarksLockedBySalesHead
-                                          ? 'bg-slate-800 text-white'
-                                          : 'bg-indigo-50 text-indigo-700'
-                                      }`}
-                                      title={
-                                        row.salesRemarksLockedBySalesHead
-                                          ? 'Manually edited by Sales Head — ML will NEVER overwrite and uses this for predictions'
-                                          : 'ML Auto-generated point-by-point clearance rule (locks once edited)'
-                                      }
-                                    >
-                                      {row.salesRemarksLockedBySalesHead ? '🔒 Sales Head Edited' : '✨ ML Live Auto'}
-                                    </span>
+                                    {row.salesRemarksLockedBySalesHead && (
+                                      <span
+                                        className="px-1.5 py-0.5 rounded font-bold bg-slate-800 text-white"
+                                        title="Manual note entered by Sales Head — weighted into ML Loading Plans"
+                                      >
+                                        🔒 Sales Head Edited
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="flex items-start space-x-1">
                                     <textarea
-                                      rows={5}
+                                      rows={2}
                                       value={sheetEdits[row.receipt]?.remarks !== undefined ? sheetEdits[row.receipt].remarks : (row.salesRemarks || '')}
                                       onChange={(e) => handleSheetRemarksChange(row.receipt, row.warehouse, e.target.value)}
                                       onBlur={(e) => {
@@ -2624,7 +2682,7 @@ export default function SalesPortalPage() {
                                         }
                                       }}
                                       title={sheetEdits[row.receipt]?.remarks !== undefined ? sheetEdits[row.receipt].remarks : (row.salesRemarks || '')}
-                                      placeholder="Auto-filled India-China BIS & clearance risk remark..."
+                                      placeholder="Sales Head remarks (weighted in ML loading plans)..."
                                       className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-[11px] leading-snug focus:ring-2 focus:ring-emerald-500 focus:outline-none resize-y"
                                     />
                                     {sheetEdits[row.receipt]?.remarks !== undefined && (
@@ -2829,6 +2887,129 @@ export default function SalesPortalPage() {
         }}
         receiptData={holdTarget}
       />
+
+      {/* INTERACTIVE FLAG & ? QUESTION MARK COMPLIANCE MODAL */}
+      {activeFlagInfo && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+          onClick={() => setActiveFlagInfo(null)}
+        >
+          <div
+            className="w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-black">
+                  Receipt {activeFlagInfo.row.receipt} • {activeFlagInfo.row.commodity || 'General Cargo'}
+                </h3>
+                <p className="text-[11px] text-slate-300 mt-0.5">
+                  {activeFlagInfo.row.aiClearanceDetails?.ruleBasis === 'loading_date'
+                    ? `Evaluated One-Time on Container Loading Date: ${activeFlagInfo.row.aiClearanceDetails?.referenceDate || activeFlagInfo.row.loadingDate || 'N/A'}`
+                    : `Evaluated Daily at 12 AM using Today's Rules: ${activeFlagInfo.row.aiClearanceDetails?.referenceDate || new Date().toISOString().slice(0, 10)}`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveFlagInfo(null)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Flag Selector Tabs */}
+            <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap gap-1.5 text-[11px] font-bold">
+              {(
+                [
+                  { id: 'all', label: '? All Remarks & Rules' },
+                  { id: 'bis', label: activeFlagInfo.row.bisRequired ? 'BIS Required (Dates)' : 'No BIS (Dates)' },
+                  { id: 'risk', label: `Risk ${activeFlagInfo.row.clearanceRiskPct ?? '--'}% Reason` },
+                  { id: 'movement', label: activeFlagInfo.row.clearanceMovementStatus || 'Movement Status' },
+                  { id: 'location', label: activeFlagInfo.row.cargoLocationStatus || 'Split & Stage' },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setActiveFlagInfo({ ...activeFlagInfo, tab: t.id })}
+                  className={`px-2.5 py-1 rounded-lg border transition ${
+                    activeFlagInfo.tab === t.id
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="p-4 space-y-3 text-xs text-slate-800 max-h-[65vh] overflow-y-auto">
+              {(activeFlagInfo.tab === 'bis' || activeFlagInfo.tab === 'all') && (
+                <div className={`p-3 rounded-xl border ${activeFlagInfo.row.bisRequired ? 'bg-amber-50 border-amber-200' : 'bg-emerald-50 border-emerald-200'}`}>
+                  <div className="font-black text-slate-900 mb-1">
+                    {activeFlagInfo.row.bisRequired ? '⚠️ BIS Certification Status: REQUIRED' : '✅ BIS Certification Status: NO BIS MANDATORY'}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                    <div><span className="font-bold">Standard:</span> {activeFlagInfo.row.aiClearanceDetails?.bisStandard || (activeFlagInfo.row.bisRequired ? 'India BIS QCO' : 'Non-BIS General')}</div>
+                    <div><span className="font-bold">Effective From Date:</span> {activeFlagInfo.row.aiClearanceDetails?.bisFrom || 'N/A'}</div>
+                    <div className="sm:col-span-2"><span className="font-bold">Active / End / Exemption Status:</span> {activeFlagInfo.row.aiClearanceDetails?.bisUntil || 'N/A'}</div>
+                  </div>
+                </div>
+              )}
+
+              {(activeFlagInfo.tab === 'movement' || activeFlagInfo.tab === 'all') && (
+                <div className="p-3 rounded-xl border bg-orange-50 border-orange-200">
+                  <div className="font-black text-slate-900 mb-1">
+                    Movement Tag: {activeFlagInfo.row.clearanceMovementStatus || 'Movement Allowed'}
+                  </div>
+                  <p className="text-[11px] text-slate-700">
+                    {activeFlagInfo.row.aiClearanceDetails?.movementReason || 'Standard movement clearance applies.'}
+                  </p>
+                </div>
+              )}
+
+              {(activeFlagInfo.tab === 'location' || activeFlagInfo.tab === 'all') && (
+                <div className="p-3 rounded-xl border bg-blue-50 border-blue-200">
+                  <div className="font-black text-slate-900 mb-1">
+                    Stage & Split Rule: {activeFlagInfo.row.cargoLocationStatus || 'In Warehouse'}
+                  </div>
+                  <p className="text-[11px] text-slate-700">
+                    {activeFlagInfo.row.aiClearanceDetails?.splitNote ||
+                      `Container: ${activeFlagInfo.row.container || 'Not Loaded yet'} • Receipt Date: ${activeFlagInfo.row.date || 'N/A'} • Loading Date: ${activeFlagInfo.row.loadingDate || 'Pending'}`}
+                  </p>
+                </div>
+              )}
+
+              {(activeFlagInfo.tab === 'risk' || activeFlagInfo.tab === 'all') && (
+                <div className="p-3 rounded-xl border bg-slate-50 border-slate-200 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-black text-slate-900">
+                      Point-by-Point Weighted Risk & Customs Reasons ({activeFlagInfo.row.clearanceRiskPct ?? '--'}%)
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-500">
+                      AI: {activeFlagInfo.row.aiClearanceDetails?.aiProvider || 'ML+Customs'}
+                    </span>
+                  </div>
+                  <ul className="space-y-1 text-[11px] text-slate-700">
+                    {(activeFlagInfo.row.aiClearanceDetails?.riskReasons || String(activeFlagInfo.row.aiClearanceSummary || '').split('\n').slice(1)).map((pt: string, i: number) => (
+                      <li key={i} className="bg-white border border-slate-200 rounded-md px-2.5 py-1.5">
+                        {pt}
+                      </li>
+                    ))}
+                  </ul>
+                  {activeFlagInfo.row.aiClearanceDetails?.chinaRule && (
+                    <p className="text-[11px] pt-1"><span className="font-bold">China Export Rule:</span> {activeFlagInfo.row.aiClearanceDetails.chinaRule}</p>
+                  )}
+                  {activeFlagInfo.row.aiClearanceDetails?.indiaRule && (
+                    <p className="text-[11px]"><span className="font-bold">India Import Rule:</span> {activeFlagInfo.row.aiClearanceDetails.indiaRule}</p>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* LOGOUT CONFIRMATION MODAL */}
       {showLogoutConfirm && (

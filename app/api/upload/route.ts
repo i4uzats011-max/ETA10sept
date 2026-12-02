@@ -14,6 +14,7 @@ import { indexSingleWarehouseReceipt } from '@/lib/typesense';
 import {
   backfillAllSalesClearanceRemarks,
   buildSimpleEnglishClearanceRemark,
+  ensureAiVerificationForCommodities,
   loadRemarkComputationContext,
 } from '@/lib/salesClearanceRemarkEngine';
 import {
@@ -622,22 +623,25 @@ export async function POST(req: NextRequest) {
       }
 
       if (whBulkOps.length > 0) {
+        await ensureAiVerificationForCommodities(savedReceiptDocs.map((d) => d.english || d.commodity || '')).catch(() => 0);
         const remarkCtx = await loadRemarkComputationContext().catch(() => ({}));
         const nowAuto = new Date();
         for (let i = 0; i < savedReceiptDocs.length; i++) {
           const doc = savedReceiptDocs[i];
           const comp = buildSimpleEnglishClearanceRemark(doc, {
             isLoaded: false,
+            forceTodayWarehouseEvaluation: true,
             receiptDate: doc.date,
             context: remarkCtx,
           });
-          doc.salesRemarks = comp.remark;
-          doc.salesRemarksUpdatedAt = nowAuto;
-          doc.salesRemarksUpdatedBy = 'auto_ml_customs';
+          doc.aiClearanceSummary = comp.remark;
+          doc.aiClearanceDetails = comp.details;
           doc.clearanceRiskPct = comp.riskPct;
           doc.bisRequired = comp.bisRequired;
           doc.clearanceMovementStatus = comp.movementStatus;
           doc.cargoLocationStatus = comp.cargoLocationStatus;
+          doc.aiRemarksEvaluatedAt = nowAuto;
+          doc.aiRemarksEvaluatedOnce = false;
         }
         await WarehouseReceipt.bulkWrite(whBulkOps);
         // Async index to Typesense

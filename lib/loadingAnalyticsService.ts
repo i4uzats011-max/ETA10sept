@@ -2,8 +2,11 @@ import fs from 'fs';
 import path from 'path';
 import Container from '@/models/Container';
 import Shipment from '@/models/Shipment';
+import WarehouseReceipt from '@/models/WarehouseReceipt';
 import EtaTrainingSnapshot from '@/models/EtaTrainingSnapshot';
 import LoadingPlanPrediction from '@/models/LoadingPlanPrediction';
+import ApiUsageLog from '@/models/ApiUsageLog';
+import AiCommodityBisCache from '@/models/AiCommodityBisCache';
 import { parseMetricNumber } from '@/lib/metricUtils';
 import { computeContainerStatus } from '@/lib/containerStatus';
 import { canonicalizeMlWarehouseName, evaluateItemCustomsRisk, resolveWarehouseGroup } from '@/lib/customsRulesEngine';
@@ -1373,6 +1376,120 @@ export async function buildFullLoadingAnalytics(modelState: any) {
     dec2SuccessTracking,
   };
 
+  // ML 15-Minute Training, 12 AM Daily Remarks Routine & AI Agent Failure Telemetry
+  const [recentTelemetryLogs, aiCachedCount, whTotalCnt, whAiDoneCnt, whManualCnt, shTotalCnt, shAiDoneCnt] = await Promise.all([
+    ApiUsageLog.find({
+      apiName: { $in: ['ml_cron_15m', 'cron_12am_routine', 'sales_remarks_sync', 'groq_ai', 'nvidia_nemotron', 'gemini_ai'] },
+    })
+      .sort({ createdAt: -1 })
+      .limit(200)
+      .lean()
+      .catch(() => []),
+    AiCommodityBisCache.countDocuments().catch(() => 0),
+    WarehouseReceipt.countDocuments().catch(() => 0),
+    WarehouseReceipt.countDocuments({ aiClearanceSummary: { $nin: ['', null] } }).catch(() => 0),
+    WarehouseReceipt.countDocuments({ salesRemarksLockedBySalesHead: true }).catch(() => 0),
+    Shipment.countDocuments().catch(() => 0),
+    Shipment.countDocuments({ aiClearanceSummary: { $nin: ['', null] } }).catch(() => 0),
+  ]);
+
+  const logsArr = recentTelemetryLogs as any[];
+  const runs15Min = logsArr
+    .filter((l) => l.apiName === 'ml_cron_15m')
+    .slice(0, 48)
+    .reverse()
+    .map((l) => ({
+      timestamp: l.createdAt ? new Date(l.createdAt).toISOString() : '',
+      label: l.createdAt ? new Date(l.createdAt).toISOString().slice(5, 16).replace('T', ' ') : '',
+      action: l.action || 'ml_15m_drift_check',
+      status: l.status === 'error' ? 'failed' : 'success',
+      durationMs: Number(l.latencyMs || 0),
+      accuracyPct: Number(l.metadata?.selectionAccuracyPct ?? (Number(m.selectionAccuracy || 0) * 100)) || 0,
+      rocAucPct: Number(l.metadata?.selectionRocAucPct ?? (Number(m.selectionRocAuc || 0) * 100)) || 0,
+      driftTriggered: Boolean(l.metadata?.autoRetrainTriggered),
+      pythonTrained: Boolean(l.metadata?.pythonTrained),
+      errorMessage: l.errorMessage || '',
+      modelVersion: l.model || '',
+    }));
+
+  const routine12AmRuns = logsArr
+    .filter((l) => l.apiName === 'cron_12am_routine' || l.apiName === 'sales_remarks_sync')
+    .slice(0, 30)
+    .map((l) => ({
+      timestamp: l.createdAt ? new Date(l.createdAt).toISOString() : '',
+      apiName: l.apiName,
+      action: l.action || '',
+      status: l.status === 'error' ? 'failed' : 'success',
+      processedTotal: Number(l.itemCount || l.metadata?.warehouseProcessed || 0),
+      updatedTotal: Number(l.metadata?.updatedTotal ?? ((l.metadata?.warehouseUpdated || 0) + (l.metadata?.shipmentUpdated || 0))),
+      warehouseProcessed: Number(l.metadata?.warehouseProcessed || 0),
+      warehouseUpdated: Number(l.metadata?.warehouseUpdated || 0),
+      shipmentProcessed: Number(l.metadata?.shipmentProcessed || 0),
+      shipmentUpdated: Number(l.metadata?.shipmentUpdated || 0),
+      skippedAlreadyEvaluated: Number(l.metadata?.skippedAlreadyEvaluated || 0),
+      pendingOrFailedCount: Number(l.metadata?.pendingOrFailedCount || 0),
+      aiVerifiedNewCount: Number(l.metadata?.aiVerifiedNewCount || 0),
+      durationMs: Number(l.latencyMs || 0),
+      errorMessage: l.errorMessage || '',
+    }));
+
+  const aiLogs = logsArr.filter((l) => ['groq_ai', 'nvidia_nemotron', 'gemini_ai'].includes(String(l.apiName || '')));
+  const aiProvMap = new Map<string, { key: string; apiName: string; model: string; total: number; success: number; error: number; totalLatencyMs: number }>();
+  for (const l of aiLogs) {
+    const k = `${l.apiName}::${l.model || l.endpoint || 'default'}`;
+    if (!aiProvMap.has(k)) {
+      aiProvMap.set(k, {
+        key: k,
+        apiName: String(l.apiName || ''),
+        model: String(l.model || l.endpoint || 'default'),
+        total: 0,
+        success: 0,
+        error: 0,
+        totalLatencyMs: 0,
+      });
+    }
+    const cur = aiProvMap.get(k)!;
+    cur.total++;
+    if (l.status === 'error') cur.error++;
+    else cur.success++;
+    cur.totalLatencyMs += Number(l.latencyMs || 0);
+  }
+  const aiProviderStats = Array.from(aiProvMap.values()).map((p) => ({
+    ...p,
+    avgLatencyMs: p.total ? Math.round(p.totalLatencyMs / p.total) : 0,
+    successRatePct: p.total ? Math.round((p.success / p.total) * 1000) / 10 : 100,
+  }));
+
+  const failedCallsReport = logsArr
+    .filter((l) => l.status === 'error' || Boolean(l.errorMessage))
+    .slice(0, 40)
+    .map((l) => ({
+      timestamp: l.createdAt ? new Date(l.createdAt).toISOString() : '',
+      apiName: l.apiName || '',
+      model: l.model || l.endpoint || '',
+      action: l.action || '',
+      errorMessage: l.errorMessage || 'Execution failed',
+      latencyMs: Number(l.latencyMs || 0),
+    }));
+
+  const mlAgentPerformanceAnalytics = {
+    runs15Min,
+    routine12AmRuns,
+    aiProviderStats,
+    failedCallsReport,
+    remarksCoverageSheet: {
+      aiCachedCommodities: aiCachedCount,
+      whTotal: whTotalCnt,
+      whAiUpdated: whAiDoneCnt,
+      whPending: Math.max(0, whTotalCnt - whAiDoneCnt),
+      shTotal: shTotalCnt,
+      shAiUpdated: shAiDoneCnt,
+      shPending: Math.max(0, shTotalCnt - shAiDoneCnt),
+      manualSalesHeadNotes: whManualCnt,
+    },
+    recentRetrainAudit: Array.isArray(modelState?.retrainHistory) ? modelState.retrainHistory.slice(-15).reverse() : [],
+  };
+
   return {
     success: true,
     generatedAt: new Date().toISOString(),
@@ -1393,5 +1510,6 @@ export async function buildFullLoadingAnalytics(modelState: any) {
       actualVsPredicted: deliveredContainerRows.slice(0, 20),
     },
     loadPlanLearningAnalytics,
+    mlAgentPerformanceAnalytics,
   };
 }

@@ -6,6 +6,7 @@ import WarehouseReceipt from '@/models/WarehouseReceipt';
 import Warehouse from '@/models/Warehouse';
 import LoadingPlanPrediction, { IPredictedLoadingItem } from '@/models/LoadingPlanPrediction';
 import LoadingPlanModelState from '@/models/LoadingPlanModelState';
+import AiCommodityBisCache from '@/models/AiCommodityBisCache';
 import { TradeNewsModel, fetchAndStoreTradeNews } from '@/lib/tradeNewsService';
 import {
   ITfLiveNewsVector,
@@ -946,7 +947,7 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
   newsVector: ITfLiveNewsVector;
   lastContainersSummary: Array<{ container: string; warehouseGroup: string; loadingDate: string; cbm: number; payloadKg: number }>;
 }> {
-  let [warehousesDocs, rawReceipts, recentContainers, recentNews] = await Promise.all([
+  let [warehousesDocs, rawReceipts, recentContainers, recentNews, aiBisCacheDocs] = await Promise.all([
     Warehouse.find({}).select('name city').lean(),
     WarehouseReceipt.find({
       quantity: { $gt: 0 },
@@ -959,12 +960,17 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
       ],
     })
       .select(
-        'receipt warehouse warehouseEntry date uploadedAt createdAt quantity loadedQuantity remainingQuantity volume loadedVolume remainingVolume weight loadedWeight remainingWeight party mainMarka subMarka packaging commodity english chinese notes remarks salesRemarks salesStatus isLabblerGoods type items goodsItems hasMismatch salesDiscrepancy status stockstatus isDelivered chinaStockState'
+        'receipt warehouse warehouseEntry date uploadedAt createdAt quantity loadedQuantity remainingQuantity volume loadedVolume remainingVolume weight loadedWeight remainingWeight party mainMarka subMarka packaging commodity english chinese notes remarks salesRemarks salesRemarksUpdatedBy salesRemarksLockedBySalesHead clearanceRiskPct bisRequired clearanceMovementStatus aiClearanceSummary salesStatus isLabblerGoods type items goodsItems hasMismatch salesDiscrepancy status stockstatus isDelivered chinaStockState'
       )
       .lean(),
     Container.find({}).sort({ loadingDate: -1, createdAt: -1 }).limit(8).select('container warehouse loadingDate startDate shipmentCount totalQuantity').lean(),
     TradeNewsModel.find({}).sort({ publishedAt: -1 }).limit(12).select('title description createdAt publishedAt').lean(),
+    AiCommodityBisCache.find({}).lean().catch(() => []),
   ]);
+  const aiBisMap = new Map<string, any>();
+  for (const ab of aiBisCacheDocs as any[]) {
+    if (ab?.commodityKey) aiBisMap.set(String(ab.commodityKey).trim().toUpperCase(), ab);
+  }
 
   // Refresh live trade news API non-blocking if stale > 12h (never block ML/UI request for 15s)
   const newestNewsAt = (recentNews as any[])[0]?.createdAt ? new Date((recentNews as any[])[0].createdAt).getTime() : 0;
@@ -1139,11 +1145,15 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
     const recKey = String(r.receipt || '').trim().toUpperCase();
     const isSalesHeadManual =
       Boolean(r.salesRemarksLockedBySalesHead) ||
-      Boolean(r.salesRemarks && r.salesRemarksUpdatedBy && r.salesRemarksUpdatedBy !== 'auto_ml_customs');
+      Boolean(r.salesRemarks && r.salesRemarksUpdatedBy && r.salesRemarksUpdatedBy !== 'auto_ml_customs' && !/^Risk:\s*\d+%/i.test(String(r.salesRemarks)));
     const shSignal = isSalesHeadManual ? parseSalesHeadRemarkSignals(r.salesRemarks) : null;
     const explicitRiskOverride =
       shSignal?.explicitRiskPct ??
       (shRiskOverrides[recKey] !== undefined ? Number(shRiskOverrides[recKey]) : undefined);
+
+    const aiKeyEn = String(r.english || r.commodity || '').trim().toUpperCase().replace(/\s+/g, ' ');
+    const aiKeyRaw = String(r.commodity || r.english || '').trim().toUpperCase().replace(/\s+/g, ' ');
+    const aiEntry = aiBisMap.get(aiKeyEn) || aiBisMap.get(aiKeyRaw);
 
     const customs = evaluateItemCustomsRisk(
       {
@@ -1157,6 +1167,41 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
         feedbackRiskOverride: explicitRiskOverride,
       }
     );
+
+    // Integrate AI BIS Cache + Daily/Container Compliance Remarks into ML Risk Management
+    const effectiveAiBisReq =
+      r.bisRequired !== null && r.bisRequired !== undefined
+        ? Boolean(r.bisRequired)
+        : Boolean(aiEntry?.bisRequired);
+    const movementStatus = String(r.clearanceMovementStatus || aiEntry?.movementRule || '');
+
+    if (explicitRiskOverride === undefined) {
+      if (r.clearanceRiskPct !== null && r.clearanceRiskPct !== undefined && Number(r.clearanceRiskPct) > 0) {
+        customs.riskScore = Math.max(5, Math.min(95, Math.round(customs.riskScore * 0.35 + Number(r.clearanceRiskPct) * 0.65)));
+      } else if (aiEntry) {
+        if (!effectiveAiBisReq && customs.riskScore >= 40 && customs.cargoType !== 'battery' && customs.cargoType !== 'copy') {
+          customs.riskScore = Math.min(customs.riskScore, Math.max(16, Number(aiEntry.baseRiskPct || 22)));
+        } else if (effectiveAiBisReq || movementStatus === 'Movement Not Allowed') {
+          customs.riskScore = Math.max(customs.riskScore, Number(aiEntry.baseRiskPct || 66));
+        }
+      }
+
+      if (effectiveAiBisReq || movementStatus === 'Movement Restricted' || movementStatus === 'Movement Not Allowed') {
+        customs.isRisky = true;
+        customs.requiresPartialLoad = true;
+      } else if (aiEntry && !effectiveAiBisReq && movementStatus === 'Movement Allowed' && customs.riskScore < 35) {
+        customs.isRisky = false;
+        customs.requiresPartialLoad = false;
+      }
+      customs.riskLevel =
+        customs.riskScore >= 80
+          ? 'CRITICAL'
+          : customs.riskScore >= 60
+          ? 'HIGH'
+          : customs.riskScore >= 35
+          ? 'MEDIUM'
+          : 'LOW';
+    }
 
     // Apply historical Sales Head category risk shift if no per-receipt explicit override
     if (explicitRiskOverride === undefined && shCategoryRiskShift[customs.itemCategory]) {
@@ -1172,10 +1217,10 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
           : customs.riskScore >= 35
           ? 'MEDIUM'
           : 'LOW';
-      customs.isRisky = customs.riskLevel === 'CRITICAL' || customs.riskLevel === 'HIGH' || customs.cargoType !== 'normal';
+      customs.isRisky = customs.riskLevel === 'CRITICAL' || customs.riskLevel === 'HIGH' || customs.cargoType !== 'normal' || effectiveAiBisReq;
     }
 
-    // ML probability scoring using trained coefficients + historical rates + party velocity + feedback calibration + Sales Head remark signals
+    // ML probability scoring using trained coefficients + historical rates + party velocity + feedback calibration + Sales Head manual remark weights + AI movement flags
     const tRate = typeRates[customs.cargoType]?.loadRate ?? 0.65;
     const cRate = catRates[customs.itemCategory]?.loadRate ?? 0.65;
     const mkKey = String(r.mainMarka || 'GENERIC').toUpperCase().trim().slice(0, 24);
@@ -1185,16 +1230,18 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
     const pLoadRate = pRateObj?.loadRate ?? 0.6;
     const pAvgDays = Number(pRateObj?.avgAgeDays ?? 18);
     const salesStatusStr = String(r.salesStatus || 'Normal');
+    const movementPenaltyBias =
+      movementStatus === 'Movement Not Allowed' ? -1.45 : movementStatus === 'Movement Restricted' ? -0.18 : 0.14;
     const salesBoost =
-      (/available to deliver/i.test(salesStatusStr) ? 0.22 : /hold/i.test(salesStatusStr) ? -0.45 : 0) +
-      (shSignal?.priorityLoad ? 0.25 : shSignal?.priorityHold ? -0.45 : 0);
+      (/available to deliver/i.test(salesStatusStr) ? 0.24 : /hold/i.test(salesStatusStr) ? -0.55 : 0) +
+      (shSignal?.priorityLoad ? 0.35 : shSignal?.priorityHold ? -0.65 : 0);
     const fastTurnBonus = pAvgDays <= 10 ? 0.14 : pAvgDays <= 20 ? 0.06 : 0;
     const customerVelocityScore = Math.round(
       Math.max(0, Math.min(1, pLoadRate * 0.5 + mRate * 0.25 + (bal.isPartiallyLoaded ? 0.15 : 0) + fastTurnBonus + salesBoost)) * 1000
     ) / 1000;
 
     const itemKey = `${whGroup.groupKey}::${recKey}`;
-    const fbItemBias = Number(itemLoadBias[itemKey] ?? itemLoadBias[recKey] ?? 0) + (shSignal?.loadBias || 0);
+    const fbItemBias = Number(itemLoadBias[itemKey] ?? itemLoadBias[recKey] ?? 0) + (shSignal ? shSignal.loadBias * 1.35 : 0) + movementPenaltyBias;
     const fbMarkaBias = Number(markaLoadBias[mkKey] ?? 0);
     const fbCatBias = Number(categoryLoadBias[customs.itemCategory] ?? 0);
     const fbWhBias = Number(warehouseLoadBias[rWh.toUpperCase()] ?? warehouseLoadBias[rWh] ?? 0);

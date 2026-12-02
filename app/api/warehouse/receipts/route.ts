@@ -15,7 +15,11 @@ import {
 } from '@/lib/translate';
 import { indexSingleWarehouseReceipt, deleteSingleWarehouseReceipt } from '@/lib/typesense';
 import { calculateReceiptBalance } from '@/lib/metricUtils';
-import { buildSimpleEnglishClearanceRemark, loadRemarkComputationContext } from '@/lib/salesClearanceRemarkEngine';
+import {
+  buildSimpleEnglishClearanceRemark,
+  ensureAiVerificationForCommodities,
+  loadRemarkComputationContext,
+} from '@/lib/salesClearanceRemarkEngine';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -702,6 +706,7 @@ export async function POST(req: NextRequest) {
     const initialStatus = isPlanAllocation ? 'Fully Loaded' : 'Received';
     const initialStockStatus = isPlanAllocation ? 'Dispatched' : 'In Stock';
 
+    await ensureAiVerificationForCommodities([effectiveCommodity]).catch(() => 0);
     const remarkCtx = await loadRemarkComputationContext().catch(() => ({}));
     const compRemark = buildSimpleEnglishClearanceRemark(
       {
@@ -718,6 +723,7 @@ export async function POST(req: NextRequest) {
       },
       {
         isLoaded: isPlanAllocation,
+        forceTodayWarehouseEvaluation: !isPlanAllocation,
         loadingDate: isPlanAllocation ? String((rest as any).loadingDate || (rest as any).date || '') : '',
         receiptDate: String((rest as any).date || ''),
         context: remarkCtx,
@@ -739,13 +745,17 @@ export async function POST(req: NextRequest) {
       items: processedItems,
       status: initialStatus,
       stockstatus: initialStockStatus,
-      salesRemarks: (rest as any).salesRemarks || compRemark.remark,
-      salesRemarksUpdatedAt: new Date(),
-      salesRemarksUpdatedBy: (rest as any).salesRemarks ? 'manual' : 'auto_ml_customs',
+      salesRemarks: (rest as any).salesRemarks || '',
+      salesRemarksUpdatedAt: (rest as any).salesRemarks ? new Date() : null,
+      salesRemarksUpdatedBy: (rest as any).salesRemarks ? 'manual' : '',
+      aiClearanceSummary: compRemark.remark,
+      aiClearanceDetails: compRemark.details,
       clearanceRiskPct: compRemark.riskPct,
       bisRequired: compRemark.bisRequired,
       clearanceMovementStatus: compRemark.movementStatus,
       cargoLocationStatus: compRemark.cargoLocationStatus,
+      aiRemarksEvaluatedAt: new Date(),
+      aiRemarksEvaluatedOnce: compRemark.details.ruleBasis === 'loading_date',
       uploadedAt: new Date(),
       ...rest,
     });

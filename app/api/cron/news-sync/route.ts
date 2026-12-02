@@ -1,13 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { CONFIG } from '@/lib/config';
+import { connectToDatabase } from '@/lib/mongodb';
 import { isAdminAuthenticated } from '@/lib/auth';
 import { fetchAndStoreTradeNews } from '@/lib/tradeNewsService';
 import { recordDailyEtaTrainingSnapshots } from '@/lib/etaPredictionModel';
 import { detectFeatureDriftAndAutoRetrain } from '@/lib/loadingPlanMlEngine';
 import LoadingPlanModelState from '@/models/LoadingPlanModelState';
-import { backfillAllSalesClearanceRemarks } from '@/lib/salesClearanceRemarkEngine';
+import WarehouseReceipt from '@/models/WarehouseReceipt';
+import Shipment from '@/models/Shipment';
+import ApiUsageLog from '@/models/ApiUsageLog';
+import {
+  backfillAllSalesClearanceRemarks,
+  ensureAiVerificationForCommodities,
+} from '@/lib/salesClearanceRemarkEngine';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 export async function GET(req: NextRequest) {
   return handleNewsSync(req);
@@ -33,7 +41,9 @@ async function handleNewsSync(req: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized cron execution' }, { status: 401 });
   }
 
+  const startedAt = Date.now();
   try {
+    await connectToDatabase();
     const result = await fetchAndStoreTradeNews();
     if (result?.liveRegulationSummary && Object.keys(result.liveRegulationSummary).length > 0) {
       await LoadingPlanModelState.updateOne(
@@ -41,6 +51,36 @@ async function handleNewsSync(req: NextRequest) {
         { $set: { liveRegulationSignals: result.liveRegulationSummary } }
       ).catch(() => null);
     }
+
+    // 1. Verify any brand-new unknown commodities from active warehouse & new shipments using Multi-AI failover
+    const [whCommodities, shCommodities] = await Promise.all([
+      WarehouseReceipt.distinct('english', { remainingQuantity: { $gt: 0 }, isDelivered: { $ne: true } }).catch(() => []),
+      Shipment.distinct('english', { aiRemarksEvaluatedOnce: { $ne: true } }).catch(() => []),
+    ]);
+    const aiVerifiedNewCount = await ensureAiVerificationForCommodities([
+      ...(whCommodities as string[]),
+      ...(shCommodities as string[]),
+    ]).catch(() => 0);
+
+    // 2. Daily 12 AM Recalculation:
+    // - Warehouse stock (including remaining cartons of Partly Loaded receipts): updated DAILY with Today Rules
+    // - Container Shipments: evaluated ONE-TIME using Loading Date (only un-evaluated new shipments)
+    const warehouseSync = await backfillAllSalesClearanceRemarks({
+      forceAll: true,
+      scope: 'warehouse',
+      receiptFilter: {
+        isDelivered: { $ne: true },
+        status: { $nin: ['Delivered', 'Fully Loaded'] },
+        $or: [{ remainingQuantity: { $gt: 0 } }, { remainingQuantity: null }],
+      },
+    }).catch((e) => ({ error: e?.message || 'WH sync error', warehouseProcessed: 0, warehouseUpdated: 0, shipmentProcessed: 0, shipmentUpdated: 0, skippedAlreadyEvaluated: 0, clearedAutoSalesRemarks: 0, totalProcessed: 0 }));
+
+    const oneTimeShipmentSync = await backfillAllSalesClearanceRemarks({
+      forceAll: false,
+      scope: 'shipments',
+      shipmentFilter: { aiRemarksEvaluatedOnce: { $ne: true } },
+    }).catch((e) => ({ error: e?.message || 'Shipment sync error', warehouseProcessed: 0, warehouseUpdated: 0, shipmentProcessed: 0, shipmentUpdated: 0, skippedAlreadyEvaluated: 0, clearedAutoSalesRemarks: 0, totalProcessed: 0 }));
+
     const mlSnapshotResult = await recordDailyEtaTrainingSnapshots({
       recordedSource: 'midnight_news_sync_cron',
     }).catch((e) => ({ error: e?.message || 'Snapshot recording skipped' }));
@@ -48,21 +88,62 @@ async function handleNewsSync(req: NextRequest) {
       autoRetrainIfNeeded: true,
       triggerSource: 'live_news_regulation_sync',
     }).catch((e) => ({ error: e?.message || 'Drift check skipped' }));
-    const salesRemarksSync = await backfillAllSalesClearanceRemarks({
-      receiptFilter: { remainingQuantity: { $gt: 0 } },
-    }).catch(() => null);
+
+    const durationMs = Date.now() - startedAt;
+    const processedTotal = (warehouseSync.warehouseProcessed || 0) + (oneTimeShipmentSync.shipmentProcessed || 0);
+    const updatedTotal = (warehouseSync.warehouseUpdated || 0) + (oneTimeShipmentSync.shipmentUpdated || 0);
+    const hasPartialError = Boolean((warehouseSync as any).error || (oneTimeShipmentSync as any).error || (lpDriftResult as any)?.error);
+
+    await ApiUsageLog.create({
+      apiName: 'cron_12am_routine',
+      action: 'midnight_remarks_and_rules_sync',
+      endpoint: '/api/cron/news-sync',
+      model: 'multi_ai_plus_ml_rules',
+      status: hasPartialError ? 'error' : 'success',
+      itemCount: processedTotal,
+      latencyMs: durationMs,
+      errorMessage: hasPartialError
+        ? [String((warehouseSync as any).error || ''), String((oneTimeShipmentSync as any).error || ''), String((lpDriftResult as any)?.error || '')]
+            .filter(Boolean)
+            .join(' | ')
+            .slice(0, 300)
+        : '',
+      metadata: {
+        aiVerifiedNewCount,
+        warehouseProcessed: warehouseSync.warehouseProcessed || 0,
+        warehouseUpdated: warehouseSync.warehouseUpdated || 0,
+        shipmentProcessed: oneTimeShipmentSync.shipmentProcessed || 0,
+        shipmentUpdated: oneTimeShipmentSync.shipmentUpdated || 0,
+        skippedAlreadyEvaluated: (warehouseSync.skippedAlreadyEvaluated || 0) + (oneTimeShipmentSync.skippedAlreadyEvaluated || 0),
+        updatedTotal,
+        pendingOrFailedCount: Math.max(0, processedTotal - updatedTotal - (warehouseSync.skippedAlreadyEvaluated || 0) - (oneTimeShipmentSync.skippedAlreadyEvaluated || 0)),
+        newsCount: (result as any)?.savedCount ?? (result as any)?.articles?.length ?? 0,
+      },
+    }).catch(() => {});
 
     return NextResponse.json({
       success: true,
-      message: 'Midnight China-India Trade & Shipping News Sync Completed',
+      message: 'Midnight 12 AM China-India Customs Rules, AI BIS Verification & Remarks Sync Completed',
       data: result,
+      aiVerifiedNewCount,
+      warehouseSync,
+      oneTimeShipmentSync,
       mlSnapshots: mlSnapshotResult,
       loadingPlanDrift: lpDriftResult,
-      salesRemarksSync,
+      durationMs,
       timestamp: new Date().toISOString(),
     });
   } catch (err: any) {
     console.error('[Cron News Sync Error]:', err);
+    await ApiUsageLog.create({
+      apiName: 'cron_12am_routine',
+      action: 'midnight_remarks_and_rules_sync',
+      endpoint: '/api/cron/news-sync',
+      status: 'error',
+      itemCount: 0,
+      latencyMs: Date.now() - startedAt,
+      errorMessage: String(err?.message || 'Trade news & 12 AM remarks sync failed').slice(0, 300),
+    }).catch(() => {});
     return NextResponse.json(
       {
         success: false,
