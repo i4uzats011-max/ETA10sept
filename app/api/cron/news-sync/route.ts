@@ -42,9 +42,13 @@ async function handleNewsSync(req: NextRequest) {
   }
 
   const startedAt = Date.now();
+  const isFullMigration = req.nextUrl?.searchParams?.get('fullMigration') === '1';
+  const withTimeout = <T,>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
+    Promise.race([p, new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms))]);
+
   try {
     await connectToDatabase();
-    const result = await fetchAndStoreTradeNews();
+    const result = await withTimeout(fetchAndStoreTradeNews().catch(() => null), 10000, null as any);
     if (result?.liveRegulationSummary && Object.keys(result.liveRegulationSummary).length > 0) {
       await LoadingPlanModelState.updateOne(
         { modelKey: 'primary_loading_plan_model' },
@@ -52,15 +56,19 @@ async function handleNewsSync(req: NextRequest) {
       ).catch(() => null);
     }
 
-    // 1. Verify any brand-new unknown commodities from active warehouse & new shipments using Multi-AI failover
+    // 1. Verify any brand-new unknown commodities from active warehouse & new shipments using Multi-AI failover (10s cap)
     const [whCommodities, shCommodities] = await Promise.all([
       WarehouseReceipt.distinct('english', { remainingQuantity: { $gt: 0 }, isDelivered: { $ne: true } }).catch(() => []),
       Shipment.distinct('english', { aiRemarksEvaluatedOnce: { $ne: true } }).catch(() => []),
     ]);
-    const aiVerifiedNewCount = await ensureAiVerificationForCommodities([
-      ...(whCommodities as string[]),
-      ...(shCommodities as string[]),
-    ]).catch(() => 0);
+    const aiVerifiedNewCount = await withTimeout(
+      ensureAiVerificationForCommodities([
+        ...(whCommodities as string[]),
+        ...(shCommodities as string[]),
+      ]).catch(() => 0),
+      10000,
+      0
+    );
 
     // 2. Daily 12 AM Recalculation:
     // - Warehouse stock (including remaining cartons of Partly Loaded receipts): updated DAILY with Today Rules
@@ -68,11 +76,13 @@ async function handleNewsSync(req: NextRequest) {
     const warehouseSync = await backfillAllSalesClearanceRemarks({
       forceAll: true,
       scope: 'warehouse',
-      receiptFilter: {
-        isDelivered: { $ne: true },
-        status: { $nin: ['Delivered', 'Fully Loaded'] },
-        $or: [{ remainingQuantity: { $gt: 0 } }, { remainingQuantity: null }],
-      },
+      receiptFilter: isFullMigration
+        ? {}
+        : {
+            isDelivered: { $ne: true },
+            status: { $nin: ['Delivered', 'Fully Loaded'] },
+            $or: [{ remainingQuantity: { $gt: 0 } }, { remainingQuantity: null }],
+          },
     }).catch((e) => ({ error: e?.message || 'WH sync error', warehouseProcessed: 0, warehouseUpdated: 0, shipmentProcessed: 0, shipmentUpdated: 0, skippedAlreadyEvaluated: 0, clearedAutoSalesRemarks: 0, totalProcessed: 0 }));
 
     const oneTimeShipmentSync = await backfillAllSalesClearanceRemarks({
@@ -81,13 +91,30 @@ async function handleNewsSync(req: NextRequest) {
       shipmentFilter: { aiRemarksEvaluatedOnce: { $ne: true } },
     }).catch((e) => ({ error: e?.message || 'Shipment sync error', warehouseProcessed: 0, warehouseUpdated: 0, shipmentProcessed: 0, shipmentUpdated: 0, skippedAlreadyEvaluated: 0, clearedAutoSalesRemarks: 0, totalProcessed: 0 }));
 
-    const mlSnapshotResult = await recordDailyEtaTrainingSnapshots({
-      recordedSource: 'midnight_news_sync_cron',
-    }).catch((e) => ({ error: e?.message || 'Snapshot recording skipped' }));
-    const lpDriftResult = await detectFeatureDriftAndAutoRetrain({
-      autoRetrainIfNeeded: true,
-      triggerSource: 'live_news_regulation_sync',
-    }).catch((e) => ({ error: e?.message || 'Drift check skipped' }));
+    // Only run secondary ML snapshot & light drift check if elapsed time < 30s so 12 AM cron never hits Vercel 504
+    const elapsedBeforeMl = Date.now() - startedAt;
+    const mlSnapshotResult =
+      elapsedBeforeMl < 30000
+        ? await withTimeout(
+            recordDailyEtaTrainingSnapshots({ recordedSource: 'midnight_news_sync_cron' }).catch((e) => ({
+              error: e?.message || 'Snapshot recording skipped',
+            })),
+            12000,
+            { error: 'Snapshot step skipped (time guard)' }
+          )
+        : { skipped: true, reason: 'Elapsed time guard' };
+
+    const lpDriftResult =
+      Date.now() - startedAt < 42000
+        ? await withTimeout(
+            detectFeatureDriftAndAutoRetrain({
+              autoRetrainIfNeeded: false,
+              triggerSource: 'live_news_regulation_sync',
+            }).catch((e) => ({ error: e?.message || 'Drift check skipped' })),
+            10000,
+            { error: 'Drift step skipped (time guard)' }
+          )
+        : { skipped: true, reason: 'Elapsed time guard' };
 
     const durationMs = Date.now() - startedAt;
     const processedTotal = (warehouseSync.warehouseProcessed || 0) + (oneTimeShipmentSync.shipmentProcessed || 0);

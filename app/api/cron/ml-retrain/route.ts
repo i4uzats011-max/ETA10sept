@@ -41,7 +41,10 @@ async function handleMlDriftAndRetrain(req: NextRequest) {
   const startedAt = Date.now();
   try {
     await connectToDatabase();
-    const newsRes = await fetchAndStoreTradeNews().catch(() => null);
+    const newsRes = await Promise.race([
+      fetchAndStoreTradeNews().catch(() => null),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+    ]);
     if (newsRes?.liveRegulationSummary && Object.keys(newsRes.liveRegulationSummary).length > 0) {
       await LoadingPlanModelState.updateOne(
         { modelKey: 'primary_loading_plan_model' },
@@ -49,18 +52,23 @@ async function handleMlDriftAndRetrain(req: NextRequest) {
       ).catch(() => null);
     }
     const forceParam = req.nextUrl?.searchParams?.get('force') === '1';
-    const driftStatus = await detectFeatureDriftAndAutoRetrain({
-      autoRetrainIfNeeded: true,
-      forceRetrain: forceParam,
-      triggerSource: forceParam ? 'scheduled_15m_cron' : 'scheduled_cron',
-    });
+    const driftStatus: any = await Promise.race([
+      detectFeatureDriftAndAutoRetrain({
+        autoRetrainIfNeeded: true,
+        forceRetrain: forceParam,
+        triggerSource: forceParam ? 'scheduled_15m_cron' : 'scheduled_cron',
+      }),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('ML 15m retrain exceeded 42s serverless time budget')), 42000)
+      ),
+    ]);
 
     let pythonTrained = false;
     let pythonTrainError = '';
-    if (driftStatus.autoRetrainTriggered) {
+    if (driftStatus.autoRetrainTriggered && process.env.VERCEL !== '1') {
       try {
         const scriptPath = path.join(process.cwd(), 'ml', 'train_loading_plan_model.py');
-        await execFileAsync('py', [scriptPath], { timeout: 25000 });
+        await execFileAsync('py', [scriptPath], { timeout: 15000 });
         pythonTrained = true;
       } catch (pyErr: any) {
         pythonTrainError = String(pyErr?.message || 'Python trainer skipped/unavailable');
