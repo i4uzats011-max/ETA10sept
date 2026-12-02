@@ -4,6 +4,7 @@ import TrackingQuery from '@/models/TrackingQuery';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
 import Shipment from '@/models/Shipment';
 import { isCustomerQueryAccessAuthorized } from '@/lib/auth';
+import { processPendingCustomerQueriesIfDue } from '@/lib/queryAutoResponder';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,6 +16,12 @@ export async function GET(req: NextRequest) {
 
   try {
     await connectToDatabase();
+
+    // Auto-reply to any pending queries past their 15–45 minute human SLA window before listing
+    await Promise.race([
+      processPendingCustomerQueriesIfDue({ minIntervalMs: 30_000 }).catch(() => null),
+      new Promise((resolve) => setTimeout(resolve, 4500)),
+    ]);
 
     const queries = await TrackingQuery.find({}).sort({ createdAt: -1 }).lean();
 

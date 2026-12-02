@@ -244,12 +244,25 @@ export interface IShipmentDetailItem {
   portDate?: string;
   rawEta?: string;
   eta?: string;
+  warehouse?: string;
+  quantity?: number;
+  loadedQuantity?: number;
+  remainingQuantity?: number;
+  loadingDate?: string;
+  currentLocation?: string;
+  vesselName?: string;
+  mlPredictedEta?: string;
+  mlConfidenceNote?: string;
+  bisRequired?: boolean;
+  clearanceRiskPct?: number;
+  movementStatus?: string;
+  loadingPlanQueueNote?: string;
 }
 
 /**
  * Human-sounding, empathetic customer query answer generator
  * Strictly verifies current status against database records, compares with today's date,
- * and provides factual, warm replies (e.g. clearly stating delivered shipments if already completed).
+ * blends ML model transit/loading intelligence, and mirrors customer language warmly.
  */
 export async function generateHumanCustomerReply(params: {
   customerName?: string;
@@ -260,6 +273,7 @@ export async function generateHumanCustomerReply(params: {
   shipmentDetails?: IShipmentDetailItem[];
   smartExcuse?: string;
   newsContext?: string;
+  mlExperienceContext?: string;
   commodity?: string;
   containerNo?: string;
   portDate?: string;
@@ -275,6 +289,7 @@ export async function generateHumanCustomerReply(params: {
     shipmentDetails = [],
     smartExcuse,
     newsContext,
+    mlExperienceContext,
     commodity,
     containerNo,
     portDate,
@@ -293,18 +308,23 @@ export async function generateHumanCustomerReply(params: {
       ? (customerName ? `Namaste ${customerName} ji,` : 'Namaste ji,')
       : (customerName ? `Dear ${customerName},` : 'Hello,'));
 
-  // Format verified shipment items
+  // Format verified shipment & warehouse split items with live + ML model signals
   let shipmentsSummaryText = '';
   if (shipmentDetails.length > 0) {
     shipmentsSummaryText = shipmentDetails
-      .map(
-        (s, i) =>
-          `${i + 1}. Receipt #${s.receipt} (Container: ${s.container}, Commodity: ${s.commodity}) -> Current Status: ${s.status}${
-            s.isDelivered || s.deliveryDate
-              ? ` [ALREADY DELIVERED on ${s.deliveryDate || 'recorded date'}]`
-              : ` [ETA: ${s.eta || 'Pending'}, Port Date: ${s.portDate || 'En route'}]`
-          }`
-      )
+      .map((s, i) => {
+        const parts: string[] = [
+          `${i + 1}. Receipt #${s.receipt} (${s.container}${s.warehouse ? ` • WH: ${s.warehouse}` : ''}, Commodity: ${s.commodity}${s.quantity ? `, ${s.quantity} CTN` : ''}) -> Current Status: ${s.status}`,
+        ];
+        if (s.isDelivered || s.deliveryDate) {
+          parts.push(`[ALREADY DELIVERED on ${s.deliveryDate || 'recorded date'}]`);
+        } else if (s.remainingQuantity && s.remainingQuantity > 0 && /warehouse/i.test(s.status)) {
+          parts.push(`[In China Warehouse: ${s.remainingQuantity} CTN remaining | ${s.movementStatus || 'Cleared'}${s.clearanceRiskPct !== undefined ? ` | Customs Risk ${s.clearanceRiskPct}%` : ''}${s.loadingPlanQueueNote ? ` | ${s.loadingPlanQueueNote}` : ''}]`);
+        } else {
+          parts.push(`[Loaded: ${s.loadingDate || 'Scheduled'} | Carrier ETA: ${s.eta || 'Pending'}${s.mlPredictedEta ? ` | ML Predicted ETA: ${s.mlPredictedEta}` : ''}${s.currentLocation ? ` | Location: ${s.currentLocation}` : ''}${s.mlConfidenceNote ? ` | ${s.mlConfidenceNote}` : ''}]`);
+        }
+        return parts.join(' ');
+      })
       .join('\n');
   } else {
     shipmentsSummaryText = `Receipt #${receiptNo} (Container: ${containerNo || 'Scheduled'}, Commodity: ${commodity || 'General Cargo'}) -> Current Status: ${status} [ETA: ${eta || 'Under tracking'}, Port: ${portDate || 'En route'}]`;
@@ -315,28 +335,24 @@ export async function generateHumanCustomerReply(params: {
       ? shipmentDetails.every((s) => s.isDelivered || s.status.toLowerCase().includes('deliver'))
       : status.toLowerCase().includes('deliver');
 
-  const systemPrompt = `You are an experienced, empathetic Senior Operations Support Specialist at US International Logistics (China-to-India Freight).
-You are answering a customer tracking query, matching our official customer chat policy.
+  const systemPrompt = `You are a seasoned, warm Senior Operations Specialist at US International Logistics (China-to-India Sea/Land Freight & Customs).
+Write a helpful, reassuring reply with genuine human warmth—not robotic—grounded in our live container tracking updates and ML route experience.
 
 CRITICAL INSTRUCTIONS & CHAT POLICY:
-1. TODAY'S EXACT DATE IS: ${todayDate}. Compare all timestamps strictly against today.
-2. VERIFIED STATUS RULES:
-   - IF ALL SHIPMENTS ARE ALREADY DELIVERED: Confirm warmly that the shipments have already been safely delivered, mentioning their exact recorded delivery dates. NEVER say they will arrive today or in the future if they were delivered earlier.
-   - IF SHIPMENTS ARE IN TRANSIT OR DELAYED: Give a genuine, reassuring explanation like we do in our customer chat, citing real maritime / customs reasons (e.g. Indian Customs RMS random verification, ICEGATE queue sync, port gantry berth bunching, or transshipment queues).
-${smartExcuse ? `   - Suggested Logistics Context / Smart Reason: "${smartExcuse}"` : ''}
-${newsContext ? `   - Current Maritime / Trade Environment: "${newsContext}"` : ''}
-3. STRICT LANGUAGE MIRRORING (CRITICAL MANDATORY USER RULE):
-   - The customer wrote in: ${detectedLang}.
-   - You MUST reply in the EXACT SAME language (${detectedLang}) as the customer:
-     * If customer wrote in English -> Reply ONLY in polished, empathetic English.
-     * If customer wrote in Hindi (Devanagari script) -> Reply ONLY in polite Hindi (Devanagari).
-     * If customer wrote in Hinglish (Roman Hindi) -> Reply ONLY in natural, reassuring Hinglish (Roman script).
-     * NEVER reply in Hindi/Hinglish to an English inquiry!
-     * NEVER reply in English to a Hindi or Hinglish inquiry!
-4. REASSURANCE & TIMING POLICY:
-   - STRICTLY FORBIDDEN: NEVER mention "45 days standard time" or rigid day counts.
-   - Reassure the customer that their goods are 100% safe and intact, giving a realistic ETA window in relative terms (e.g. "अगले हफ्ते के बुध को", "next week Wednesday").
-   - Keep the reply between 2 to 4 concise, polite sentences.`;
+1. TODAY'S EXACT DATE IS: ${todayDate}. Compare all loading dates, ETAs, and delivery dates strictly against today.
+2. VERIFIED STATUS & SPLIT HANDLING:
+   - IF ALREADY DELIVERED: Confirm warmly with the exact delivery date and container number (${todayDate} vs deliveryDate). Never give a future ETA for already delivered goods.
+   - IF STILL IN CHINA WAREHOUSE / PARTLY LOADED: State clearly which cartons are already loaded in which container (with ETA) and confirm the remaining cartons are safely in the China warehouse, sharing realistic container-loading readiness based on customs clearance & our ML loading schedule.
+   - IF IN TRANSIT / DELAYED AT PORT: Explain calmly with real experienced port/customs operational insight (customs RMS checks, Nhava Sheva/Mundra berth sequencing, transshipment, or ICEGATE clearance windows) plus realistic upcoming ETA windows.
+${mlExperienceContext ? `   - Live ML Model Experience & Transit Calibration: "${mlExperienceContext}"` : ''}
+${smartExcuse ? `   - Verified Logistics Context: "${smartExcuse}"` : ''}
+${newsContext ? `   - Live Port / Trade News: "${newsContext}"` : ''}
+3. STRICT LANGUAGE MIRRORING (MANDATORY):
+   - Customer wrote in: ${detectedLang}.
+   - Reply ONLY in ${detectedLang} (warm natural English for English; polite Devanagari Hindi for Hindi; natural Roman Hinglish for Hinglish).
+4. HUMAN TOUCH & TIMING POLICY:
+   - NEVER use rigid robotic slogans like "45 days standard time".
+   - Sound like a real senior logistics desk coordinator speaking directly to the client, assuring 100% safety of cargo and sharing clear, practical next steps in 2–4 crisp sentences.`;
 
   const userPrompt = `Customer Inquiry: "${customerMessage}"
 Customer Name / Marka: ${customerName || marka || 'Valued Client'}
@@ -344,16 +360,16 @@ Detected Customer Language: ${detectedLang}
 Today's Date: ${todayDate}
 Are All Shipments Already Delivered?: ${allDelivered ? 'YES' : 'NO'}
 
-Shipment Status from Database:
+Live Database + ML Tracking Details:
 ${shipmentsSummaryText}
 
-Please write the chat-style response strictly in ${detectedLang} following all rules above.`;
+Please write the human-sounding, ML-informed response strictly in ${detectedLang}.`;
 
   const { text } = await executeDualAiCompletion({
     systemPrompt,
     userPrompt,
     temperature: 0.35,
-    maxTokens: 400,
+    maxTokens: 700,
     actionContext: 'customer_query_reply',
   });
 

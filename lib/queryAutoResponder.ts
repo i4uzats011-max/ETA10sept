@@ -1,9 +1,15 @@
+import fs from 'fs';
+import path from 'path';
 import { connectToDatabase } from '@/lib/mongodb';
 import TrackingQuery from '@/models/TrackingQuery';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
 import Shipment from '@/models/Shipment';
+import Container from '@/models/Container';
+import LoadingPlanPrediction from '@/models/LoadingPlanPrediction';
+import LoadingPlanModelState from '@/models/LoadingPlanModelState';
 import SalesMessage from '@/models/SalesMessage';
-import { generateHumanCustomerReply } from '@/lib/dualAiService';
+import ApiUsageLog from '@/models/ApiUsageLog';
+import { generateHumanCustomerReply, IShipmentDetailItem } from '@/lib/dualAiService';
 import { getSmartExcuse, getLatestTradeNewsForContext } from '@/lib/tradeNewsService';
 
 export interface IAutoReplyResult {
@@ -20,8 +26,8 @@ export interface IAutoReplyResult {
 }
 
 /**
- * Generates a pseudo-random, deterministic human jitter window for a query (135 to 195 minutes:
- * 2 hrs 15 mins to 3 hrs 15 mins, e.g. 2h 15m, 2h 45m, 3h 05m, 3h 10m).
+ * Generates a deterministic human-like reply window between 15 and 45 minutes
+ * (e.g. 17m, 26m, 34m, 43m) so responses feel organic and timely.
  */
 function getVariableHumanDelayMinutes(idStr: string): number {
   let hash = 0;
@@ -29,22 +35,45 @@ function getVariableHumanDelayMinutes(idStr: string): number {
     hash = (hash << 5) - hash + idStr.charCodeAt(i);
     hash |= 0;
   }
-  const variance = Math.abs(hash) % 60; // 0 to 59 minutes
-  return 135 + variance; // 135 to 194 minutes (2h 15m - 3h 14m)
+  const variance = Math.abs(hash) % 31; // 0 to 30 minutes
+  return 15 + variance; // 15 to 45 minutes
+}
+
+function loadMlSummarySnapshot(): string {
+  try {
+    const p = path.join(process.cwd(), 'ml', 'trained_model_summary.json');
+    if (!fs.existsSync(p)) return '';
+    const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+    const sm = parsed?.stageModels || {};
+    const dryMae = sm?.dry_clearance_buffer?.ensembleCvMaeDays;
+    const seaMae = sm?.sea_clearance_buffer?.ensembleCvMaeDays;
+    const loadMae = sm?.load_to_deliv?.ensembleCvMaeDays;
+    return [
+      loadMae ? `ML Load->Delivery CV MAE ~${Number(loadMae).toFixed(1)}d` : '',
+      dryMae ? `Dry clearance MAE ~${Number(dryMae).toFixed(1)}d` : '',
+      seaMae ? `Sea clearance MAE ~${Number(seaMae).toFixed(1)}d` : '',
+    ]
+      .filter(Boolean)
+      .join(' | ');
+  } catch {
+    return '';
+  }
 }
 
 /**
- * Scans pending customer queries and automatically replies like our chat interface:
- * - Uses realistic China-India trade excuses & maritime news (Customs RMS, berth congestion, rail rake allocation)
- * - Variable timing: Replies only after an organic human window (2h 15m to 3h 15m) has elapsed
- * - Verified against live DB: if goods are delivered, accurately confirms delivery dates
+ * Scans pending customer queries and automatically replies within 15–45 minutes
+ * with latest Container/Warehouse sync updates + ML ETA/Loading intelligence + warm human touch.
  */
 export async function processPendingCustomerQueries(options?: {
   forceImmediate?: boolean;
+  token?: string;
 }): Promise<IAutoReplyResult> {
   await connectToDatabase();
 
-  const pendingQueries = await TrackingQuery.find({ status: 'Pending' })
+  const qFilter: Record<string, any> = { status: 'Pending' };
+  if (options?.token) qFilter.token = options.token;
+
+  const pendingQueries = await TrackingQuery.find(qFilter)
     .sort({ createdAt: 1 })
     .limit(50);
 
@@ -54,7 +83,20 @@ export async function processPendingCustomerQueries(options?: {
 
   const now = Date.now();
   const todayStr = new Date().toISOString().slice(0, 10);
-  const liveNewsContext = await getLatestTradeNewsForContext();
+  const [liveNewsContext, modelState, activePredPlans] = await Promise.all([
+    getLatestTradeNewsForContext().catch(() => ''),
+    LoadingPlanModelState.findOne({ modelKey: 'primary_loading_plan_model' })
+      .select('modelVersion metrics learnedConstraints')
+      .lean()
+      .catch(() => null),
+    LoadingPlanPrediction.find({ status: { $in: ['Predicted', 'Frozen'] } })
+      .sort({ createdAt: -1 })
+      .limit(20)
+      .select('planName warehouseGroup items status targetCbm createdAt')
+      .lean()
+      .catch(() => []),
+  ]);
+  const mlSummaryText = loadMlSummarySnapshot();
 
   const repliedQueries: Array<{
     queryId: string;
@@ -74,72 +116,158 @@ export async function processPendingCustomerQueries(options?: {
       const elapsedMinutes = Math.floor((now - createdAtMs) / 60000);
       const targetDelayMinutes = getVariableHumanDelayMinutes(queryIdStr);
 
-      // Human variable timing check: only reply if query has matured past its variable threshold
+      // Human 15-45 min window check
       if (!options?.forceImmediate && elapsedMinutes < targetDelayMinutes) {
         skippedPrematureCount++;
         continue;
       }
 
       const receiptNo = String(query.receiptNo || '').trim();
-      const receiptList = receiptNo.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+      const receiptList = Array.from(
+        new Set(
+          receiptNo
+            .split(/[\s,]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        )
+      );
 
-      // 1. Fetch live DB records for all receipts
+      // 1. Fetch ALL latest WarehouseReceipt, Shipment, and Container docs across all splits
       const [whList, shList] = await Promise.all([
         WarehouseReceipt.find({ receipt: { $in: [receiptNo, ...receiptList] } }).lean(),
         Shipment.find({ receipt: { $in: [receiptNo, ...receiptList] } }).lean(),
       ]);
 
-      // 2. Build detailed per-receipt tracking context
-      const shipmentDetails = receiptList.map((rNo) => {
-        const sh = shList.find((s) => s.receipt === rNo);
-        const wh = whList.find((w) => w.receipt === rNo);
+      const contNames = Array.from(
+        new Set((shList as any[]).map((s) => String(s.container || '').trim()).filter(Boolean))
+      );
+      const contDocs = contNames.length
+        ? await Container.find({ container: { $in: contNames } })
+            .select('container status loadingDate eta destinationDate deliveryDate isDelivered currentLocation vesselName mlEtaPrediction')
+            .lean()
+        : [];
+      const contMap = new Map<string, any>();
+      for (const c of contDocs as any[]) {
+        if (c.container) contMap.set(String(c.container).trim().toUpperCase(), c);
+      }
 
-        const container = sh?.container || wh?.container || 'TBA';
-        const rawStatus = (sh?.status || wh?.status || 'In Transit').trim();
-        const deliveryDate = sh?.deliveryDate || '';
-        const isDelivered =
-          rawStatus.toLowerCase().includes('deliver') ||
-          (deliveryDate && deliveryDate <= todayStr);
+      // Check active ML predicted loading plans for any matching receipts
+      const queuedPlanByReceipt = new Map<string, string>();
+      for (const p of activePredPlans as any[]) {
+        for (const it of p.items || []) {
+          const rk = String(it?.receipt || '').trim().toUpperCase();
+          if (rk && !queuedPlanByReceipt.has(rk)) {
+            queuedPlanByReceipt.set(rk, `${p.planName || p.warehouseGroup} (${p.status})`);
+          }
+        }
+      }
 
-        return {
-          receipt: rNo,
-          container,
-          commodity: wh?.english || wh?.commodity || wh?.chinese || 'General Cargo',
-          status: isDelivered ? 'Delivered' : rawStatus,
-          isDelivered: Boolean(isDelivered),
-          deliveryDate,
-          portDate: sh?.destinationDate || '',
-          rawEta: sh?.rawEta || '',
-          eta: sh?.eta || sh?.actualEta || '',
-        };
-      });
+      // 2. Build comprehensive split-aware details per receipt (container legs + remaining WH stock)
+      const shipmentDetails: IShipmentDetailItem[] = [];
+      for (const rNo of receiptList.length > 0 ? receiptList : [receiptNo]) {
+        const shMatches = (shList as any[]).filter((s) => String(s.receipt || '').trim().toUpperCase() === rNo.toUpperCase());
+        const whMatches = (whList as any[]).filter((w) => String(w.receipt || '').trim().toUpperCase() === rNo.toUpperCase());
+        const primaryWh = whMatches[0];
+        const commName = primaryWh?.english || primaryWh?.commodity || shMatches[0]?.english || shMatches[0]?.commodity || 'General Cargo';
 
-      // 3. Get smart excuse for in-transit items
+        for (const sh of shMatches) {
+          const cKey = String(sh.container || '').trim().toUpperCase();
+          const cont = contMap.get(cKey);
+          const rawStatus = String(cont?.status || sh.status || 'In Transit').trim();
+          const delDate = String(sh.deliveryDate || cont?.deliveryDate || '').trim();
+          const isDelivered =
+            Boolean(sh.isDelivered || cont?.isDelivered) ||
+            rawStatus.toLowerCase().includes('deliver') ||
+            (Boolean(delDate) && delDate <= todayStr);
+          const contEta = String(cont?.eta || sh.eta || sh.actualEta || cont?.destinationDate || sh.destinationDate || '').trim();
+          const mlPredEta = String(cont?.mlEtaPrediction?.predictedEta || '').trim();
+
+          shipmentDetails.push({
+            receipt: rNo,
+            container: sh.container || 'Container Assigned',
+            commodity: sh.english || sh.commodity || commName,
+            status: isDelivered ? 'Delivered' : rawStatus,
+            isDelivered,
+            deliveryDate: delDate,
+            portDate: sh.destinationDate || cont?.destinationDate || '',
+            rawEta: sh.rawEta || '',
+            eta: contEta && contEta !== 'N/A' ? contEta : mlPredEta,
+            warehouse: sh.warehouse || primaryWh?.warehouse || '',
+            quantity: Number(sh.quantity || 0) || undefined,
+            loadedQuantity: Number(sh.quantity || 0) || undefined,
+            loadingDate: sh.loadingDate || cont?.loadingDate || '',
+            currentLocation: cont?.currentLocation || sh.currentLocation || '',
+            vesselName: cont?.vesselName || sh.vesselName || '',
+            mlPredictedEta: mlPredEta,
+            mlConfidenceNote: cont?.mlEtaPrediction?.confidence ? `${Math.round(Number(cont.mlEtaPrediction.confidence) * 100)}% ML conf` : '',
+            bisRequired: primaryWh?.bisRequired,
+            clearanceRiskPct: primaryWh?.clearanceRiskPct,
+            movementStatus: primaryWh?.clearanceMovementStatus,
+          });
+        }
+
+        // Also include remaining warehouse cartons (e.g. still waiting to load OR partially loaded balance)
+        for (const wh of whMatches) {
+          const remQty = wh.remainingQuantity !== undefined && wh.remainingQuantity !== null ? Number(wh.remainingQuantity) : Number(wh.quantity || 0);
+          if (shMatches.length === 0 || (remQty > 0 && !wh.isDelivered && !/delivered|fully loaded/i.test(String(wh.status || '')))) {
+            const queuePlan = queuedPlanByReceipt.get(rNo.toUpperCase());
+            shipmentDetails.push({
+              receipt: rNo,
+              container: shMatches.length > 0 ? 'Warehouse Remaining Stock' : 'Not Loaded Yet (At China Warehouse)',
+              commodity: wh.english || wh.commodity || wh.chinese || 'General Cargo',
+              status: remQty > 0 ? 'In China Warehouse (Pending Container Loading)' : String(wh.status || 'Received in Warehouse'),
+              isDelivered: Boolean(wh.isDelivered),
+              warehouse: wh.warehouse || 'China WH',
+              quantity: Number(wh.quantity || 0),
+              loadedQuantity: Number(wh.loadedQuantity || 0),
+              remainingQuantity: remQty,
+              bisRequired: wh.bisRequired,
+              clearanceRiskPct: wh.clearanceRiskPct,
+              movementStatus: wh.clearanceMovementStatus || 'Movement Allowed',
+              loadingPlanQueueNote: queuePlan ? `Queued in ML Plan: ${queuePlan}` : `In active FIFO queue at ${wh.warehouse || 'China WH'} (Risk ${wh.clearanceRiskPct ?? '--'}%)`,
+            });
+          }
+        }
+      }
+
+      // 3. Get smart excuse for non-delivered items + ML model corridor experience
       const allDelivered =
         shipmentDetails.length > 0 &&
         shipmentDetails.every((s) => s.isDelivered || s.status.toLowerCase().includes('deliver'));
 
-      const smartExcuse = allDelivered
-        ? ''
-        : getSmartExcuse();
+      const smartExcuse = allDelivered ? '' : getSmartExcuse();
+      const whLeadStats = (modelState as any)?.learnedConstraints?.warehouseLeadTimeStats || {};
+      const avgDaysLearned = (modelState as any)?.metrics?.avgDaysToLoad || whLeadStats?.['RS-21']?.avgDaysToLoad || '';
+      const mlExperienceContext = [
+        mlSummaryText,
+        avgDaysLearned ? `ML avg warehouse->load cycle ~${Math.round(Number(avgDaysLearned))}d` : '',
+        queuedPlanByReceipt.size > 0 ? `${queuedPlanByReceipt.size} active ML container plans scheduled` : '',
+      ]
+        .filter(Boolean)
+        .join(' • ');
 
-      // 4. Generate chat-style human response with excuses / live news via Dual AI
+      // 4. Generate experienced, human-touch chat response backed by ML + latest DB status
       const aiReply = await generateHumanCustomerReply({
         customerName: query.senderName,
         receiptNo,
-        marka: query.marka || whList[0]?.mainMarka,
+        marka: query.marka || (whList[0] as any)?.mainMarka,
         customerMessage: query.message,
         todayDate: todayStr,
         shipmentDetails,
         smartExcuse,
         newsContext: liveNewsContext,
+        mlExperienceContext,
       });
 
+      if (!aiReply || aiReply.trim().length < 8) {
+        continue;
+      }
+
       // 5. Update query in database
-      query.reply = aiReply;
+      query.reply = aiReply.trim();
       query.status = 'Answered';
       query.replyAt = new Date();
-      query.repliedBy = 'Customer Support Executive (Chat Policy)';
+      query.repliedBy = 'Customer Support Executive (ML + Live Operations)';
       await query.save();
 
       // 6. Broadcast to SalesMessage
@@ -152,7 +280,7 @@ export async function processPendingCustomerQueries(options?: {
           senderName: 'Customer Support Executive',
           senderRole: 'developer',
           recipientUsername: 'all',
-          message: `💬 [Chat-Style Customer Response]: "${aiReply}"`,
+          message: `💬 [Auto Customer Reply (${elapsedMinutes}m SLA)]: "${aiReply.trim()}"`,
           type: 'text',
           isRead: true,
           metadata: {
@@ -171,13 +299,37 @@ export async function processPendingCustomerQueries(options?: {
         queryId: query._id.toString(),
         receiptNo,
         customerMessage: query.message,
-        aiReply,
+        aiReply: aiReply.trim(),
         delayMinutes: elapsedMinutes,
         targetDelayMinutes,
       });
     } catch (queryErr: any) {
       console.error(`Error auto-replying to query ${query._id}:`, queryErr.message);
+      await ApiUsageLog.create({
+        apiName: 'customer_query_autoreply',
+        action: 'query_reply_error',
+        endpoint: '/api/admin/tracking-queries/auto-reply',
+        status: 'error',
+        itemCount: 1,
+        errorMessage: String(queryErr?.message || 'Auto-reply error').slice(0, 300),
+        metadata: { queryId: query._id?.toString(), receiptNo: query.receiptNo },
+      }).catch(() => {});
     }
+  }
+
+  if (repliedQueries.length > 0) {
+    await ApiUsageLog.create({
+      apiName: 'customer_query_autoreply',
+      action: 'auto_reply_batch',
+      endpoint: '/api/admin/tracking-queries/auto-reply',
+      status: 'success',
+      itemCount: repliedQueries.length,
+      metadata: {
+        processedCount: repliedQueries.length,
+        skippedPrematureCount,
+        receipts: repliedQueries.map((r) => r.receiptNo),
+      },
+    }).catch(() => {});
   }
 
   return {
@@ -185,4 +337,36 @@ export async function processPendingCustomerQueries(options?: {
     skippedPrematureCount,
     repliedQueries,
   };
+}
+
+/**
+ * Throttled background/inline trigger called automatically when tracking pages,
+ * admin dashboards, sales sheets, or cron jobs run, so pending queries always
+ * receive a warm human + ML reply inside their 15–45 minute window.
+ */
+export async function processPendingCustomerQueriesIfDue(opts?: {
+  token?: string;
+  minIntervalMs?: number;
+}): Promise<IAutoReplyResult | null> {
+  try {
+    await connectToDatabase();
+    const pendingFilter: Record<string, any> = { status: 'Pending' };
+    if (opts?.token) pendingFilter.token = opts.token;
+    const pendingCount = await TrackingQuery.countDocuments(pendingFilter);
+    if (pendingCount === 0) return null;
+
+    if (!opts?.token) {
+      const minInterval = opts?.minIntervalMs ?? 60_000;
+      const lastRun: any = await ApiUsageLog.findOne({ apiName: 'customer_query_autoreply' })
+        .sort({ createdAt: -1 })
+        .select('createdAt')
+        .lean();
+      const lastMs = lastRun?.createdAt ? new Date(lastRun.createdAt).getTime() : 0;
+      if (Date.now() - lastMs < minInterval) return null;
+    }
+
+    return await processPendingCustomerQueries({ token: opts?.token });
+  } catch {
+    return null;
+  }
 }

@@ -44,9 +44,16 @@ async function handleChinaSync(req: NextRequest) {
     let mlSyncSummary: any = null;
     try {
       const { matchAndLearnFromActualPlans } = await import('@/lib/loadingPlanMlEngine');
-      const feedbackRes = await Promise.race([
-        matchAndLearnFromActualPlans({ allowDivergentGroupMatch: true }).catch(() => null),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 10000)),
+      const { processPendingCustomerQueriesIfDue } = await import('@/lib/queryAutoResponder');
+      const [feedbackRes] = await Promise.all([
+        Promise.race([
+          matchAndLearnFromActualPlans({ allowDivergentGroupMatch: true }).catch(() => null),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 10000)),
+        ]),
+        Promise.race([
+          processPendingCustomerQueriesIfDue({ minIntervalMs: 30_000 }).catch(() => null),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
+        ]),
       ]);
       mlSyncSummary = { matchedPlans: (feedbackRes as any)?.matchedCount || 0 };
     } catch (mlErr: any) {

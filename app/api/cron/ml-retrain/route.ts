@@ -8,6 +8,7 @@ import { detectFeatureDriftAndAutoRetrain, getOrInitModelState } from '@/lib/loa
 import { fetchAndStoreTradeNews } from '@/lib/tradeNewsService';
 import LoadingPlanModelState from '@/models/LoadingPlanModelState';
 import ApiUsageLog from '@/models/ApiUsageLog';
+import { processPendingCustomerQueriesIfDue } from '@/lib/queryAutoResponder';
 
 const execFileAsync = promisify(execFile);
 
@@ -76,6 +77,10 @@ async function handleMlDriftAndRetrain(req: NextRequest) {
     }
 
     const state = await getOrInitModelState();
+    const queryAutoReplyRes = await Promise.race([
+      processPendingCustomerQueriesIfDue({ minIntervalMs: 30_000 }).catch(() => null),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
+    ]);
     const durationMs = Date.now() - startedAt;
     await ApiUsageLog.create({
       apiName: 'ml_cron_15m',

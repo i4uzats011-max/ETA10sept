@@ -3,6 +3,7 @@ import { connectToDatabase } from '@/lib/mongodb';
 import TrackingQuery from '@/models/TrackingQuery';
 import ReceiptTracking from '@/models/ReceiptTracking';
 import SalesMessage from '@/models/SalesMessage';
+import { processPendingCustomerQueriesIfDue } from '@/lib/queryAutoResponder';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,6 +24,12 @@ export async function GET(
         token = latestDoc.token;
       }
     }
+
+    // Automatically trigger human + ML auto-reply if any query for this link has matured (15–45 min window)
+    await Promise.race([
+      processPendingCustomerQueriesIfDue({ token }).catch(() => null),
+      new Promise((resolve) => setTimeout(resolve, 4500)),
+    ]);
 
     const queries = await TrackingQuery.find({ token }).sort({ createdAt: -1 }).lean();
 
