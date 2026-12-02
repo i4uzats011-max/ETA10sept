@@ -147,6 +147,30 @@ export default function ChinaWarehouseSyncManager() {
     loadData();
   }, [loadData]);
 
+  // Automatic 2-Minute Live China Portal Delta Sync while Sync Manager is open
+  const [autoSyncEnabled, setAutoSyncEnabled] = useState(true);
+  useEffect(() => {
+    if (!autoSyncEnabled) return;
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible' && !syncing) {
+        fetch('/api/warehouse/china-sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'sync', warehouse: selectedWarehouse, daysBack: 2 }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d?.success && d?.result) {
+              setSyncResult(d.result);
+              loadData();
+            }
+          })
+          .catch(() => {});
+      }
+    }, 120000);
+    return () => clearInterval(interval);
+  }, [autoSyncEnabled, selectedWarehouse, syncing, loadData]);
+
   // Trigger Sync
   const handleTriggerSync = async (mode: 'sync' | 'verify_24h' | 'audit_sunday' | 'audit_month') => {
     setSyncing(true);
@@ -214,6 +238,19 @@ export default function ChinaWarehouseSyncManager() {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setAutoSyncEnabled((v) => !v)}
+              className={`inline-flex items-center px-3 py-2 text-xs font-bold rounded-lg border transition ${
+                autoSyncEnabled
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                  : 'bg-slate-50 text-slate-600 border-slate-300'
+              }`}
+              title="Automatically pulls China warehouse updates into MongoDB every 2 minutes"
+            >
+              <Zap className="w-3.5 h-3.5 mr-1.5" />
+              {autoSyncEnabled ? 'Auto-Sync 2m: ON' : 'Auto-Sync 2m: OFF'}
+            </button>
             <button
               onClick={() => loadData()}
               disabled={loading || syncing}

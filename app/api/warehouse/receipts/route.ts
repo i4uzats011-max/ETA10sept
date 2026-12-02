@@ -20,6 +20,10 @@ import {
   ensureAiVerificationForCommodities,
   loadRemarkComputationContext,
 } from '@/lib/salesClearanceRemarkEngine';
+import {
+  fetchSingleReceiptFromChina,
+  syncRecentChinaUpdatesIfStale,
+} from '@/lib/chinaSyncEngine';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -72,7 +76,7 @@ export async function GET(req: NextRequest) {
     const limit = Math.min(Math.max(1, parseInt(limitParam || '250', 10) || 250), 1500);
     const skip = (page - 1) * limit;
 
-    const [totalCount, receipts, distinctWarehouses] = await Promise.all([
+    let [totalCount, receipts, distinctWarehouses] = await Promise.all([
       WarehouseReceipt.countDocuments(query),
       WarehouseReceipt.find(query)
         .select(
@@ -84,6 +88,27 @@ export async function GET(req: NextRequest) {
         .lean(),
       WarehouseReceipt.distinct('warehouse', { quantity: { $gt: 0 } }),
     ]);
+
+    // If searching for a specific receipt number (e.g. 261202025) and missing locally, auto-fetch on the spot from China portal
+    if (search && /^[A-Z0-9-]{5,24}$/i.test(search) && totalCount === 0) {
+      const autoFetched = await fetchSingleReceiptFromChina(search, warehouse || 'ALL').catch(() => null);
+      if (autoFetched?.success) {
+        [totalCount, receipts] = await Promise.all([
+          WarehouseReceipt.countDocuments(query),
+          WarehouseReceipt.find(query)
+            .select(
+              'receipt party warehouse warehouseEntry date quantity loadedQuantity remainingQuantity weight loadedWeight remainingWeight volume loadedVolume remainingVolume commodity chinese english packaging mainMarka subMarka items status stockstatus deliveryDate isDelivered notes remarks isLabblerGoods rate rateFixed totalCost cost goodsItems uploadedAt phone'
+            )
+            .sort({ uploadedAt: -1 })
+            .skip(skip)
+            .limit(limit)
+            .lean(),
+        ]);
+      }
+    } else if (!search) {
+      // Background throttled China Portal delta sync (max once every 2 minutes) so portal updates hit DB fast
+      syncRecentChinaUpdatesIfStale(120_000).catch(() => {});
+    }
 
     // Attach active container allocations to each receipt using indexed $in queries (never O(N) RegExp $or!)
     const receiptIds = receipts.map((r: any) => r._id);

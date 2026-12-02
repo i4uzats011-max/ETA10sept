@@ -7,6 +7,7 @@
 import { connectToDatabase } from '@/lib/mongodb';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
 import ChinaSyncMismatch, { MismatchType } from '@/models/ChinaSyncMismatch';
+import ApiUsageLog from '@/models/ApiUsageLog';
 import {
   ChinaWarehouseClient,
   ChinaWarehouseRecord,
@@ -16,6 +17,11 @@ import {
 import { batchTranslateWithGemini } from '@/lib/geminiTranslate';
 import { translatePackaging, translateMark } from '@/lib/translate';
 import { indexSingleWarehouseReceipt } from '@/lib/typesense';
+import {
+  buildSimpleEnglishClearanceRemark,
+  ensureAiVerificationForCommodities,
+  loadRemarkComputationContext,
+} from '@/lib/salesClearanceRemarkEngine';
 
 export type SyncMode = 'sync' | 'verify_24h' | 'audit_sunday' | 'audit_month';
 
@@ -114,6 +120,8 @@ export async function runChinaWarehouseSync(
       }
 
       const translationMap = await batchTranslateWithGemini(termsToTranslate);
+      await ensureAiVerificationForCommodities(Object.values(translationMap).filter(Boolean)).catch(() => 0);
+      const remarkCtx = await loadRemarkComputationContext().catch(() => ({}));
 
       // 3. Query existing WarehouseReceipt records in DB for this warehouse (matching canonical and legacy)
       const canonicalWh = toCanonicalWarehouse(wh);
@@ -140,39 +148,61 @@ export async function runChinaWarehouseSync(
           translationMap[item.packaging] || translatePackaging(item.packaging) || 'Carton';
         const cleanMark = translateMark(item.mark) || item.mark || '';
 
+        const inStockQty = Math.max(0, Number(item.actualQuantity || 0));
+        const dispatchedQty = Math.max(0, Math.round(Number(item.shipQuantity || 0)));
+        const totalPortalQty = inStockQty + dispatchedQty;
+        const inStockWeight = parseFloat(String(item.weight || 0)) || 0;
+        const dispatchedWeight = Number(item.shipWeight || 0) || 0;
+        const totalPortalWeight = inStockWeight + dispatchedWeight;
+        const inStockVolume = parseFloat(String(item.volume || 0)) || 0;
+        const dispatchedVolume = Number(item.shipVolume || 0) || 0;
+        const totalPortalVolume = inStockVolume + dispatchedVolume;
+
         // ---------------------------------------------------------------------
-        // CASE A: NEW RECEIPT -> Save into DB (skip 0 inward quantity records)
+        // CASE A: NEW RECEIPT -> Save into DB (handles both In-Stock & already-dispatched stockState=1 like 261202025)
         // ---------------------------------------------------------------------
         if (!existing) {
-          if (!item.actualQuantity || item.actualQuantity <= 0) {
+          if (totalPortalQty <= 0) {
             continue;
           }
           const uploadBatchId = `SYNC-AUTO-${Date.now()}`;
           const isVerified = mode === 'verify_24h' || mode === 'audit_sunday';
+          const initialStatus =
+            inStockQty <= 0 && dispatchedQty > 0
+              ? 'Fully Loaded'
+              : inStockQty > 0 && dispatchedQty > 0
+              ? 'Partially Loaded'
+              : 'Received in Warehouse';
+          const initialStockStatus =
+            inStockQty <= 0 && dispatchedQty > 0
+              ? 'Dispatched'
+              : inStockQty > 0 && dispatchedQty > 0
+              ? 'Partially Dispatched'
+              : 'In Stock';
 
-          const receiptDoc = new WarehouseReceipt({
+          const basePayload = {
             receipt: item.code,
             party: item.customerName || 'General Party',
             warehouse: canonicalWh,
             warehouseEntry: item.entryCode || canonicalWh,
             date: item.formattedDate || new Date().toISOString().slice(0, 10),
-            quantity: item.actualQuantity,
-            loadedQuantity: 0,
-            remainingQuantity: item.actualQuantity,
-            weight: item.weight,
-            loadedWeight: 0,
-            remainingWeight: item.weight,
-            volume: item.volume,
-            loadedVolume: 0,
-            remainingVolume: item.volume,
+            quantity: totalPortalQty,
+            loadedQuantity: dispatchedQty,
+            remainingQuantity: inStockQty,
+            weight: String(Math.round(totalPortalWeight * 100) / 100),
+            loadedWeight: Math.round(dispatchedWeight * 100) / 100,
+            remainingWeight: Math.round(inStockWeight * 100) / 100,
+            volume: String(Math.round(totalPortalVolume * 1000) / 1000),
+            loadedVolume: Math.round(dispatchedVolume * 1000) / 1000,
+            remainingVolume: Math.round(inStockVolume * 1000) / 1000,
             commodity: translatedCommodity,
             chinese: item.commodity,
             english: translatedCommodity,
             packaging: translatedPackaging,
             mainMarka: cleanMark,
             subMarka: '',
-            status: 'Received in Warehouse',
-            stockstatus: 'In Stock',
+            status: initialStatus,
+            stockstatus: initialStockStatus,
             notes: item.remark || '',
             remarks: item.remark || '',
             phone: item.phone || '',
@@ -183,15 +213,34 @@ export async function runChinaWarehouseSync(
             chinaId: item.id,
             chinaStockState: item.stockState,
             hasMismatch: false,
+          };
+
+          const comp = buildSimpleEnglishClearanceRemark(basePayload, {
+            isLoaded: initialStatus === 'Fully Loaded',
+            forceTodayWarehouseEvaluation: inStockQty > 0,
+            receiptDate: basePayload.date,
+            context: remarkCtx,
+          });
+
+          const receiptDoc = new WarehouseReceipt({
+            ...basePayload,
+            aiClearanceSummary: comp.remark,
+            aiClearanceDetails: comp.details,
+            clearanceRiskPct: comp.riskPct,
+            bisRequired: comp.bisRequired,
+            clearanceMovementStatus: comp.movementStatus,
+            cargoLocationStatus: comp.cargoLocationStatus,
+            aiRemarksEvaluatedAt: new Date(),
+            aiRemarksEvaluatedOnce: comp.details.ruleBasis === 'loading_date',
             items: [
               {
                 itemName: translatedCommodity,
                 english: translatedCommodity,
                 chinese: item.commodity,
-                quantity: item.actualQuantity,
+                quantity: totalPortalQty,
                 packaging: translatedPackaging,
-                weight: item.weight,
-                volume: item.volume,
+                weight: basePayload.weight,
+                volume: basePayload.volume,
                 rate: '',
                 rateUnit: 'CTN',
                 cost: '',
@@ -202,9 +251,9 @@ export async function runChinaWarehouseSync(
             ],
             balanceItem: {
               name: translatedCommodity,
-              ctn: item.actualQuantity,
-              cbm: item.volume,
-              weight: item.weight,
+              ctn: inStockQty,
+              cbm: inStockVolume,
+              weight: inStockWeight,
             },
             loadedItems: [],
             uploadBatchId,
@@ -228,10 +277,10 @@ export async function runChinaWarehouseSync(
         }
 
         // ---------------------------------------------------------------------
-        // CASE B: EXISTING RECEIPT -> Rule: DO NOT blindly overwrite our warehouse data!
-        // Check for Mismatches / Receiving Discrepancies
-        // Rule: In China warehouse, loaded cartons are deducted upon loading to containers.
-        // Therefore: Balance available to load in DB (dbRemainingQty) = China warehouse stock (portalQty)!
+        // CASE B: EXISTING RECEIPT
+        // If NOT yet loaded in our local containers (loadedQty === 0 && !isDelivered),
+        // immediately sync China Warehouse Portal updates into DB so edits in China reflect in real time.
+        // If already loaded locally (loadedQty > 0), protect local container allocations & check remaining stock mismatches.
         // ---------------------------------------------------------------------
         const dbQty = typeof existing.quantity === 'number' ? existing.quantity : parseInt(String(existing.quantity || 0), 10);
         const loadedQty = typeof existing.loadedQuantity === 'number' ? existing.loadedQuantity : parseInt(String(existing.loadedQuantity || 0), 10);
@@ -239,6 +288,76 @@ export async function runChinaWarehouseSync(
           ? (typeof existing.remainingQuantity === 'number' ? existing.remainingQuantity : parseInt(String(existing.remainingQuantity || 0), 10))
           : Math.max(0, dbQty - loadedQty);
         const portalQty = item.actualQuantity;
+
+        if (loadedQty === 0 && !existing.isDelivered && mode === 'sync' && totalPortalQty > 0) {
+          const prevWeight = parseFloat(String(existing.weight || 0)) || 0;
+          const prevVol = parseFloat(String(existing.volume || 0)) || 0;
+          const hasPortalDelta =
+            dbQty !== totalPortalQty ||
+            dbRemainingQty !== inStockQty ||
+            Math.abs(prevWeight - totalPortalWeight) > 0.2 ||
+            Math.abs(prevVol - totalPortalVolume) > 0.02 ||
+            (cleanMark && String(existing.mainMarka || '').trim().toUpperCase() !== cleanMark.toUpperCase()) ||
+            (item.commodity && String(existing.chinese || '').trim() !== item.commodity) ||
+            Number(existing.chinaStockState ?? 0) !== Number(item.stockState ?? 0);
+
+          if (hasPortalDelta) {
+            const nextStatus =
+              inStockQty <= 0 && dispatchedQty > 0
+                ? 'Fully Loaded'
+                : inStockQty > 0 && dispatchedQty > 0
+                ? 'Partially Loaded'
+                : 'Received in Warehouse';
+            const nextStockStatus =
+              inStockQty <= 0 && dispatchedQty > 0
+                ? 'Dispatched'
+                : inStockQty > 0 && dispatchedQty > 0
+                ? 'Partially Dispatched'
+                : 'In Stock';
+
+            const comp = buildSimpleEnglishClearanceRemark(
+              { ...existing, english: translatedCommodity, commodity: translatedCommodity, mainMarka: cleanMark || existing.mainMarka, weight: String(totalPortalWeight), volume: String(totalPortalVolume), remainingQuantity: inStockQty, status: nextStatus },
+              { isLoaded: nextStatus === 'Fully Loaded', forceTodayWarehouseEvaluation: inStockQty > 0, receiptDate: existing.date || item.formattedDate, context: remarkCtx }
+            );
+
+            await WarehouseReceipt.updateOne(
+              { _id: existing._id },
+              {
+                $set: {
+                  quantity: totalPortalQty,
+                  loadedQuantity: dispatchedQty,
+                  remainingQuantity: inStockQty,
+                  weight: String(Math.round(totalPortalWeight * 100) / 100),
+                  loadedWeight: Math.round(dispatchedWeight * 100) / 100,
+                  remainingWeight: Math.round(inStockWeight * 100) / 100,
+                  volume: String(Math.round(totalPortalVolume * 1000) / 1000),
+                  loadedVolume: Math.round(dispatchedVolume * 1000) / 1000,
+                  remainingVolume: Math.round(inStockVolume * 1000) / 1000,
+                  commodity: translatedCommodity,
+                  chinese: item.commodity,
+                  english: translatedCommodity,
+                  packaging: translatedPackaging,
+                  ...(cleanMark ? { mainMarka: cleanMark } : {}),
+                  ...(item.remark ? { notes: item.remark, remarks: item.remark } : {}),
+                  status: nextStatus,
+                  stockstatus: nextStockStatus,
+                  hasMismatch: false,
+                  lastChinaSyncAt: new Date(),
+                  chinaId: item.id,
+                  chinaStockState: item.stockState,
+                  aiClearanceSummary: comp.remark,
+                  aiClearanceDetails: comp.details,
+                  clearanceRiskPct: comp.riskPct,
+                  bisRequired: comp.bisRequired,
+                  clearanceMovementStatus: comp.movementStatus,
+                  cargoLocationStatus: comp.cargoLocationStatus,
+                },
+              }
+            );
+            overall.matchedCount++;
+            continue;
+          }
+        }
 
         const dbWeight = parseFloat(String(existing.weight || 0)) || 0;
         const portalWeight = parseFloat(String(item.weight || 0)) || 0;
@@ -413,6 +532,22 @@ export async function runChinaWarehouseSync(
   }
 
   const durationMs = Date.now() - startTime;
+  await ApiUsageLog.create({
+    apiName: 'china_warehouse',
+    action: mode === 'sync' ? 'delta_sync' : mode,
+    endpoint: '/api/warehouse/china-sync',
+    model: targetWh,
+    status: 'success',
+    itemCount: overall.totalChecked,
+    latencyMs: durationMs,
+    metadata: {
+      insertedCount: overall.insertedCount,
+      matchedCount: overall.matchedCount,
+      mismatchCount: overall.mismatchCount,
+      warehouses: overall.warehouses,
+    },
+  }).catch(() => {});
+
   return {
     success: true,
     mode,
@@ -426,6 +561,36 @@ export async function runChinaWarehouseSync(
     warehouses: overall.warehouses,
     details: overall.details,
   };
+}
+
+/**
+ * Real-Time Throttled China Warehouse Auto-Sync:
+ * Called from Warehouse/Sales/Loading GET routes so updates on the China portal
+ * propagate automatically into MongoDB within ~2 minutes without manual clicking.
+ */
+export async function syncRecentChinaUpdatesIfStale(maxAgeMs: number = 120_000): Promise<SyncEngineResult | null> {
+  try {
+    await connectToDatabase();
+    const lastLog: any = await ApiUsageLog.findOne({ apiName: 'china_warehouse' })
+      .sort({ createdAt: -1 })
+      .select('createdAt')
+      .lean();
+    const lastAt = lastLog?.createdAt ? new Date(lastLog.createdAt).getTime() : 0;
+    if (Date.now() - lastAt < maxAgeMs) {
+      return null;
+    }
+    return await runChinaWarehouseSync({ mode: 'sync', warehouse: 'ALL', daysBack: 2 });
+  } catch (err: any) {
+    await ApiUsageLog.create({
+      apiName: 'china_warehouse',
+      action: 'delta_sync_error',
+      endpoint: '/api/warehouse/china-sync',
+      status: 'error',
+      itemCount: 0,
+      errorMessage: String(err?.message || 'Auto China sync failed').slice(0, 300),
+    }).catch(() => {});
+    return null;
+  }
 }
 
 
@@ -481,7 +646,7 @@ export async function fetchSingleReceiptFromChina(
     };
   }
 
-  // Translate Chinese terms with Gemini AI
+  // Translate Chinese terms with Gemini AI + Verify BIS/Customs Rules
   const terms = [foundRecord.commodity, foundRecord.packaging, foundRecord.remark].filter(Boolean);
   const transMap = await batchTranslateWithGemini(terms);
 
@@ -490,29 +655,49 @@ export async function fetchSingleReceiptFromChina(
   const translatedPackaging =
     transMap[foundRecord.packaging] || translatePackaging(foundRecord.packaging) || 'Carton';
   const cleanMark = translateMark(foundRecord.mark) || foundRecord.mark || '';
+  await ensureAiVerificationForCommodities([translatedCommodity]).catch(() => 0);
+  const remarkCtx = await loadRemarkComputationContext().catch(() => ({}));
+
+  const canonicalFoundWh = toCanonicalWarehouse(foundWh || '');
+  const whAliasList = Array.from(
+    new Set([foundWh, canonicalFoundWh, canonicalFoundWh === 'RS-21' ? 'GZ' : canonicalFoundWh === 'AS-14' ? 'YW' : 'YW-55'])
+  );
+
+  // Compute In-Stock + Dispatched (stockState=1 e.g. 261202025 where actualQuantity=0 & shipQuantity=92)
+  const inStockQty = Math.max(0, Number(foundRecord.actualQuantity || 0));
+  const dispatchedQty = Math.max(0, Math.round(Number(foundRecord.shipQuantity || 0)));
+  const totalPortalQty = inStockQty + dispatchedQty;
+  const inStockWeight = parseFloat(String(foundRecord.weight || 0)) || 0;
+  const dispatchedWeight = Number(foundRecord.shipWeight || 0) || 0;
+  const totalPortalWeight = inStockWeight + dispatchedWeight;
+  const inStockVolume = parseFloat(String(foundRecord.volume || 0)) || 0;
+  const dispatchedVolume = Number(foundRecord.shipVolume || 0) || 0;
+  const totalPortalVolume = inStockVolume + dispatchedVolume;
 
   // Check if exists in DB
   const existing = await WarehouseReceipt.findOne({
     receipt: new RegExp(`^${cleanCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'),
-    warehouse: foundWh,
+    warehouse: { $in: whAliasList },
   });
 
   if (existing) {
-    // Update existing with China's latest numbers
-    // In China warehouse, loaded cartons are deducted when loaded to containers.
-    // China warehouse actualQuantity represents the remaining stock (balance to load).
+    // Update existing with China's latest numbers (handling both stockState=0 and dispatched stockState=1)
     const loadedQty = typeof existing.loadedQuantity === 'number' ? existing.loadedQuantity : (parseInt(String(existing.loadedQuantity || 0), 10) || 0);
-    const portalInStock = foundRecord.actualQuantity;
-    const remainingQty = portalInStock;
-    const totalQty = loadedQty > 0 ? (loadedQty + remainingQty) : Math.max(existing.quantity || 0, portalInStock);
+    const remainingQty = inStockQty;
+    const totalQty = loadedQty > 0 ? (loadedQty + remainingQty) : Math.max(existing.quantity || 0, totalPortalQty);
 
     existing.quantity = totalQty;
+    existing.loadedQuantity = loadedQty > 0 ? loadedQty : dispatchedQty;
     existing.remainingQuantity = remainingQty;
-    existing.remainingWeight = foundRecord.weight;
-    existing.remainingVolume = foundRecord.volume;
+    existing.remainingWeight = String(inStockWeight);
+    existing.remainingVolume = String(inStockVolume);
     if (loadedQty === 0) {
-      existing.weight = foundRecord.weight;
-      existing.volume = foundRecord.volume;
+      existing.weight = String(Math.round(totalPortalWeight * 100) / 100);
+      existing.volume = String(Math.round(totalPortalVolume * 1000) / 1000);
+      if (inStockQty <= 0 && dispatchedQty > 0) {
+        existing.status = 'Fully Loaded';
+        existing.stockstatus = 'Dispatched';
+      }
     }
     existing.commodity = translatedCommodity;
     existing.chinese = foundRecord.commodity;
@@ -530,19 +715,32 @@ export async function fetchSingleReceiptFromChina(
     existing.verifiedAt = new Date();
     existing.hasMismatch = false;
 
+    const comp = buildSimpleEnglishClearanceRemark(existing, {
+      isLoaded: existing.status === 'Fully Loaded' || remainingQty <= 0,
+      forceTodayWarehouseEvaluation: remainingQty > 0,
+      receiptDate: existing.date,
+      context: remarkCtx,
+    });
+    existing.aiClearanceSummary = comp.remark;
+    existing.aiClearanceDetails = comp.details;
+    existing.clearanceRiskPct = comp.riskPct;
+    existing.bisRequired = comp.bisRequired;
+    existing.clearanceMovementStatus = comp.movementStatus;
+    existing.cargoLocationStatus = comp.cargoLocationStatus;
+
     // Update balance item
     existing.balanceItem = {
       name: translatedCommodity,
       ctn: remainingQty,
-      cbm: foundRecord.volume,
-      weight: foundRecord.weight,
+      cbm: inStockVolume,
+      weight: inStockWeight,
     };
 
     await existing.save();
 
     // Auto-resolve any pending mismatches
     await ChinaSyncMismatch.updateMany(
-      { receipt: foundRecord.code, warehouse: foundWh, status: 'PENDING' },
+      { receipt: foundRecord.code, warehouse: { $in: whAliasList }, status: 'PENDING' },
       {
         $set: {
           status: 'RESOLVED',
@@ -560,37 +758,49 @@ export async function fetchSingleReceiptFromChina(
     return {
       success: true,
       isNew: false,
-      warehouse: foundWh,
-      message: `Receipt #${cleanCode} (${foundWh}) successfully updated from China warehouse with Gemini AI translation.`,
+      warehouse: canonicalFoundWh,
+      message: `Receipt #${cleanCode} (${canonicalFoundWh}) successfully updated from China warehouse.`,
       receipt: existing.toObject(),
     };
   } else {
-    // Insert brand new receipt
+    // Insert brand new receipt (supports stockState=1 already-dispatched items like 261202025)
     const uploadBatchId = `SYNC-CLICK-${Date.now()}`;
-    const canonicalFoundWh = toCanonicalWarehouse(foundWh || '');
-    const newDoc = new WarehouseReceipt({
+    const initialStatus =
+      inStockQty <= 0 && dispatchedQty > 0
+        ? 'Fully Loaded'
+        : inStockQty > 0 && dispatchedQty > 0
+        ? 'Partially Loaded'
+        : 'Received in Warehouse';
+    const initialStockStatus =
+      inStockQty <= 0 && dispatchedQty > 0
+        ? 'Dispatched'
+        : inStockQty > 0 && dispatchedQty > 0
+        ? 'Partially Dispatched'
+        : 'In Stock';
+
+    const basePayload = {
       receipt: foundRecord.code,
       party: foundRecord.customerName || 'General Party',
       warehouse: canonicalFoundWh,
       warehouseEntry: foundRecord.entryCode || canonicalFoundWh,
       date: foundRecord.formattedDate || new Date().toISOString().slice(0, 10),
-      quantity: foundRecord.actualQuantity,
-      loadedQuantity: 0,
-      remainingQuantity: foundRecord.actualQuantity,
-      weight: foundRecord.weight,
-      loadedWeight: 0,
-      remainingWeight: foundRecord.weight,
-      volume: foundRecord.volume,
-      loadedVolume: 0,
-      remainingVolume: foundRecord.volume,
+      quantity: totalPortalQty,
+      loadedQuantity: dispatchedQty,
+      remainingQuantity: inStockQty,
+      weight: String(Math.round(totalPortalWeight * 100) / 100),
+      loadedWeight: Math.round(dispatchedWeight * 100) / 100,
+      remainingWeight: Math.round(inStockWeight * 100) / 100,
+      volume: String(Math.round(totalPortalVolume * 1000) / 1000),
+      loadedVolume: Math.round(dispatchedVolume * 1000) / 1000,
+      remainingVolume: Math.round(inStockVolume * 1000) / 1000,
       commodity: translatedCommodity,
       chinese: foundRecord.commodity,
       english: translatedCommodity,
       packaging: translatedPackaging,
       mainMarka: cleanMark,
       subMarka: '',
-      status: 'Received in Warehouse',
-      stockstatus: 'In Stock',
+      status: initialStatus,
+      stockstatus: initialStockStatus,
       notes: foundRecord.remark || '',
       remarks: foundRecord.remark || '',
       phone: foundRecord.phone || '',
@@ -601,15 +811,34 @@ export async function fetchSingleReceiptFromChina(
       chinaId: foundRecord.id,
       chinaStockState: foundRecord.stockState,
       hasMismatch: false,
+    };
+
+    const comp = buildSimpleEnglishClearanceRemark(basePayload, {
+      isLoaded: initialStatus === 'Fully Loaded',
+      forceTodayWarehouseEvaluation: inStockQty > 0,
+      receiptDate: basePayload.date,
+      context: remarkCtx,
+    });
+
+    const newDoc = new WarehouseReceipt({
+      ...basePayload,
+      aiClearanceSummary: comp.remark,
+      aiClearanceDetails: comp.details,
+      clearanceRiskPct: comp.riskPct,
+      bisRequired: comp.bisRequired,
+      clearanceMovementStatus: comp.movementStatus,
+      cargoLocationStatus: comp.cargoLocationStatus,
+      aiRemarksEvaluatedAt: new Date(),
+      aiRemarksEvaluatedOnce: comp.details.ruleBasis === 'loading_date',
       items: [
         {
           itemName: translatedCommodity,
           english: translatedCommodity,
           chinese: foundRecord.commodity,
-          quantity: foundRecord.actualQuantity,
+          quantity: totalPortalQty,
           packaging: translatedPackaging,
-          weight: foundRecord.weight,
-          volume: foundRecord.volume,
+          weight: basePayload.weight,
+          volume: basePayload.volume,
           rate: '',
           rateUnit: 'CTN',
           cost: '',
@@ -620,9 +849,9 @@ export async function fetchSingleReceiptFromChina(
       ],
       balanceItem: {
         name: translatedCommodity,
-        ctn: foundRecord.actualQuantity,
-        cbm: foundRecord.volume,
-        weight: foundRecord.weight,
+        ctn: inStockQty,
+        cbm: inStockVolume,
+        weight: inStockWeight,
       },
       loadedItems: [],
       uploadBatchId,
@@ -638,8 +867,8 @@ export async function fetchSingleReceiptFromChina(
     return {
       success: true,
       isNew: true,
-      warehouse: foundWh,
-      message: `Receipt #${cleanCode} (${foundWh}) fetched from China portal, translated by Gemini AI, and saved to DB.`,
+      warehouse: canonicalFoundWh,
+      message: `Receipt #${cleanCode} (${canonicalFoundWh}) fetched from China portal, translated, and saved to DB (${totalPortalQty} CTN).`,
       receipt: newDoc.toObject(),
     };
   }

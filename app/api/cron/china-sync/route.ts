@@ -39,16 +39,15 @@ async function handleChinaSync(req: NextRequest) {
       daysBack,
     });
 
-    // Continuous ML background refresh: match any actual plans (same/partial/different) + retrain ensemble & TF.js
+    // Continuous ML background refresh (time-guarded so China sync cron never times out)
     let mlSyncSummary: any = null;
     try {
-      const { matchAndLearnFromActualPlans, trainLoadingPlanModelInTs, trainAndPersistTfModel } = await import(
-        '@/lib/loadingPlanMlEngine'
-      );
-      const feedbackRes = await matchAndLearnFromActualPlans({ allowDivergentGroupMatch: true }).catch(() => null);
-      await trainLoadingPlanModelInTs().catch(() => null);
-      await trainAndPersistTfModel().catch(() => null);
-      mlSyncSummary = { matchedPlans: feedbackRes?.matchedCount || 0 };
+      const { matchAndLearnFromActualPlans } = await import('@/lib/loadingPlanMlEngine');
+      const feedbackRes = await Promise.race([
+        matchAndLearnFromActualPlans({ allowDivergentGroupMatch: true }).catch(() => null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 10000)),
+      ]);
+      mlSyncSummary = { matchedPlans: (feedbackRes as any)?.matchedCount || 0 };
     } catch (mlErr: any) {
       console.warn('[Cron China Sync] Non-fatal ML auto-learn error:', mlErr?.message);
     }

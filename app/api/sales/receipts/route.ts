@@ -14,6 +14,7 @@ import {
   recordSalesHeadRemarkMlFeedback,
 } from '@/lib/salesClearanceRemarkEngine';
 import { fetchAndStoreTradeNews } from '@/lib/tradeNewsService';
+import { syncRecentChinaUpdatesIfStale } from '@/lib/chinaSyncEngine';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -29,6 +30,8 @@ export async function GET(req: NextRequest) {
 
   try {
     await connectToDatabase();
+    // Keep MongoDB automatically synced with China warehouse updates (throttled to max once every 2 minutes)
+    syncRecentChinaUpdatesIfStale(120_000).catch(() => {});
     const { searchParams } = new URL(req.url);
     const mode = searchParams.get('mode') || 'warehouse_date'; // 'warehouse_date' | 'container' | 'marka'
 
