@@ -368,6 +368,279 @@ function MultiSelectDropdown({
   );
 }
 
+interface SuggestItem {
+  value: string;
+  count: number;
+  isMain?: boolean;
+  isSub?: boolean;
+  hint?: string;
+}
+
+interface AsyncSearchSelectProps {
+  label: string;
+  placeholder: string;
+  suggestType: 'marka' | 'receipt' | 'container';
+  selected: Set<string>;
+  onChange: (next: Set<string>) => void;
+  accent?: 'amber' | 'blue' | 'emerald';
+}
+
+function AsyncSearchSelectFilter({
+  label,
+  placeholder,
+  suggestType,
+  selected,
+  onChange,
+  accent = 'blue',
+}: AsyncSearchSelectProps) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [items, setItems] = useState<SuggestItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const cacheRef = useRef<Map<string, SuggestItem[]>>(new Map());
+
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const trimmed = query.trim();
+    const cacheKey = `${suggestType}:${trimmed.toLowerCase()}`;
+    const cached = cacheRef.current.get(cacheKey);
+    if (cached) {
+      setItems(cached);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setLoading(true);
+      try {
+        const res = await fetch(
+          `/api/admin/shipments?suggest=${suggestType}&q=${encodeURIComponent(trimmed)}`,
+          { signal: controller.signal }
+        );
+        const data = await res.json();
+        if (res.ok && Array.isArray(data.items)) {
+          cacheRef.current.set(cacheKey, data.items);
+          setItems(data.items);
+        }
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          console.error(`Failed to fetch ${suggestType} suggestions:`, err);
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }, trimmed ? 180 : 0);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [open, query, suggestType]);
+
+  const toggle = (val: string) => {
+    const next = new Set(selected);
+    if (next.has(val)) next.delete(val);
+    else next.add(val);
+    onChange(next);
+  };
+
+  const selectAllVisible = () => {
+    const next = new Set(selected);
+    items.forEach((i) => next.add(i.value));
+    onChange(next);
+  };
+
+  const clearAll = () => onChange(new Set());
+
+  const accentBorder =
+    selected.size > 0
+      ? accent === 'amber'
+        ? 'border-amber-400 ring-2 ring-amber-100 bg-amber-50/40'
+        : accent === 'emerald'
+        ? 'border-emerald-400 ring-2 ring-emerald-100 bg-emerald-50/40'
+        : 'border-blue-400 ring-2 ring-blue-100 bg-blue-50/40'
+      : 'border-slate-200 bg-white';
+
+  const chipStyle =
+    accent === 'amber'
+      ? 'bg-amber-100 text-amber-900 border-amber-300'
+      : accent === 'emerald'
+      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+      : 'bg-blue-100 text-blue-900 border-blue-300';
+
+  return (
+    <div className="relative space-y-1.5" ref={ref}>
+      <div className={`relative flex items-center rounded-xl border transition shadow-sm ${accentBorder}`}>
+        <Search className="w-3.5 h-3.5 text-slate-400 ml-3 shrink-0" />
+        <input
+          type="text"
+          value={query}
+          onFocus={() => setOpen(true)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            if (!open) setOpen(true);
+          }}
+          placeholder={placeholder}
+          className="w-full px-2.5 py-2 text-xs font-semibold text-slate-800 bg-transparent focus:outline-none placeholder:text-slate-400 placeholder:font-normal"
+        />
+        {loading && (
+          <div className="w-3.5 h-3.5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mr-2 shrink-0" />
+        )}
+        {selected.size > 0 && (
+          <span className="mr-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-black bg-slate-900 text-white shrink-0">
+            {selected.size}
+          </span>
+        )}
+        {query && (
+          <button
+            type="button"
+            onClick={() => setQuery('')}
+            className="p-1 mr-1 text-slate-400 hover:text-slate-600 shrink-0"
+            title="Clear search text"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className="p-2 text-slate-400 hover:text-slate-700 shrink-0"
+          title={`Browse ${label}`}
+        >
+          <ChevronDown className={`w-3.5 h-3.5 transition-transform ${open ? 'rotate-180' : ''}`} />
+        </button>
+      </div>
+
+      {/* Selected Chips */}
+      {selected.size > 0 && (
+        <div className="flex flex-wrap items-center gap-1">
+          {Array.from(selected).map((val) => (
+            <span
+              key={val}
+              className={`inline-flex items-center space-x-1 px-2 py-0.5 rounded-md text-[10px] font-bold border ${chipStyle}`}
+            >
+              <span className="truncate max-w-[140px]">{val}</span>
+              <button
+                type="button"
+                onClick={() => toggle(val)}
+                className="hover:opacity-70"
+                title={`Remove ${val}`}
+              >
+                <X className="w-2.5 h-2.5" />
+              </button>
+            </span>
+          ))}
+          <button
+            type="button"
+            onClick={clearAll}
+            className="text-[10px] font-bold text-red-600 hover:underline px-1"
+          >
+            Clear
+          </button>
+        </div>
+      )}
+
+      {/* Autocomplete Dropdown */}
+      {open && (
+        <div className="absolute top-full left-0 right-0 mt-1 z-50 bg-white border border-slate-200 rounded-xl shadow-2xl max-h-72 flex flex-col">
+          <div className="px-3 py-2 border-b border-slate-100 bg-slate-50 rounded-t-xl flex items-center justify-between text-[10px]">
+            <span className="font-black uppercase tracking-wider text-slate-500">
+              {loading ? 'Searching DB...' : `${items.length} ${label} Match${items.length === 1 ? '' : 'es'}`}
+            </span>
+            <div className="flex items-center space-x-2 font-bold">
+              {items.length > 0 && (
+                <button type="button" onClick={selectAllVisible} className="text-blue-600 hover:underline">
+                  Select Shown
+                </button>
+              )}
+              {selected.size > 0 && (
+                <>
+                  <span className="text-slate-300">|</span>
+                  <button type="button" onClick={clearAll} className="text-red-500 hover:underline">
+                    Clear ({selected.size})
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="overflow-y-auto flex-1 p-1 max-h-52">
+            {loading && items.length === 0 ? (
+              <div className="p-4 text-center text-xs text-slate-400">Searching database...</div>
+            ) : items.length === 0 ? (
+              <div className="p-4 text-center text-xs text-slate-400 italic">
+                No matching {label.toLowerCase()} found{query ? ` for "${query}"` : ''}
+              </div>
+            ) : (
+              items.map((it) => {
+                const checked = selected.has(it.value);
+                return (
+                  <label
+                    key={it.value}
+                    className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg cursor-pointer text-xs select-none transition ${
+                      checked ? 'bg-blue-50 text-blue-900 font-bold' : 'hover:bg-slate-50 text-slate-800 font-medium'
+                    }`}
+                  >
+                    <div className="flex items-center space-x-2 truncate">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggle(it.value)}
+                        className="w-3.5 h-3.5 rounded text-blue-600 focus:ring-0 shrink-0"
+                      />
+                      <span className="truncate">{it.value}</span>
+                      {it.isMain && (
+                        <span className="px-1 py-0.2 rounded text-[9px] font-black bg-amber-100 text-amber-800 border border-amber-200 shrink-0">
+                          Main
+                        </span>
+                      )}
+                      {it.isSub && (
+                        <span className="px-1 py-0.2 rounded text-[9px] font-black bg-blue-100 text-blue-800 border border-blue-200 shrink-0">
+                          Sub
+                        </span>
+                      )}
+                      {it.hint && (
+                        <span className="text-[10px] text-slate-400 font-mono truncate shrink-0">
+                          ({it.hint})
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[10px] text-slate-400 ml-2 font-mono shrink-0">
+                      {it.count}
+                    </span>
+                  </label>
+                );
+              })
+            )}
+          </div>
+
+          <div className="p-2 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500 rounded-b-xl px-3">
+            <span>{selected.size === 0 ? 'Tick 1 or more to load' : `${selected.size} selected`}</span>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              className="px-3 py-1 bg-slate-900 text-white rounded-lg font-bold hover:bg-slate-800 text-xs"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function InternalEmployeeViewPage() {
   const router = useRouter();
   const tableRef = useRef<HTMLDivElement>(null);
@@ -378,9 +651,11 @@ export default function InternalEmployeeViewPage() {
   const [showTranslatorModal, setShowTranslatorModal] = useState(false);
 
   const [shipments, setShipments] = useState<any[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [loadingProgress, setLoadingProgress] = useState<{ loaded: number; total: number } | null>(null);
+  const [dbTotalCount, setDbTotalCount] = useState<number | null>(null);
+  const [hasLoadedAll, setHasLoadedAll] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isExportingJpg, setIsExportingJpg] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
@@ -389,8 +664,9 @@ export default function InternalEmployeeViewPage() {
 
   // Column Visibility: User can hide ANY column per requirement
   const [showMarks, setShowMarks] = useState(true);
-  const [showMainMark, setShowMainMark] = useState(true);
-  const [showSubMark, setShowSubMark] = useState(true);
+  const [showUnifiedMarka, setShowUnifiedMarka] = useState(true);
+  const [showMainMark, setShowMainMark] = useState(false);
+  const [showSubMark, setShowSubMark] = useState(false);
   const [showReceiptNo, setShowReceiptNo] = useState(true);
   const [showContainer, setShowContainer] = useState(true);
   const [showActualContainer, setShowActualContainer] = useState(false);
@@ -421,6 +697,7 @@ export default function InternalEmployeeViewPage() {
 
   // Excel-Like Multi-Select Filters across all columns
   const [globalSearch, setGlobalSearch] = useState('');
+  const [selectedMarkas, setSelectedMarkas] = useState<Set<string>>(new Set());
   const [selectedReceipts, setSelectedReceipts] = useState<Set<string>>(new Set());
   const [selectedContainers, setSelectedContainers] = useState<Set<string>>(new Set());
   const [selectedActualContainers, setSelectedActualContainers] = useState<Set<string>>(new Set());
@@ -799,11 +1076,112 @@ export default function InternalEmployeeViewPage() {
     }
   };
 
+  const fetchInitialSummary = useCallback(async () => {
+    try {
+      const res = await fetch('/api/admin/shipments?summary=true');
+      const data = await safeReadJson(res);
+      if (res.ok && typeof data.total === 'number') {
+        setDbTotalCount(data.total);
+      }
+    } catch {
+      // silent
+    }
+  }, []);
+
+  const hasActiveServerFilter = useMemo(() => {
+    return Boolean(
+      selectedMarkas.size > 0 ||
+        selectedReceipts.size > 0 ||
+        selectedContainers.size > 0 ||
+        selectedMainMarks.size > 0 ||
+        selectedSubMarks.size > 0 ||
+        selectedActualContainers.size > 0 ||
+        selectedCarriers.size > 0 ||
+        selectedWarehouseEntries.size > 0 ||
+        globalSearch.trim().length > 0
+    );
+  }, [
+    selectedMarkas,
+    selectedReceipts,
+    selectedContainers,
+    selectedMainMarks,
+    selectedSubMarks,
+    selectedActualContainers,
+    selectedCarriers,
+    selectedWarehouseEntries,
+    globalSearch,
+  ]);
+
+  const fetchFilteredShipments = useCallback(async () => {
+    if (hasLoadedAll) return; // All records already in memory; filter locally
+    if (!hasActiveServerFilter) {
+      fetchAbortRef.current?.abort();
+      setShipments([]);
+      setIsLoading(false);
+      setIsLoadingMore(false);
+      setLoadingProgress(null);
+      return;
+    }
+
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+
+    setIsLoading(true);
+    setIsLoadingMore(false);
+    setError(null);
+
+    try {
+      const params = new URLSearchParams();
+      params.set('compact', 'true');
+      params.set('limit', '5000');
+      selectedMarkas.forEach((v) => params.append('marka', v));
+      selectedMainMarks.forEach((v) => params.append('mainMarka', v));
+      selectedSubMarks.forEach((v) => params.append('subMarka', v));
+      selectedReceipts.forEach((v) => params.append('receipt', v));
+      selectedContainers.forEach((v) => params.append('container', v));
+      selectedActualContainers.forEach((v) => params.append('actualContainer', v));
+      selectedCarriers.forEach((v) => params.append('carrier', v));
+      selectedWarehouseEntries.forEach((v) => params.append('warehouseEntry', v));
+      if (globalSearch.trim()) params.set('search', globalSearch.trim());
+
+      const res = await fetch(`/api/admin/shipments?${params.toString()}`, {
+        signal: controller.signal,
+      });
+      const data = await safeReadJson(res);
+      if (!res.ok) throw new Error(data.error || 'Failed to load matching shipments');
+
+      const matched: any[] = data.shipments || [];
+      setShipments(matched);
+      setLoadingProgress({ loaded: matched.length, total: matched.length });
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
+      setError(err.message || 'Error fetching filtered shipments');
+    } finally {
+      if (!controller.signal.aborted) {
+        setIsLoading(false);
+      }
+    }
+  }, [
+    hasLoadedAll,
+    hasActiveServerFilter,
+    selectedMarkas,
+    selectedMainMarks,
+    selectedSubMarks,
+    selectedReceipts,
+    selectedContainers,
+    selectedActualContainers,
+    selectedCarriers,
+    selectedWarehouseEntries,
+    globalSearch,
+  ]);
+
   const fetchAllShipments = useCallback(async (alsoLoadAuxiliary = false, forceFresh = false) => {
     fetchAbortRef.current?.abort();
     const controller = new AbortController();
     fetchAbortRef.current = controller;
 
+    setHasLoadedAll(true);
     setError(null);
 
     // 1. Instant Stale-While-Revalidate from IndexedDB (<50ms) unless user explicitly clicked Refresh
@@ -813,6 +1191,7 @@ export default function InternalEmployeeViewPage() {
       if (!controller.signal.aborted && cached && Array.isArray(cached.shipments) && cached.shipments.length > 0) {
         hadCachedSnapshot = true;
         setShipments(cached.shipments);
+        setDbTotalCount(cached.total || cached.shipments.length);
         setLoadingProgress({ loaded: cached.shipments.length, total: cached.total || cached.shipments.length });
         setIsLoading(false);
         setIsLoadingMore(true);
@@ -842,6 +1221,7 @@ export default function InternalEmployeeViewPage() {
 
       const firstBatch: any[] = firstData.shipments || [];
       const totalCount: number = firstData.total ?? firstBatch.length;
+      setDbTotalCount(totalCount);
       const accumulator: any[] = [...firstBatch];
 
       if (!hadCachedSnapshot) {
@@ -911,7 +1291,7 @@ export default function InternalEmployeeViewPage() {
     }
   }, []);
 
-  // Auth verification
+  // Auth verification: fast initial boot (summary count + tracking links only; data loads on-demand via Marka/Receipt/Container filters)
   useEffect(() => {
     let active = true;
     fetch('/api/auth/me')
@@ -923,7 +1303,8 @@ export default function InternalEmployeeViewPage() {
         if (data && active) {
           setIsAuthenticated(true);
           setUserRole(data.role || 'staff');
-          fetchAllShipments(true);
+          fetchInitialSummary();
+          fetchTrackingLinks();
         }
       })
       .catch(() => router.push('/admin/login'));
@@ -932,7 +1313,24 @@ export default function InternalEmployeeViewPage() {
       active = false;
       fetchAbortRef.current?.abort();
     };
-  }, [router, fetchAllShipments]);
+  }, [router, fetchInitialSummary]);
+
+  // Trigger on-demand server query whenever user selects Marka, Receipt, Container, or types in Search
+  useEffect(() => {
+    if (!isAuthenticated || hasLoadedAll) return;
+    const delay = globalSearch.trim() ? 300 : 120;
+    const timer = setTimeout(() => {
+      fetchFilteredShipments();
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [isAuthenticated, hasLoadedAll, fetchFilteredShipments, globalSearch]);
+
+  // If user switches to a specific ETA delivery stage tab when no records are loaded yet, load full fleet for stage breakdown
+  useEffect(() => {
+    if (isAuthenticated && viewMode !== 'all' && !hasLoadedAll && !hasActiveServerFilter && shipments.length === 0) {
+      fetchAllShipments(false, false);
+    }
+  }, [isAuthenticated, viewMode, hasLoadedAll, hasActiveServerFilter, shipments.length, fetchAllShipments]);
 
   // Derive counts & unique values for Excel dropdowns
   const uniqueReceipts = useMemo(() => [...new Set(shipments.map((s) => s.receipt).filter(Boolean))].sort(), [shipments]);
@@ -1160,8 +1558,14 @@ export default function InternalEmployeeViewPage() {
       // 2. Receipt No Filter
       if (selectedReceipts.size > 0 && !selectedReceipts.has(item.receipt)) return false;
 
-      // 3. Container Alias Filter
-      if (selectedContainers.size > 0 && !selectedContainers.has(item.container)) return false;
+      // 3. Container Alias / Carrier Container Filter
+      if (
+        selectedContainers.size > 0 &&
+        !selectedContainers.has(item.container) &&
+        !selectedContainers.has(item.containerNumber)
+      ) {
+        return false;
+      }
 
       // 4. Actual Container Filter
       if (selectedActualContainers.size > 0 && !selectedActualContainers.has(item.containerNumber)) return false;
@@ -1173,7 +1577,14 @@ export default function InternalEmployeeViewPage() {
       const commodityName = translateCached(item.english || item.commodity || '');
       if (selectedCommodities.size > 0 && !selectedCommodities.has(commodityName)) return false;
 
-      // 7. Main Mark Filter (dedicated selectable list)
+      // 7. Unified Marka Filter (matches Main Marka OR Sub Marka)
+      if (selectedMarkas.size > 0) {
+        const mHit = Boolean(item.mainMarka && selectedMarkas.has(item.mainMarka));
+        const sHit = Boolean(item.subMarka && selectedMarkas.has(item.subMarka));
+        if (!mHit && !sHit) return false;
+      }
+
+      // 7b. Main Mark Filter (dedicated selectable list)
       if (selectedMainMarks.size > 0 && (!item.mainMarka || !selectedMainMarks.has(item.mainMarka))) return false;
 
       // 8. Sub Mark Filter (dedicated selectable list)
@@ -1265,6 +1676,7 @@ export default function InternalEmployeeViewPage() {
     selectedActualContainers,
     selectedCarriers,
     selectedCommodities,
+    selectedMarkas,
     selectedMainMarks,
     selectedSubMarks,
     selectedStatuses,
@@ -1303,6 +1715,7 @@ export default function InternalEmployeeViewPage() {
     selectedActualContainers,
     selectedCarriers,
     selectedCommodities,
+    selectedMarkas,
     selectedMainMarks,
     selectedSubMarks,
     selectedStatuses,
@@ -1330,6 +1743,7 @@ export default function InternalEmployeeViewPage() {
   const activeFilterCount = useMemo(() => {
     let c = 0;
     if (globalSearch) c++;
+    if (selectedMarkas.size > 0) c++;
     if (selectedReceipts.size > 0) c++;
     if (selectedContainers.size > 0) c++;
     if (selectedActualContainers.size > 0) c++;
@@ -1348,6 +1762,7 @@ export default function InternalEmployeeViewPage() {
     return c;
   }, [
     globalSearch,
+    selectedMarkas,
     selectedReceipts,
     selectedContainers,
     selectedActualContainers,
@@ -1369,6 +1784,7 @@ export default function InternalEmployeeViewPage() {
 
   const resetFilters = () => {
     setGlobalSearch('');
+    setSelectedMarkas(new Set());
     setSelectedReceipts(new Set());
     setSelectedContainers(new Set());
     setSelectedActualContainers(new Set());
@@ -1386,6 +1802,9 @@ export default function InternalEmployeeViewPage() {
     setEtaFrom('');
     setEtaTo('');
     setViewMode('all');
+    if (!hasLoadedAll) {
+      setShipments([]);
+    }
   };
 
   // Mark stats
@@ -1398,6 +1817,9 @@ export default function InternalEmployeeViewPage() {
       const deliveryInfo = getDeliveryInfo(s);
       const row: Record<string, any> = {};
       if (showMarks) row['Mark'] = rowMarks[s._id] === 'bold' ? '★ Primary' : rowMarks[s._id] === 'sub' ? '◆ Sub-Mark' : '';
+      if (showUnifiedMarka) {
+        row['Marka'] = [s.mainMarka, s.subMarka].filter(Boolean).join(' / ');
+      }
       if (showMainMark) row['Main Mark'] = s.mainMarka || '';
       if (showSubMark) row['Sub Mark'] = s.subMarka || '';
       if (showReceiptNo) row['Receipt No'] = s.receipt || '';
@@ -1498,6 +1920,7 @@ export default function InternalEmployeeViewPage() {
 
       const headers: string[] = [];
       if (showMarks) headers.push('Mark');
+      if (showUnifiedMarka) headers.push('Marka');
       if (showMainMark) headers.push('Main Mark');
       if (showSubMark) headers.push('Sub Mark');
       if (showReceiptNo) headers.push('Receipt No');
@@ -1519,6 +1942,7 @@ export default function InternalEmployeeViewPage() {
         const deliveryInfo = getDeliveryInfo(s);
         const row: string[] = [];
         if (showMarks) row.push(mark);
+        if (showUnifiedMarka) row.push([s.mainMarka, s.subMarka].filter(Boolean).join(' / ') || '-');
         if (showMainMark) row.push(s.mainMarka || '-');
         if (showSubMark) row.push(s.subMarka || '-');
         if (showReceiptNo) row.push(s.receipt || '');
@@ -2036,8 +2460,21 @@ export default function InternalEmployeeViewPage() {
                 )}
               </button>
 
+              {!hasLoadedAll && (
+                <button
+                  type="button"
+                  onClick={() => fetchAllShipments(false, false)}
+                  disabled={isLoading}
+                  className="inline-flex items-center space-x-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs transition shadow-sm disabled:opacity-50"
+                  title="Load all cargo records into memory"
+                >
+                  <Box className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Load All{dbTotalCount ? ` (${dbTotalCount})` : ''}</span>
+                </button>
+              )}
+
               <button
-                onClick={() => fetchAllShipments(false, true)}
+                onClick={() => (hasLoadedAll ? fetchAllShipments(false, true) : hasActiveServerFilter ? fetchFilteredShipments() : fetchInitialSummary())}
                 disabled={isLoading}
                 className="p-2 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-600 transition"
                 title="Refresh Records"
@@ -2047,21 +2484,69 @@ export default function InternalEmployeeViewPage() {
             </div>
           </div>
 
-          {/* DEDICATED SELECTABLE LISTS FOR MAIN MARK, SUB MARK, RECEIPT NO, CONTAINER & DATES */}
+          {/* DEDICATED ON-DEMAND SEARCH & MULTI-SELECT FILTER FIELDS (MARKA, RECEIPT NO, CONTAINER NO) */}
           {activeFilterPanel && (
             <div className="p-4 space-y-4 bg-slate-50/50 rounded-b-2xl border-t border-slate-100">
-              <div className="text-[11px] font-black uppercase tracking-wider text-slate-500 flex items-center justify-between">
-                <span>Dedicated Selectable Filter Lists</span>
+              <div className="text-[11px] font-black uppercase tracking-wider text-slate-500 flex flex-wrap items-center justify-between gap-2">
+                <span>Smart On-Demand Search Filters (Marka, Receipt No, Container No)</span>
                 <span className="text-[10px] text-slate-400 font-normal">
-                  Tick multiple values to filter across any combination
+                  Type to get live suggestions — tick 1 or more values to load matching data &amp; ETA plans instantly
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-                {/* 1. Main Mark Selectable List */}
+              {/* Primary 3 Live Search-Select Fields */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {/* 1. Unified Marka (Main + Sub) Live Search & Multi-Select */}
                 <div>
                   <label className="block text-[10px] font-black uppercase tracking-wider text-amber-700 mb-1">
-                    ★ Main Mark List
+                    ★ Marka (Main / Sub Marka)
+                  </label>
+                  <AsyncSearchSelectFilter
+                    label="Marka"
+                    placeholder="Type Marka e.g. ECG..."
+                    suggestType="marka"
+                    selected={selectedMarkas}
+                    onChange={setSelectedMarkas}
+                    accent="amber"
+                  />
+                </div>
+
+                {/* 2. Receipt No Live Search & Multi-Select */}
+                <div>
+                  <label className="block text-[10px] font-black uppercase tracking-wider text-blue-700 mb-1">
+                    Receipt No
+                  </label>
+                  <AsyncSearchSelectFilter
+                    label="Receipt No"
+                    placeholder="Type Receipt No..."
+                    suggestType="receipt"
+                    selected={selectedReceipts}
+                    onChange={setSelectedReceipts}
+                    accent="blue"
+                  />
+                </div>
+
+                {/* 3. Container No Live Search & Multi-Select */}
+                <div>
+                  <label className="block text-[10px] font-black uppercase tracking-wider text-emerald-700 mb-1">
+                    Container No (Alias / Carrier)
+                  </label>
+                  <AsyncSearchSelectFilter
+                    label="Container"
+                    placeholder="Type Container No e.g. USI / MSCU..."
+                    suggestType="container"
+                    selected={selectedContainers}
+                    onChange={setSelectedContainers}
+                    accent="emerald"
+                  />
+                </div>
+              </div>
+
+              {/* Secondary Filter Dropdowns (for loaded records or combined filtering) */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-200/70">
+                <div>
+                  <label className="block text-[10px] font-black uppercase tracking-wider text-amber-700 mb-1">
+                    Main Mark (Loaded)
                   </label>
                   <MultiSelectDropdown
                     label="Main Marks"
@@ -2072,10 +2557,9 @@ export default function InternalEmployeeViewPage() {
                   />
                 </div>
 
-                {/* 2. Sub Mark Selectable List */}
                 <div>
                   <label className="block text-[10px] font-black uppercase tracking-wider text-blue-700 mb-1">
-                    ◆ Sub Mark List
+                    Sub Mark (Loaded)
                   </label>
                   <MultiSelectDropdown
                     label="Sub Marks"
@@ -2086,34 +2570,6 @@ export default function InternalEmployeeViewPage() {
                   />
                 </div>
 
-                {/* 3. Receipt No Selectable List */}
-                <div>
-                  <label className="block text-[10px] font-black uppercase tracking-wider text-slate-600 mb-1">
-                    Receipt No List
-                  </label>
-                  <MultiSelectDropdown
-                    label="Receipts"
-                    options={uniqueReceipts}
-                    selected={selectedReceipts}
-                    onChange={setSelectedReceipts}
-                    counts={receiptCounts}
-                  />
-                </div>
-
-                {/* 4. Container Alias Selectable List */}
-                <div>
-                  <label className="block text-[10px] font-black uppercase tracking-wider text-slate-600 mb-1">
-                    Container Alias List
-                  </label>
-                  <MultiSelectDropdown
-                    label="Aliases"
-                    options={uniqueContainers}
-                    selected={selectedContainers}
-                    onChange={setSelectedContainers}
-                  />
-                </div>
-
-                {/* 5. Shipping Line Selectable List */}
                 {showShippingLine && (
                   <div>
                     <label className="block text-[10px] font-black uppercase tracking-wider text-slate-600 mb-1">
@@ -2129,7 +2585,6 @@ export default function InternalEmployeeViewPage() {
                   </div>
                 )}
 
-                {/* 6. Status Selectable List */}
                 <div>
                   <label className="block text-[10px] font-black uppercase tracking-wider text-slate-600 mb-1">
                     Status List
@@ -2241,6 +2696,7 @@ export default function InternalEmployeeViewPage() {
                         type="button"
                         onClick={() => {
                           setShowMarks(true);
+                          setShowUnifiedMarka(true);
                           setShowMainMark(true);
                           setShowSubMark(true);
                           setShowReceiptNo(true);
@@ -2265,8 +2721,9 @@ export default function InternalEmployeeViewPage() {
                         type="button"
                         onClick={() => {
                           setShowMarks(true);
-                          setShowMainMark(true);
-                          setShowSubMark(true);
+                          setShowUnifiedMarka(true);
+                          setShowMainMark(false);
+                          setShowSubMark(false);
                           setShowReceiptNo(true);
                           setShowTrackingLink(true);
                           setShowContainer(true);
@@ -2328,6 +2785,10 @@ export default function InternalEmployeeViewPage() {
                     <label className={`inline-flex items-center space-x-1.5 cursor-pointer px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition select-none ${showMarks ? 'bg-blue-50 text-blue-900 border-blue-200' : 'bg-slate-50 text-slate-400 border-slate-200 line-through opacity-60'}`}>
                       <input type="checkbox" checked={showMarks} onChange={(e) => setShowMarks(e.target.checked)} className="w-3.5 h-3.5 rounded text-blue-600" />
                       <span>Mark (★/◆)</span>
+                    </label>
+                    <label className={`inline-flex items-center space-x-1.5 cursor-pointer px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition select-none ${showUnifiedMarka ? 'bg-amber-50 text-amber-900 border-amber-300' : 'bg-slate-50 text-slate-400 border-slate-200 line-through opacity-60'}`}>
+                      <input type="checkbox" checked={showUnifiedMarka} onChange={(e) => setShowUnifiedMarka(e.target.checked)} className="w-3.5 h-3.5 rounded text-amber-600" />
+                      <span>Marka (Main/Sub)</span>
                     </label>
                     <label className={`inline-flex items-center space-x-1.5 cursor-pointer px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition select-none ${showMainMark ? 'bg-blue-50 text-blue-900 border-blue-200' : 'bg-slate-50 text-slate-400 border-slate-200 line-through opacity-60'}`}>
                       <input type="checkbox" checked={showMainMark} onChange={(e) => setShowMainMark(e.target.checked)} className="w-3.5 h-3.5 rounded text-blue-600" />
@@ -2459,7 +2920,29 @@ export default function InternalEmployeeViewPage() {
           {isLoading ? (
             <div className="p-16 text-center space-y-3">
               <div className="w-8 h-8 border-3 border-red-600 border-t-transparent rounded-full animate-spin mx-auto"></div>
-              <p className="text-xs font-bold text-slate-600">Loading cargo shipments database...</p>
+              <p className="text-xs font-bold text-slate-600">Loading matching cargo shipments &amp; ETA plans...</p>
+            </div>
+          ) : !hasLoadedAll && !hasActiveServerFilter && shipments.length === 0 ? (
+            <div className="p-14 text-center space-y-3">
+              <div className="w-12 h-12 rounded-2xl bg-blue-50 border border-blue-200 flex items-center justify-center mx-auto text-blue-600">
+                <Search className="w-6 h-6" />
+              </div>
+              <p className="text-sm font-black text-slate-900">
+                Fast Search-First Mode Ready{dbTotalCount ? ` (${dbTotalCount.toLocaleString()} Records in DB)` : ''}
+              </p>
+              <p className="text-xs text-slate-500 max-w-lg mx-auto">
+                Type in <strong>Marka</strong> (e.g. ECG), <strong>Receipt No</strong>, or <strong>Container No</strong> above and select one or more items to load matching cargo &amp; ETA plans immediately without loading the entire database.
+              </p>
+              <div className="pt-1 flex items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fetchAllShipments(false, false)}
+                  className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition shadow-sm inline-flex items-center space-x-1.5"
+                >
+                  <Box className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Load All Records{dbTotalCount ? ` (${dbTotalCount})` : ''}</span>
+                </button>
+              </div>
             </div>
           ) : filteredShipments.length === 0 ? (
             <div className="p-16 text-center space-y-3">
@@ -2509,6 +2992,15 @@ export default function InternalEmployeeViewPage() {
                             onChange={setSelectedRowMarks}
                             compact
                           />
+                        </div>
+                      </th>
+                    )}
+
+                    {/* 1b. Unified Marka (Main + Sub) */}
+                    {showUnifiedMarka && (
+                      <th className="py-3 px-3 text-left">
+                        <div className="flex items-center space-x-1">
+                          <span>★ Marka</span>
                         </div>
                       </th>
                     )}
@@ -2785,6 +3277,34 @@ export default function InternalEmployeeViewPage() {
                                 <Star className="w-4 h-4 text-slate-200 hover:text-slate-400" />
                               )}
                             </button>
+                          </td>
+                        )}
+
+                        {/* 1b. Unified Marka (Main / Sub) */}
+                        {showUnifiedMarka && (
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            {item.mainMarka || item.subMarka ? (
+                              <div className="flex flex-wrap items-center gap-1">
+                                {item.mainMarka && (
+                                  <span
+                                    className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300 max-w-[110px] truncate"
+                                    title={`Main Marka: ${item.mainMarka}`}
+                                  >
+                                    ★ {item.mainMarka}
+                                  </span>
+                                )}
+                                {item.subMarka && (
+                                  <span
+                                    className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-black bg-blue-100 text-blue-900 border border-blue-300 max-w-[110px] truncate"
+                                    title={`Sub Marka: ${item.subMarka}`}
+                                  >
+                                    ◆ {item.subMarka}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-300 text-[10px]">—</span>
+                            )}
                           </td>
                         )}
 

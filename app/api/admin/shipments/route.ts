@@ -108,6 +108,10 @@ const COMPACT_VIEW_PROJECTION = {
 let cachedContainers: { data: any[]; expiresAt: number } | null = null;
 const CONTAINER_CACHE_TTL_MS = 30_000;
 
+// Short-TTL in-memory cache for lightweight filter metadata (?meta=true)
+let cachedMeta: { data: any; expiresAt: number } | null = null;
+const META_CACHE_TTL_MS = 30_000;
+
 async function getContainersForEnrichment(bypassCache = false): Promise<any[]> {
   const now = Date.now();
   if (!bypassCache && cachedContainers && cachedContainers.expiresAt > now) {
@@ -133,6 +137,13 @@ function applyContainerEnrichment(shipments: any[], cMap: Map<string, any>) {
   return shipments.map((s: any) => {
     const obj = typeof s.toObject === 'function' ? s.toObject() : { ...s };
     const cDoc = cMap.get(String(obj.container || '').toUpperCase().trim());
+    if (cDoc) {
+      if (cDoc.isDelivered && !obj.isDelivered) obj.isDelivered = true;
+      if (!obj.deliveryDate && cDoc.deliveryDate) obj.deliveryDate = cDoc.deliveryDate;
+      if ((!obj.eta || obj.eta === 'N/A' || obj.eta === 'Pending') && cDoc.eta) obj.eta = cDoc.eta;
+      if (!obj.destinationDate && cDoc.destinationDate) obj.destinationDate = cDoc.destinationDate;
+      if (!obj.containerNumber && cDoc.containerNumber) obj.containerNumber = cDoc.containerNumber;
+    }
     const computed = computeContainerStatus({
       container: obj.container || cDoc?.container,
       containerNumber: obj.containerNumber || cDoc?.containerNumber,
@@ -174,6 +185,10 @@ export async function GET(req: NextRequest) {
   }
 
   const { searchParams } = new URL(req.url);
+  const metaOnly = searchParams.get('meta') === 'true';
+  const summaryOnly = searchParams.get('summary') === 'true';
+  const suggestType = searchParams.get('suggest')?.trim(); // 'marka' | 'receipt' | 'container'
+  const suggestQ = searchParams.get('q')?.trim() || '';
   const searchQuery = searchParams.get('search')?.trim();
   const fetchAll = searchParams.get('all') === 'true';
   const limitParam = searchParams.get('limit');
@@ -185,6 +200,29 @@ export async function GET(req: NextRequest) {
   const isCompact = searchParams.get('compact') === 'true';
   const includeFull = searchParams.get('full') === 'true';
 
+  // Server-side multi-select filter parameters (supports repeated params cleanly)
+  const markas = searchParams.getAll('marka').map((v) => v.trim()).filter(Boolean);
+  const mainMarkas = searchParams.getAll('mainMarka').map((v) => v.trim()).filter(Boolean);
+  const subMarkas = searchParams.getAll('subMarka').map((v) => v.trim()).filter(Boolean);
+  const receipts = searchParams.getAll('receipt').map((v) => v.trim()).filter(Boolean);
+  const containersFilter = searchParams.getAll('container').map((v) => v.trim()).filter(Boolean);
+  const actualContainersFilter = searchParams.getAll('actualContainer').map((v) => v.trim()).filter(Boolean);
+  const carriersFilter = searchParams.getAll('carrier').map((v) => v.trim()).filter(Boolean);
+  const statusesFilter = searchParams.getAll('status').map((v) => v.trim()).filter(Boolean);
+  const warehouseEntriesFilter = searchParams.getAll('warehouseEntry').map((v) => v.trim()).filter(Boolean);
+
+  const hasStructuredFilters = Boolean(
+    markas.length ||
+    mainMarkas.length ||
+    subMarkas.length ||
+    receipts.length ||
+    containersFilter.length ||
+    actualContainersFilter.length ||
+    carriersFilter.length ||
+    statusesFilter.length ||
+    warehouseEntriesFilter.length
+  );
+
   const projection = includeFull
     ? undefined
     : isCompact
@@ -193,6 +231,247 @@ export async function GET(req: NextRequest) {
 
   try {
     await connectToDatabase();
+
+    // ULTRA-FAST SUMMARY MODE: Returns only total document count (<50ms) for instant initial page load
+    if (summaryOnly) {
+      const total = await Shipment.estimatedDocumentCount();
+      return NextResponse.json({ success: true, total });
+    }
+
+    // LIVE AUTOCOMPLETE SUGGESTIONS MODE: Search Marka, Receipt No, or Container No as user types
+    if (suggestType) {
+      const escaped = suggestQ.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = escaped ? new RegExp(escaped, 'i') : null;
+      const maxResults = 100;
+
+      if (suggestType === 'marka') {
+        const matchMain = regex ? { mainMarka: regex } : { mainMarka: { $exists: true, $nin: ['', null] } };
+        const matchSub = regex ? { subMarka: regex } : { subMarka: { $exists: true, $nin: ['', null] } };
+
+        const [mainRes, subRes] = await Promise.all([
+          Shipment.aggregate([
+            { $match: matchMain },
+            { $group: { _id: '$mainMarka', count: { $sum: 1 } } },
+            { $sort: { _id: 1 } },
+            { $limit: maxResults },
+          ]),
+          Shipment.aggregate([
+            { $match: matchSub },
+            { $group: { _id: '$subMarka', count: { $sum: 1 } } },
+            { $sort: { _id: 1 } },
+            { $limit: maxResults },
+          ]),
+        ]);
+
+        const merged = new Map<string, { value: string; count: number; isMain: boolean; isSub: boolean }>();
+        for (const r of mainRes) {
+          const val = String(r._id || '').trim();
+          if (!val) continue;
+          merged.set(val, { value: val, count: r.count || 0, isMain: true, isSub: false });
+        }
+        for (const r of subRes) {
+          const val = String(r._id || '').trim();
+          if (!val) continue;
+          const existing = merged.get(val);
+          if (existing) {
+            existing.count += r.count || 0;
+            existing.isSub = true;
+          } else {
+            merged.set(val, { value: val, count: r.count || 0, isMain: false, isSub: true });
+          }
+        }
+
+        const qLower = suggestQ.toLowerCase();
+        const items = Array.from(merged.values())
+          .sort((a, b) => {
+            if (qLower) {
+              const aStarts = a.value.toLowerCase().startsWith(qLower) ? 0 : 1;
+              const bStarts = b.value.toLowerCase().startsWith(qLower) ? 0 : 1;
+              if (aStarts !== bStarts) return aStarts - bStarts;
+            }
+            return a.value.localeCompare(b.value);
+          })
+          .slice(0, maxResults);
+
+        return NextResponse.json({ success: true, type: 'marka', items });
+      }
+
+      if (suggestType === 'receipt') {
+        const matchCond = regex ? { receipt: regex } : { receipt: { $exists: true, $nin: ['', null] } };
+        const res = await Shipment.aggregate([
+          { $match: matchCond },
+          { $group: { _id: '$receipt', count: { $sum: 1 } } },
+          { $sort: { _id: 1 } },
+          { $limit: maxResults },
+        ]);
+        const qLower = suggestQ.toLowerCase();
+        const items = res
+          .map((r: any) => ({ value: String(r._id || '').trim(), count: r.count || 0 }))
+          .filter((i: any) => Boolean(i.value))
+          .sort((a: any, b: any) => {
+            if (qLower) {
+              const aStarts = a.value.toLowerCase().startsWith(qLower) ? 0 : 1;
+              const bStarts = b.value.toLowerCase().startsWith(qLower) ? 0 : 1;
+              if (aStarts !== bStarts) return aStarts - bStarts;
+            }
+            return a.value.localeCompare(b.value);
+          });
+        return NextResponse.json({ success: true, type: 'receipt', items });
+      }
+
+      if (suggestType === 'container') {
+        const matchAlias = regex ? { container: regex } : { container: { $exists: true, $nin: ['', null] } };
+        const matchActual = regex ? { containerNumber: regex } : { containerNumber: { $exists: true, $nin: ['', null] } };
+
+        const [aliasRes, actualRes] = await Promise.all([
+          Shipment.aggregate([
+            { $match: matchAlias },
+            { $group: { _id: '$container', count: { $sum: 1 }, actual: { $first: '$containerNumber' } } },
+            { $sort: { _id: 1 } },
+            { $limit: maxResults },
+          ]),
+          regex
+            ? Shipment.aggregate([
+                { $match: matchActual },
+                { $group: { _id: '$containerNumber', count: { $sum: 1 }, alias: { $first: '$container' } } },
+                { $sort: { _id: 1 } },
+                { $limit: maxResults },
+              ])
+            : Promise.resolve([]),
+        ]);
+
+        const merged = new Map<string, { value: string; count: number; hint?: string }>();
+        for (const r of aliasRes) {
+          const val = String(r._id || '').trim();
+          if (!val) continue;
+          merged.set(val, { value: val, count: r.count || 0, hint: r.actual || undefined });
+        }
+        for (const r of actualRes) {
+          const val = String(r._id || '').trim();
+          if (!val || merged.has(val)) continue;
+          merged.set(val, { value: val, count: r.count || 0, hint: r.alias ? `Alias: ${r.alias}` : undefined });
+        }
+
+        const items = Array.from(merged.values())
+          .sort((a, b) => a.value.localeCompare(b.value, undefined, { numeric: true }))
+          .slice(0, maxResults);
+
+        return NextResponse.json({ success: true, type: 'container', items });
+      }
+
+      return NextResponse.json({ success: true, items: [] });
+    }
+
+    // FAST METADATA MODE: Load ONLY unique Marka (Main + Sub unified), Receipt Nos, and Container Nos
+    if (metaOnly) {
+      const now = Date.now();
+      if (!fresh && cachedMeta && cachedMeta.expiresAt > now) {
+        return NextResponse.json(cachedMeta.data);
+      }
+
+      const [facet] = await Shipment.aggregate([
+        {
+          $facet: {
+            total: [{ $count: 'count' }],
+            mainMarks: [
+              { $match: { mainMarka: { $exists: true, $nin: ['', null] } } },
+              { $group: { _id: '$mainMarka', count: { $sum: 1 } } },
+              { $sort: { _id: 1 } },
+            ],
+            subMarks: [
+              { $match: { subMarka: { $exists: true, $nin: ['', null] } } },
+              { $group: { _id: '$subMarka', count: { $sum: 1 } } },
+              { $sort: { _id: 1 } },
+            ],
+            receipts: [
+              { $match: { receipt: { $exists: true, $nin: ['', null] } } },
+              { $group: { _id: '$receipt', count: { $sum: 1 } } },
+              { $sort: { _id: 1 } },
+            ],
+            containers: [
+              { $match: { container: { $exists: true, $nin: ['', null] } } },
+              { $group: { _id: '$container', count: { $sum: 1 } } },
+              { $sort: { _id: 1 } },
+            ],
+            actualContainers: [
+              { $match: { containerNumber: { $exists: true, $nin: ['', null] } } },
+              { $group: { _id: '$containerNumber', count: { $sum: 1 } } },
+              { $sort: { _id: 1 } },
+            ],
+            carriers: [
+              { $match: { shippingLine: { $exists: true, $nin: ['', null] } } },
+              { $group: { _id: '$shippingLine', count: { $sum: 1 } } },
+              { $sort: { _id: 1 } },
+            ],
+            warehouseEntries: [
+              { $match: { warehouseEntry: { $exists: true, $nin: ['', null] } } },
+              { $group: { _id: '$warehouseEntry', count: { $sum: 1 } } },
+              { $sort: { _id: 1 } },
+            ],
+          },
+        },
+      ]);
+
+      // Combine Main Marka and Sub Marka into one unified Marka list (with combined counts)
+      const markaCountMap = new Map<string, number>();
+      const mainMarkCounts: Record<string, number> = {};
+      const subMarkCounts: Record<string, number> = {};
+
+      for (const m of facet?.mainMarks || []) {
+        const val = String(m._id || '').trim();
+        if (!val) continue;
+        mainMarkCounts[val] = m.count || 0;
+        markaCountMap.set(val, (markaCountMap.get(val) || 0) + (m.count || 0));
+      }
+      for (const s of facet?.subMarks || []) {
+        const val = String(s._id || '').trim();
+        if (!val) continue;
+        subMarkCounts[val] = s.count || 0;
+        markaCountMap.set(val, (markaCountMap.get(val) || 0) + (s.count || 0));
+      }
+
+      const markasList = Array.from(markaCountMap.keys()).sort((a, b) => a.localeCompare(b));
+      const markaCounts: Record<string, number> = {};
+      for (const k of markasList) {
+        markaCounts[k] = markaCountMap.get(k) || 0;
+      }
+
+      const receiptCounts: Record<string, number> = {};
+      const receiptsList = (facet?.receipts || []).map((r: any) => {
+        const val = String(r._id || '').trim();
+        receiptCounts[val] = r.count || 0;
+        return val;
+      }).filter(Boolean);
+
+      const carrierCounts: Record<string, number> = {};
+      const carriersList = (facet?.carriers || []).map((c: any) => {
+        const val = String(c._id || '').trim();
+        carrierCounts[val] = c.count || 0;
+        return val;
+      }).filter(Boolean);
+
+      const metaPayload = {
+        success: true,
+        total: facet?.total?.[0]?.count || 0,
+        markas: markasList,
+        markaCounts,
+        mainMarks: Object.keys(mainMarkCounts),
+        mainMarkCounts,
+        subMarks: Object.keys(subMarkCounts),
+        subMarkCounts,
+        receipts: receiptsList,
+        receiptCounts,
+        containers: (facet?.containers || []).map((c: any) => String(c._id || '').trim()).filter(Boolean),
+        actualContainers: (facet?.actualContainers || []).map((c: any) => String(c._id || '').trim()).filter(Boolean),
+        carriers: carriersList,
+        carrierCounts,
+        warehouseEntries: (facet?.warehouseEntries || []).map((w: any) => String(w._id || '').trim()).filter(Boolean),
+        statuses: ['Pending', 'In Transit', 'Arrived', 'Processing for Clearance', 'Delivered'],
+      };
+
+      cachedMeta = { data: metaPayload, expiresAt: now + META_CACHE_TTL_MS };
+      return NextResponse.json(metaPayload);
+    }
 
     if (fetchAll) {
       const parsedLimit = limitParam ? parseInt(limitParam, 10) : 25000;
@@ -259,45 +538,85 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // If search query is missing and not fetching all, return empty array for search-first admin mode
-    if (!searchQuery) {
-      return NextResponse.json({ shipments: [], count: 0, message: 'Search query or all=true required' });
+    // If neither search query nor structured filters are provided, return empty array for search-first admin mode
+    if (!searchQuery && !hasStructuredFilters) {
+      return NextResponse.json({ shipments: [], count: 0, message: 'Search query, filters, meta=true, or all=true required' });
     }
 
-    const regex = new RegExp(searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const andConditions: Record<string, any>[] = [];
+
+    if (markas.length > 0) {
+      andConditions.push({
+        $or: [{ mainMarka: { $in: markas } }, { subMarka: { $in: markas } }],
+      });
+    }
+    if (mainMarkas.length > 0) {
+      andConditions.push({ mainMarka: { $in: mainMarkas } });
+    }
+    if (subMarkas.length > 0) {
+      andConditions.push({ subMarka: { $in: subMarkas } });
+    }
+    if (receipts.length > 0) {
+      andConditions.push({ receipt: { $in: receipts } });
+    }
+    if (containersFilter.length > 0) {
+      andConditions.push({
+        $or: [
+          { container: { $in: containersFilter } },
+          { containerNumber: { $in: containersFilter } },
+        ],
+      });
+    }
+    if (actualContainersFilter.length > 0) {
+      andConditions.push({ containerNumber: { $in: actualContainersFilter } });
+    }
+    if (carriersFilter.length > 0) {
+      andConditions.push({ shippingLine: { $in: carriersFilter } });
+    }
+    if (warehouseEntriesFilter.length > 0) {
+      andConditions.push({ warehouseEntry: { $in: warehouseEntriesFilter } });
+    }
+
+    if (searchQuery) {
+      const regex = new RegExp(searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      andConditions.push({
+        $or: [
+          { receipt: regex },
+          { container: regex },
+          { containerNumber: regex },
+          { blNumber: regex },
+          { shippingLine: regex },
+          { commodity: regex },
+          { english: regex },
+          { status: regex },
+          { warehouseEntry: regex },
+          { stockstatus: regex },
+          { warehouse: regex },
+          { mainMarka: regex },
+          { subMarka: regex },
+          { party: regex },
+          { date: regex },
+        ],
+      });
+    }
+
+    const mongoQuery = andConditions.length === 1 ? andConditions[0] : andConditions.length > 1 ? { $and: andConditions } : {};
     const searchLimit = limitParam ? Math.min(parseInt(limitParam, 10), 100000) : 5000;
 
     const [rawShipments, allContainers] = await Promise.all([
-      Shipment.find(
-        {
-          $or: [
-            { receipt: regex },
-            { container: regex },
-            { containerNumber: regex },
-            { blNumber: regex },
-            { shippingLine: regex },
-            { commodity: regex },
-            { english: regex },
-            { status: regex },
-            { warehouseEntry: regex },
-            { stockstatus: regex },
-            { warehouse: regex },
-            { mainMarka: regex },
-            { subMarka: regex },
-            { date: regex },
-          ],
-        },
-        projection
-      )
+      Shipment.find(mongoQuery, projection)
         .sort({ _id: -1 })
         .limit(searchLimit)
+        .batchSize(Math.min(searchLimit, 5000))
         .lean(),
-      Container.find({})
-        .select('container containerNumber isDelivered deliveryDate status destinationDate eta rawEta portDate shippedTo remarks')
-        .lean(),
+      getContainersForEnrichment(fresh),
     ]);
 
-    const shipments = await enrichShipmentsWithContainerStatus(rawShipments, allContainers);
+    let shipments = await enrichShipmentsWithContainerStatus(rawShipments, allContainers);
+    if (statusesFilter.length > 0) {
+      const statusSet = new Set(statusesFilter);
+      shipments = shipments.filter((s: any) => statusSet.has(s.status));
+    }
     return NextResponse.json({ shipments, count: shipments.length });
   } catch (error: any) {
     return NextResponse.json({ error: error?.message || 'Failed to fetch shipments' }, { status: 500 });
