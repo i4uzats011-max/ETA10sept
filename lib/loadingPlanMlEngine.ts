@@ -2736,6 +2736,7 @@ export async function detectFeatureDriftAndAutoRetrain(options?: {
   }>;
   autoRetrainIfNeeded?: boolean;
   forceRetrain?: boolean;
+  skipFeedbackMatch?: boolean;
   triggerSource?: string;
 }) {
   const modelState = options?.modelState || (await getOrInitModelState());
@@ -2816,7 +2817,9 @@ export async function detectFeatureDriftAndAutoRetrain(options?: {
   let autoRetrainTriggered = false;
   if ((options?.forceRetrain || (options?.autoRetrainIfNeeded && status === 'DRIFT_ALERT')) && cooldownElapsed) {
     await trainLoadingPlanModelInTs().catch(() => null);
-    await matchAndLearnFromActualPlans({ allowDivergentGroupMatch: true }).catch(() => null);
+    if (!options?.skipFeedbackMatch) {
+      await matchAndLearnFromActualPlans({ allowDivergentGroupMatch: true }).catch(() => null);
+    }
     await Promise.race([
       trainAndPersistTfModel().catch(() => null),
       new Promise((resolve) => setTimeout(resolve, 2500)),

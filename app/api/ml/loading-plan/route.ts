@@ -634,7 +634,17 @@ export async function POST(req: NextRequest) {
       const beforeAvgMatchedAcc = Number(beforeState?.metrics?.avgMatchedAccuracyPct || 0);
       const beforeAvgF1 = Number(beforeState?.metrics?.avgMatchedF1Pct || 0);
 
-      const newsRes = await fetchAndStoreTradeNews().catch(() => null);
+      const [newsRes, matchRes] = await Promise.all([
+        Promise.race([
+          fetchAndStoreTradeNews().catch(() => null),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
+        ]),
+        matchAndLearnFromActualPlans({ allowDivergentGroupMatch: true }).catch(() => ({
+          matchedCount: 0,
+          results: [],
+          modelState: beforeState,
+        })),
+      ]);
       if (newsRes?.liveRegulationSummary && Object.keys(newsRes.liveRegulationSummary).length > 0) {
         await LoadingPlanModelState.updateOne(
           { modelKey: 'primary_loading_plan_model' },
@@ -642,14 +652,10 @@ export async function POST(req: NextRequest) {
         ).catch(() => null);
       }
 
-      const matchRes = await matchAndLearnFromActualPlans({ allowDivergentGroupMatch: true }).catch(() => ({
-        matchedCount: 0,
-        results: [],
-        modelState: beforeState,
-      }));
       const driftRes = await detectFeatureDriftAndAutoRetrain({
         autoRetrainIfNeeded: true,
-        forceRetrain: true,
+        forceRetrain: body.mode === 'full_tune',
+        skipFeedbackMatch: true,
         triggerSource: body.mode === 'full_tune' ? 'manual_dashboard_full_tune' : 'manual_dashboard_success_tune',
       }).catch(() => null);
 

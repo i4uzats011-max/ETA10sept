@@ -120,35 +120,43 @@ export async function fetchAndStoreTradeNews(): Promise<{
     await connectToDatabase();
     let count = 0;
 
-    for (const qRaw of queries) {
-      try {
+    const queryResponses = await Promise.allSettled(
+      queries.map((qRaw) => {
         const url = `https://gnews.io/api/v4/search?q=${encodeURIComponent(qRaw)}&lang=en&max=8&token=${GNEWS_API_KEY}`;
-        const res = await axios.get(url, { timeout: 12000 });
-        const articles = res.data?.articles || [];
+        return axios.get(url, { timeout: 4500 });
+      })
+    );
 
-        for (const art of articles) {
-          if (!art.title) continue;
-          const combined = `${art.title} ${art.description || ''}`;
-          if (!RELEVANCE_RE.test(combined)) continue;
+    const candidateMap = new Map<string, any>();
+    for (const qRes of queryResponses) {
+      if (qRes.status !== 'fulfilled') continue;
+      const articles = qRes.value?.data?.articles || [];
+      for (const art of articles) {
+        if (!art.title || candidateMap.has(art.title)) continue;
+        const combined = `${art.title} ${art.description || ''}`;
+        if (!RELEVANCE_RE.test(combined)) continue;
+        const parsed = classifyRegulatoryArticle(art.title, art.description || '');
+        candidateMap.set(art.title, {
+          title: art.title,
+          description: art.description || '',
+          url: art.url || '',
+          source: art.source?.name || 'Maritime Trade News',
+          publishedAt: art.publishedAt ? new Date(art.publishedAt) : new Date(),
+          ...parsed,
+        });
+      }
+    }
 
-          const exists = await TradeNewsModel.findOne({ title: art.title });
-          const parsed = classifyRegulatoryArticle(art.title, art.description || '');
-          if (!exists) {
-            await TradeNewsModel.create({
-              title: art.title,
-              description: art.description || '',
-              url: art.url || '',
-              source: art.source?.name || 'Maritime Trade News',
-              publishedAt: art.publishedAt ? new Date(art.publishedAt) : new Date(),
-              ...parsed,
-            });
-            count++;
-          } else if (!exists.regulatoryRiskWeight) {
-            await TradeNewsModel.updateOne({ _id: exists._id }, { $set: parsed });
-          }
-        }
-      } catch {
-        // continue other queries cleanly
+    if (candidateMap.size > 0) {
+      const titles = Array.from(candidateMap.keys());
+      const existingDocs = await TradeNewsModel.find({ title: { $in: titles } })
+        .select('title')
+        .lean();
+      const existingSet = new Set((existingDocs as any[]).map((d) => String(d.title)));
+      const toInsert = Array.from(candidateMap.values()).filter((item) => !existingSet.has(item.title));
+      if (toInsert.length > 0) {
+        await TradeNewsModel.insertMany(toInsert, { ordered: false }).catch(() => null);
+        count = toInsert.length;
       }
     }
 
