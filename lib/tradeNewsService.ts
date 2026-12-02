@@ -21,6 +21,10 @@ const TradeNewsSchema = new Schema(
   { timestamps: true }
 );
 
+TradeNewsSchema.index({ publishedAt: -1 });
+TradeNewsSchema.index({ category: 1, regulatoryRiskWeight: -1 });
+TradeNewsSchema.index({ affectedCategories: 1, publishedAt: -1 });
+
 export const TradeNewsModel =
   mongoose.models.TradeNews || mongoose.model('TradeNews', TradeNewsSchema);
 
@@ -65,7 +69,7 @@ const BASE_TRADE_EXCUSES: string[] = [
 ];
 
 const RELEVANCE_RE =
-  /\b(customs|cbic|icegate|bis|qco|gacc|1039|container|freight|shipping|vessel|port|vgm|imdg|blank sailing|maersk|cma cgm|cosco|oocl|msc|hmm|nhava sheva|mundra|ningbo|guangzhou|nansha|yiwu|lithium|tariff|import|export|maritime|cargo|red sea)\b/i;
+  /\b(customs|cbic|icegate|bis|qco|gacc|1039|container|freight|shipping|vessel|port|vgm|imdg|blank sailing|maersk|cma cgm|cosco|oocl|msc|hmm|nhava sheva|mundra|ningbo|guangzhou|nansha|yiwu|lithium|tariff|export tax|export duty|vat rebate|tax rebate|rebate cut|import|export|maritime|cargo|red sea)\b/i;
 
 function classifyRegulatoryArticle(title: string, description: string) {
   const txt = `${title} ${description}`.toLowerCase();
@@ -78,14 +82,20 @@ function classifyRegulatoryArticle(title: string, description: string) {
   if (/\bmsc\b/.test(txt)) carrierTags.push('MSC');
 
   const affectedCategories: string[] = [];
-  if (/battery|lithium|imdg|hazard|un3480/.test(txt)) affectedCategories.push('BATTERY_POWER');
+  if (/export tax|export duty|export tariff|vat rebate|tax rebate|rebate cut|rebate cancel/.test(txt)) {
+    affectedCategories.push('CHINA_EXPORT_TAX');
+  }
+  if (/battery|lithium|imdg|hazard|un3480|solar|photovoltaic/.test(txt)) affectedCategories.push('BATTERY_POWER');
   if (/bis|qco|electronics|led|charger|toy|footwear/.test(txt)) affectedCategories.push('ELECTRONICS_BIS', 'TOYS_BIS', 'FOOTWEAR_BIS');
-  if (/chemical|cosmetic|powder|liquid/.test(txt)) affectedCategories.push('CHEM_COSMETIC');
-  if (/steel|aluminum|auto|hardware/.test(txt)) affectedCategories.push('HARDWARE_AUTO');
+  if (/chemical|cosmetic|powder|liquid|fertilizer|urea|phosphate/.test(txt)) affectedCategories.push('CHEM_COSMETIC');
+  if (/steel|aluminum|copper|brass|zinc|auto|hardware|rare earth|graphite|gallium/.test(txt)) affectedCategories.push('HARDWARE_AUTO');
 
   let category = 'shipping_line';
   let weight = 35;
-  if (/cbic|icegate|bis|qco|india customs|nhava sheva|mundra|chennai customs|import duty|anti-dumping/.test(txt)) {
+  if (/export tax|export duty|export tariff|vat rebate|tax rebate|rebate cut|rebate cancel/.test(txt) && /china|beijing|gacc|ministry of finance|mof/.test(txt)) {
+    category = 'china_customs';
+    weight = 78;
+  } else if (/cbic|icegate|bis|qco|india customs|nhava sheva|mundra|chennai customs|import duty|anti-dumping/.test(txt)) {
     category = 'india_customs';
     weight = 68;
   } else if (/gacc|china customs|1039|ningbo|yiwu|guangzhou|nansha|export control|weibaozheng/.test(txt)) {
@@ -113,6 +123,7 @@ export async function fetchAndStoreTradeNews(): Promise<{
   const queries = [
     '("CBIC" OR "ICEGATE" OR "BIS QCO" OR "Indian Customs") (import OR cargo OR China OR port)',
     '("China customs" OR "GACC" OR "Ningbo" OR "Guangzhou" OR "lithium battery") (export OR shipping OR container)',
+    '("China" OR "GACC" OR "Ministry of Finance") ("export tax" OR "export duty" OR "VAT rebate" OR "tax rebate" OR "export tariff")',
     '("CMA CGM" OR "COSCO" OR "OOCL" OR "Maersk" OR "MSC" OR "HMM") ("blank sailing" OR "VGM" OR "Red Sea" OR "port congestion" OR "India")',
   ];
 
@@ -177,6 +188,13 @@ export async function fetchAndStoreTradeNews(): Promise<{
     const shippingScore = recentDocs
       .filter((d: any) => d.category === 'shipping_line' || d.category === 'port_congestion')
       .reduce((m: number, d: any) => Math.max(m, Number(d.regulatoryRiskWeight || 45)), 40);
+    const chinaExportTaxDocs = recentDocs.filter(
+      (d: any) => Array.isArray(d.affectedCategories) && d.affectedCategories.includes('CHINA_EXPORT_TAX')
+    );
+    const chinaExportTaxPressure = chinaExportTaxDocs.reduce(
+      (m: number, d: any) => Math.max(m, Number(d.regulatoryRiskWeight || 70)),
+      0
+    );
 
     return {
       fetched: count,
@@ -185,11 +203,14 @@ export async function fetchAndStoreTradeNews(): Promise<{
         updatedAt: new Date().toISOString(),
         indiaCustomsPressure: indiaScore,
         chinaCustomsPressure: chinaScore,
+        chinaExportTaxPressure,
+        chinaExportTaxAlerts: chinaExportTaxDocs.slice(0, 5).map((d: any) => d.title),
         shippingLinePressure: shippingScore,
         relevantArticlesCount: recentDocs.length,
         activeRules: [
           'India CBIC ICEGATE / BIS QCO & FMCS-CRS (incl. IS/IEC 62368-1) strict port RMS check',
           'China GACC Mode 1039 Market Procurement vs General Trade 0110 & UN38.3/危包证 DG screening',
+          'China MOF / GACC Export Tax & VAT Rebate Cuts (Solar, Lithium Battery, Metals, Minerals, Chemicals) — Flag [CN EXPORT TAX]',
           'SOLAS VGM Zero-Tolerance & Carrier SoC <= 30% / Blank-Sailing Capacity Management (CMA CGM, COSCO, OOCL, HMM, Maersk, MSC)',
         ],
       },

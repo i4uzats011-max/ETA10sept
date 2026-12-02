@@ -80,24 +80,24 @@ export async function GET(req: NextRequest) {
     if (section === 'delivery') {
       const containerFilter = searchParams.get('container')?.trim();
 
-      // Find delivered containers marked by Admin
-      const deliveredContainers = await Container.find({ isDelivered: true })
-        .select('container containerNumber deliveryDate status totalQuantity')
-        .sort({ deliveryDate: -1 })
-        .lean();
-
-      // Find all warehouse receipts marked "Available to Deliver", "Hold", or delivered
-      const availableReceipts = await WarehouseReceipt.find({
-        $or: [
-          { salesStatus: 'Available to Deliver' },
-          { salesStatus: 'Hold' },
-          { isDelivered: true },
-        ],
-      })
-        .select('receipt party warehouse date quantity loadedQuantity remainingQuantity weight volume commodity packaging mainMarka subMarka salesStatus salesPerson isDelivered deliveryDate phone partyPhone holdReason goodsReceivedStatus receivedQuantity goodsReceivedRemarks goodsReceivedAt goodsReceivedBy unloadStatus sentQuantity warehouseQuantity unloadRemarks unloadedAt unloadedBy')
-        .sort({ updatedAt: -1 })
-        .limit(400)
-        .lean();
+      // Fetch delivered containers & delivery receipts in parallel (<= 3s SLA)
+      const [deliveredContainers, availableReceipts] = await Promise.all([
+        Container.find({ isDelivered: true })
+          .select('container containerNumber deliveryDate status totalQuantity')
+          .sort({ deliveryDate: -1 })
+          .lean(),
+        WarehouseReceipt.find({
+          $or: [
+            { salesStatus: 'Available to Deliver' },
+            { salesStatus: 'Hold' },
+            { isDelivered: true },
+          ],
+        })
+          .select('receipt party warehouse date quantity loadedQuantity remainingQuantity weight volume commodity packaging mainMarka subMarka salesStatus salesPerson isDelivered deliveryDate phone partyPhone holdReason goodsReceivedStatus receivedQuantity goodsReceivedRemarks goodsReceivedAt goodsReceivedBy unloadStatus sentQuantity warehouseQuantity unloadRemarks unloadedAt unloadedBy')
+          .sort({ updatedAt: -1 })
+          .limit(400)
+          .lean(),
+      ]);
 
       // Match each receipt with its container from Shipment if available
       const receiptNumbers = availableReceipts.map((r) => r.receipt).filter(Boolean);

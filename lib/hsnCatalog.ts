@@ -407,6 +407,38 @@ export const MASTER_HSN_CATALOG: HsnItem[] = [
 
   // General Commercial Cargo
   {
+    hsnCode: '85414300',
+    itemName: 'SOLAR PHOTOVOLTAIC PANELS & PV MODULES',
+    category: 'Solar & Clean Energy',
+    gstRate: 12,
+    description: 'Assembled solar photovoltaic panels, PV modules, solar cells and silicon wafers',
+    keywords: ['solar panel', 'solar', 'photovoltaic', 'pv panel', 'pv module', 'solar module', 'silicon wafer'],
+  },
+  {
+    hsnCode: '85076000',
+    itemName: 'LITHIUM-ION BATTERY & ENERGY CELLS',
+    category: 'Batteries & Energy Storage',
+    gstRate: 18,
+    description: 'Lithium-ion rechargeable batteries, LiFePO4 cells, power banks and energy storage packs',
+    keywords: ['lithium battery', 'lithium', 'li-ion', 'battery cell', 'lifepo4', 'power bank', 'jump starter', 'energy storage'],
+  },
+  {
+    hsnCode: '85044090',
+    itemName: 'LED DRIVER / SMPS / POWER ADAPTER',
+    category: 'Electronics & Power Supply',
+    gstRate: 18,
+    description: 'LED drivers, static converters, SMPS power supplies, chargers and power adapters',
+    keywords: ['led driver', 'smps', 'power supply', 'adapter', 'charger', 'inverter', 'converter', '8504'],
+  },
+  {
+    hsnCode: '84821010',
+    itemName: 'BALL BEARINGS & MECHANICAL SPARES',
+    category: 'Machinery & Auto Spares',
+    gstRate: 18,
+    description: 'Industrial ball bearings, roller bearings, valves, and precision mechanical spare parts',
+    keywords: ['bearing', 'ball bearing', 'mechanical bearing', 'spare parts', 'machine part', 'auto spare'],
+  },
+  {
     hsnCode: '9997',
     itemName: 'COMMERCIAL GOODS & MISCELLANEOUS CARGO',
     category: 'General Cargo',
@@ -464,8 +496,208 @@ export function findHsnSuggestions(query: string): HsnItem[] {
     .slice(0, 15);
 }
 
-// Helper: Fast single inference for an item name
+const _hsnMemoCache = new Map<string, HsnItem | null>();
+
+// Helper: Fast memoized single inference for an item name
 export function inferHsnByItemName(itemName: string): HsnItem | null {
-  const matches = findHsnSuggestions(itemName);
-  return matches.length > 0 ? matches[0] : null;
+  const key = String(itemName || '').trim().toUpperCase();
+  if (!key) return null;
+  if (_hsnMemoCache.has(key)) return _hsnMemoCache.get(key) ?? null;
+  const matches = findHsnSuggestions(key);
+  const res = matches.length > 0 ? matches[0] : null;
+  if (_hsnMemoCache.size > 5000) _hsnMemoCache.clear();
+  _hsnMemoCache.set(key, res);
+  return res;
+}
+
+export interface HsnTaxProfile {
+  hsnCode: string;
+  hsChapter: string;
+  indiaImportTax: {
+    bcdPct: number;
+    swsPct: number; // 10% on BCD
+    effectiveSwsOnCifPct: number;
+    igstPct: number;
+    totalEffectivePct: number;
+    taxType: string;
+    rateBasis: string; // '% of CIF Value' | 'Higher of % CIF or Specific (INR/kg / Pair / MT)'
+    additionalLevy: string;
+    summaryLine: string;
+  };
+  chinaExportTax: {
+    exportDutyPct: number;
+    vatRebatePct: number;
+    rebateCutPct: number;
+    taxType: string;
+    rateBasis: string;
+    effectiveSince: string;
+    noticeRef: string;
+    summaryLine: string;
+  };
+  /** 8-dim normalized vector for ML cross-model customs/tax alignment */
+  taxVector: [number, number, number, number, number, number, number, number];
+}
+
+/**
+ * HS-Code-indexed India Import Duty (BCD + SWS + IGST + ADD/Specific parameters) &
+ * China Export Duty / VAT Rebate Profile for item-wise remark tagging and vector storage.
+ */
+export function getHsnTaxProfile(hsnCodeRaw: string, itemTextRaw?: string): HsnTaxProfile {
+  const cleanHsn = String(hsnCodeRaw || '9997').replace(/\D/g, '') || '9997';
+  const ch = cleanHsn.slice(0, 2);
+  const upper = `${cleanHsn} ${String(itemTextRaw || '').toUpperCase()}`;
+
+  // Determine IGST from catalog if matching code
+  const catItem =
+    MASTER_HSN_CATALOG.find((h) => cleanHsn.startsWith(h.hsnCode.slice(0, 4))) ||
+    inferHsnByItemName(itemTextRaw || '');
+  const igstPct = catItem?.gstRate ?? 18;
+
+  // India Import Duty Matrix by HS Chapter + specific commodity parameters
+  let bcdPct = 10;
+  let rateBasis = '% of Assessable CIF Value';
+  let taxType = 'BCD + SWS (10% on BCD) + IGST';
+  let additionalLevy = 'None (Standard CBIC Tariff)';
+
+  if (ch === '95') {
+    bcdPct = /PLAYING CARD|BOARD GAME/.test(upper) ? 20 : 70;
+    taxType = bcdPct === 70 ? 'BCD (Toys High-Protection 70%) + SWS 10% + IGST' : 'BCD + SWS 10% + IGST';
+    additionalLevy = bcdPct === 70 ? 'BIS IS-9873 + LMPC MRP mandatory' : 'Standard Toys Tariff';
+  } else if (ch === '64') {
+    bcdPct = 35;
+    rateBasis = '% of CIF Value (Per Pair Retail MRP Valuation)';
+    taxType = 'BCD (Footwear QCO 35%) + SWS 10% + IGST';
+    additionalLevy = 'BIS IS-17043 / IS-15844 Footwear QCO';
+  } else if (ch === '85') {
+    if (/SOLAR|PHOTOVOLTAIC|PV/.test(upper) || cleanHsn.startsWith('8541')) {
+      bcdPct = /CELL/.test(upper) ? 25 : 40;
+      taxType = 'BCD (Solar 25%-40%) + SWS 10% + IGST + ALMM';
+      additionalLevy = 'Solar Cell 25% / Module 40% BCD';
+    } else if (/BATTERY|LITHIUM|CELL|8507/.test(upper) || cleanHsn.startsWith('8507')) {
+      bcdPct = /PACK|POWER BANK/.test(upper) ? 20 : 15;
+      taxType = 'BCD (Li-Ion Battery 15%-20%) + SWS 10% + IGST';
+      additionalLevy = 'UN38.3 DG + BIS IS-16046';
+    } else if (/LED|LAMP|DRIVER|SMPS|ADAPTER|CHARGER/.test(upper)) {
+      bcdPct = 20;
+      taxType = 'BCD (Electronics/LED 20%) + SWS 10% + IGST';
+      additionalLevy = 'BIS CRS R-No (IS 62368 / IS 15885)';
+    } else {
+      bcdPct = 15;
+      taxType = 'BCD (Electrical/Electronics 15%) + SWS 10% + IGST';
+    }
+  } else if (ch === '33') {
+    bcdPct = 20;
+    taxType = 'BCD (Cosmetics 20%) + SWS 10% + IGST';
+    additionalLevy = 'CDSCO Cosmetic NOC / Form 43';
+  } else if (ch === '42') {
+    bcdPct = 15;
+    taxType = 'BCD (Bags/Luggage 15%) + SWS 10% + IGST';
+  } else if (ch === '60' || ch === '61' || ch === '62' || ch === '63') {
+    bcdPct = 20;
+    rateBasis = 'Higher of 20% CIF or Specific INR/kg (Knitted/Apparel Floor)';
+    taxType = 'BCD (20% Ad-Valorem or Specific/kg Floor) + SWS 10% + IGST';
+    additionalLevy = 'Specific weight floor USD 3.5/kg check on knitted fabrics (Ch.60/61)';
+  } else if (ch === '72' || ch === '73' || ch === '74' || ch === '76') {
+    bcdPct = ch === '76' ? 10 : 7.5;
+    rateBasis = '% of CIF Value + Weight/MT Basis for Anti-Dumping/Safeguard';
+    taxType = `BCD (${bcdPct}%) + SWS 10% + IGST + Safeguard/ADD per MT`;
+    additionalLevy = 'Steel/Aluminum Foil & Flat-Rolled ADD/Safeguard Watch (USD/MT)';
+  } else if (ch === '84' || ch === '87') {
+    bcdPct = cleanHsn.startsWith('8715') ? 10 : 7.5;
+    taxType = `BCD (${bcdPct}% Machinery/Auto Parts) + SWS 10% + IGST`;
+  } else if (ch === '39') {
+    bcdPct = 15;
+    rateBasis = '% of CIF Value (Resin/Polymer ADD Watch per kg/MT)';
+    taxType = 'BCD (Plastics 15%) + SWS 10% + IGST';
+  } else if (ch === '94' || ch === '90' || ch === '96') {
+    bcdPct = ch === '94' ? 25 : 10;
+    taxType = `BCD (${bcdPct}%) + SWS 10% + IGST`;
+  }
+
+  const swsPct = 10;
+  const effectiveSwsOnCifPct = Number(((bcdPct * swsPct) / 100).toFixed(2));
+  const landedPreIgst = 1 + (bcdPct + effectiveSwsOnCifPct) / 100;
+  const totalEffectivePct = Number((((landedPreIgst * (1 + igstPct / 100)) - 1) * 100).toFixed(1));
+
+  // China Export Tax & Export VAT Rebate Matrix (MOF/SAT Announcement No. 15 of 2024 + Mode 1039/0110)
+  let exportDutyPct = 0;
+  let vatRebatePct = 13;
+  let rebateCutPct = 0;
+  let cnTaxType = '0% Export Duty • Mode 1039 Exempt / General 13% VAT Rebate';
+  let cnBasis = '% of FOB Value';
+  let cnSince = '';
+  let cnNotice = 'GACC Standard Mode 1039 / 0110';
+
+  if (/\b(SOLAR|PHOTOVOLTAIC|PV\s*PANEL|PV\s*MODULE|SILICON\s*WAFER)\b/.test(upper) || cleanHsn.startsWith('8541')) {
+    vatRebatePct = 9;
+    rebateCutPct = 4;
+    cnTaxType = 'Export VAT Rebate Cut (13% -> 9%, +4% exporter cost)';
+    cnSince = '2024-12-01';
+    cnNotice = 'China MOF/SAT Announcement No. 15 of 2024';
+  } else if (/\b(LITHIUM|LI-ION|LIFEPO4|BATTERY\s*CELL|ENERGY\s*STORAGE|GRAPHITE)\b/.test(upper) || cleanHsn.startsWith('8507')) {
+    vatRebatePct = 9;
+    rebateCutPct = 4;
+    cnTaxType = 'Export VAT Rebate Cut (13% -> 9%) + UN38.3 DG Fee';
+    cnSince = '2024-12-01';
+    cnNotice = 'China MOF/SAT Announcement No. 15 of 2024 + MOFCOM Graphite Control';
+  } else if (/\b(ALUMINUM\s*INGOT|ALUMINIUM\s*BILLET|COPPER\s*ROD|BRASS\s*BILLET|STEEL\s*BILLET|FERRO|RARE\s*EARTH|GALLIUM|GERMANIUM|ANTIMONY|TUNGSTEN)\b/.test(upper)) {
+    exportDutyPct = /INGOT|BILLET|FERRO|RARE\s*EARTH/.test(upper) ? 15 : 0;
+    vatRebatePct = 0;
+    rebateCutPct = 13;
+    cnBasis = '% of FOB Value + Weight (MT/kg) Export Control';
+    cnTaxType = exportDutyPct > 0
+      ? `Export Duty (${exportDutyPct}% FOB) + 13% VAT Rebate Cancelled (0%)`
+      : '13% Export VAT Rebate Cancelled (0% Rebate, +13% Cost)';
+    cnSince = '2024-12-01';
+    cnNotice = 'China MOF/SAT Announcement No. 15 of 2024';
+  } else if (/\b(FERTILIZER|UREA|PHOSPHATE|POTASH|BIODIESEL|USED\s*COOKING\s*OIL)\b/.test(upper)) {
+    exportDutyPct = /UREA|FERTILIZER/.test(upper) ? 10 : 0;
+    vatRebatePct = 0;
+    rebateCutPct = 13;
+    cnBasis = 'Weight (MT/kg) CIQ Inspection Quota + % FOB';
+    cnTaxType = '13% Export VAT Rebate Cancelled (0%) + CIQ/Export Duty';
+    cnSince = '2024-12-01';
+    cnNotice = 'China MOF/SAT Announcement No. 15 of 2024 / GACC CIQ';
+  }
+
+  const indiaSummary = `IN Import Tax (HS ${cleanHsn}): BCD ${bcdPct}% + SWS 10% (${effectiveSwsOnCifPct}%) + IGST ${igstPct}% [Total ~${totalEffectivePct}% on ${rateBasis}]`;
+  const chinaSummary = `CN Export Tax: Duty ${exportDutyPct}% + VAT Rebate ${vatRebatePct}%${rebateCutPct > 0 ? ` (Cut -${rebateCutPct}% since ${cnSince})` : ''} on ${cnBasis}`;
+
+  const taxVector: [number, number, number, number, number, number, number, number] = [
+    Number((bcdPct / 100).toFixed(4)),
+    Number((effectiveSwsOnCifPct / 100).toFixed(4)),
+    Number((igstPct / 100).toFixed(4)),
+    Number((totalEffectivePct / 150).toFixed(4)),
+    Number((exportDutyPct / 100).toFixed(4)),
+    Number((vatRebatePct / 100).toFixed(4)),
+    Number((rebateCutPct / 100).toFixed(4)),
+    rateBasis.toLowerCase().includes('kg') || rateBasis.toLowerCase().includes('mt') ? 1 : 0,
+  ];
+
+  return {
+    hsnCode: cleanHsn,
+    hsChapter: ch,
+    indiaImportTax: {
+      bcdPct,
+      swsPct,
+      effectiveSwsOnCifPct,
+      igstPct,
+      totalEffectivePct,
+      taxType,
+      rateBasis,
+      additionalLevy,
+      summaryLine: indiaSummary,
+    },
+    chinaExportTax: {
+      exportDutyPct,
+      vatRebatePct,
+      rebateCutPct,
+      taxType: cnTaxType,
+      rateBasis: cnBasis,
+      effectiveSince: cnSince || 'Standard',
+      noticeRef: cnNotice,
+      summaryLine: chinaSummary,
+    },
+    taxVector,
+  };
 }

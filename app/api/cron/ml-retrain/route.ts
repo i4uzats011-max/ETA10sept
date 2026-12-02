@@ -7,6 +7,7 @@ import { isAdminAuthenticated } from '@/lib/auth';
 import { detectFeatureDriftAndAutoRetrain, getOrInitModelState } from '@/lib/loadingPlanMlEngine';
 import { fetchAndStoreTradeNews } from '@/lib/tradeNewsService';
 import { checkMlAutoTuneSchedule } from '@/lib/schedulePolicy';
+import { runNightlyInterModelSynchronization } from '@/lib/mlMetaOrchestrator';
 import LoadingPlanModelState from '@/models/LoadingPlanModelState';
 import ApiUsageLog from '@/models/ApiUsageLog';
 import { processPendingCustomerQueriesIfDue } from '@/lib/queryAutoResponder';
@@ -51,7 +52,7 @@ async function handleMlDriftAndRetrain(req: NextRequest) {
         skipped: true,
         reason: schedule.reason,
         istTime: schedule.clock.istHHMM,
-        window: '10:00 PM – 08:00 AM IST (every 30 mins)',
+        window: '12:00 AM – 08:00 AM IST (4x nightly inter-model sync)',
         durationMs: Date.now() - startedAt,
       });
     }
@@ -90,6 +91,10 @@ async function handleMlDriftAndRetrain(req: NextRequest) {
     }
 
     const state = await getOrInitModelState();
+    const metaSyncRes = await Promise.race([
+      runNightlyInterModelSynchronization('nightly_4x_inter_model_cron').catch(() => null),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 10000)),
+    ]);
     const queryAutoReplyRes = await Promise.race([
       processPendingCustomerQueriesIfDue({ minIntervalMs: 30_000 }).catch(() => null),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
@@ -117,6 +122,7 @@ async function handleMlDriftAndRetrain(req: NextRequest) {
     return NextResponse.json({
       success: true,
       driftStatus,
+      metaSyncRes,
       pythonTrained,
       modelVersion: state?.modelVersion,
       silhouette: state?.metrics?.clusteringSilhouette,

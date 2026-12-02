@@ -11,6 +11,9 @@ import { deleteSingleWarehouseReceipt } from '@/lib/typesense';
 
 export const dynamic = 'force-dynamic';
 
+let warehousesGetCache: { payload: any; cachedAt: number } | null = null;
+const WAREHOUSE_CACHE_TTL_MS = 60_000;
+
 const DEFAULT_WAREHOUSES = [
   'Guangzhou Warehouse',
   'Yiwu Warehouse',
@@ -23,13 +26,18 @@ const DEFAULT_WAREHOUSES = [
 // GET: List all China warehouses
 export async function GET(req: NextRequest) {
   try {
+    const forceRefresh = new URL(req.url).searchParams.get('refresh') === '1';
+    if (!forceRefresh && warehousesGetCache && Date.now() - warehousesGetCache.cachedAt < WAREHOUSE_CACHE_TTL_MS) {
+      return NextResponse.json(warehousesGetCache.payload);
+    }
+
     await connectToDatabase();
 
-    // 1. Fetch warehouses from Warehouse collection
-    const customWarehouses = await Warehouse.find({}).sort({ name: 1 }).lean();
-
-    // 2. Fetch distinct warehouses currently used in Warehouse Receipts
-    const receiptWarehouses = await WarehouseReceipt.distinct('warehouse');
+    // Fetch warehouses & distinct receipt warehouses in parallel (<= 3s SLA)
+    const [customWarehouses, receiptWarehouses] = await Promise.all([
+      Warehouse.find({}).sort({ name: 1 }).lean(),
+      WarehouseReceipt.distinct('warehouse'),
+    ]);
 
     // 3. Merge, deduplicate (strictly case-insensitive: YW = yw = Yw = yW), and sort
     const canonicalMap = new Map<string, string>(); // lowerKey -> canonical
@@ -57,11 +65,13 @@ export async function GET(req: NextRequest) {
 
     const sortedList = Array.from(canonicalMap.values()).sort((a, b) => a.localeCompare(b));
 
-    return NextResponse.json({
+    const payload = {
       success: true,
       warehouses: sortedList,
       details: customWarehouses,
-    });
+    };
+    warehousesGetCache = { payload, cachedAt: Date.now() };
+    return NextResponse.json(payload);
   } catch (error: any) {
     return NextResponse.json(
       { success: false, error: error?.message || 'Failed to fetch warehouses' },

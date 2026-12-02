@@ -37,15 +37,12 @@ export async function GET(req: NextRequest) {
   try {
     await connectToDatabase();
 
-    // Fetch all WarehouseReceipt documents matching this receipt number
-    let matchingWhItems: any[] = await WarehouseReceipt.find({
-      receipt: { $regex: new RegExp(`^${receiptQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
-    }).sort({ createdAt: -1 }).lean();
-
-    // Check if shipments exist for this receipt
-    const existingShipmentCount = await Shipment.countDocuments({
-      receipt: { $regex: new RegExp(`^${receiptQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
-    });
+    // Fetch WarehouseReceipt docs and Shipment count in parallel for sub-3s tracking response
+    const receiptRegex = new RegExp(`^${receiptQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+    let [matchingWhItems, existingShipmentCount]: [any[], number] = await Promise.all([
+      WarehouseReceipt.find({ receipt: { $regex: receiptRegex } }).sort({ createdAt: -1 }).lean(),
+      Shipment.countDocuments({ receipt: { $regex: receiptRegex } }),
+    ]);
 
     // User Rule: If receipt not found in DB, search in China warehouse, update DB, then show results to public user!
     if (matchingWhItems.length === 0 && existingShipmentCount === 0) {

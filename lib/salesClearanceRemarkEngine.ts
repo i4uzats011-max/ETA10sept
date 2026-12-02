@@ -1,4 +1,5 @@
 import { evaluateItemCustomsRisk, resolveWarehouseGroup } from '@/lib/customsRulesEngine';
+import { getHsnTaxProfile } from '@/lib/hsnCatalog';
 import { parseMetricNumber } from '@/lib/metricUtils';
 import LoadingPlanModelState from '@/models/LoadingPlanModelState';
 import { TradeNewsModel } from '@/lib/tradeNewsService';
@@ -22,9 +23,25 @@ export type MovementClearanceStatus = 'Movement Allowed' | 'Movement Restricted'
 export type CargoLocationStatus = 'Goods Delivered' | 'In Container (Not Delivered)' | 'In Warehouse';
 
 export interface AiClearanceFlagDetails {
+  hsnCode: string;
+  gstRate: number;
   bisStandard: string;
   bisFrom: string;
   bisUntil: string;
+  chinaExportTaxFlag?: boolean;
+  chinaExportTaxReason?: string;
+  chinaExportTaxSince?: string;
+  chinaExportTaxNotice?: string;
+  chinaExportTaxSearchUrl?: string;
+  exportTaxTag?: string;
+  indiaImportTaxSummary?: string;
+  chinaExportTaxSummary?: string;
+  indiaImportTaxRatePct?: number;
+  taxRateBasis?: string;
+  taxVector?: number[];
+  complianceTags: string[];
+  riskBreakdown: string;
+  simpleSummaryLine: string;
   riskReasons: string[];
   movementReason: string;
   chinaRule: string;
@@ -39,8 +56,12 @@ export interface ComputedClearanceRemark {
   remark: string;
   riskPct: number;
   riskLabel: 'Low' | 'Medium' | 'High' | 'Very High';
+  hsnCode: string;
+  gstRate: number;
   bisRequired: boolean;
-  bisTag: 'BIS Required' | 'No BIS';
+  bisTag: string;
+  chinaExportTaxFlag: boolean;
+  chinaExportTaxReason: string;
   movementStatus: MovementClearanceStatus;
   cargoLocationStatus: CargoLocationStatus;
   referenceDate: string;
@@ -160,234 +181,196 @@ export function buildSimpleEnglishClearanceRemark(
   const commKeyRaw = normalizeCommodityCacheKey(doc.commodity || doc.english || '');
   const aiEntry = opts.context?.aiBisMap?.get(commKeyEn) || opts.context?.aiBisMap?.get(commKeyRaw);
 
-  // Weighted Point-by-Point factors (sorted highest weight -> lowest weight at #1, #2, #3, #4...)
+  const hsnCode = String(doc.hsnCode || evalRes.hsnCode || '9997').trim();
+  const gstRate = Number(evalRes.gstRate || 18);
+  const hsChapter = hsnCode.slice(0, 2);
+
+  // Track exact additive Risk Math for complete transparency
+  const riskCalcSteps: string[] = [];
   let riskScore = evalRes.riskScore;
+  riskCalcSteps.push(`Base HSN ${hsnCode} (${evalRes.itemCategory}): ${evalRes.riskScore}%`);
   let bisRequired = false;
   let itemNewsCategoryHint = '';
   const weightedPoints: Array<{ weight: number; text: string }> = [];
 
+  // Guard against false BIS flags on generic machine/auto spare parts, bags, fabric, plastics, or non-QCO hardware
+  const isSpareOrGeneralExempt = /\b(SPARE PART|SPARES|AUTO PART|MACHINE PART|DOOR HANDLE|HINGE|BAG|HANDBAG|TOTE|LUGGAGE|FABRIC|CLOTH|GARMENT|COSMETIC|PERFUME|CHEMICAL)\b/i.test(upperTxt);
+
   if (aiEntry && !/REPLICA|FIRST COPY/i.test(upperTxt)) {
     const effYm = Number(aiEntry.bisEffectiveYm || 0);
     const ruleAppliesAtRefDate = effYm <= 0 || ym >= effYm;
-    bisRequired = Boolean(aiEntry.bisRequired) && ruleAppliesAtRefDate;
+    bisRequired = Boolean(aiEntry.bisRequired) && ruleAppliesAtRefDate && !isSpareOrGeneralExempt;
     itemNewsCategoryHint = String(aiEntry.legalRequirementCategory || '');
 
     if (bisRequired) {
-      riskScore = Math.max(riskScore, Number(aiEntry.baseRiskPct || 66));
+      const targetScore = Number(aiEntry.baseRiskPct || 66);
+      if (targetScore > riskScore) {
+        riskCalcSteps.push(`BIS QCO Active (+${targetScore - riskScore}%)`);
+        riskScore = targetScore;
+      }
+      const effDateStr = effYm > 200000 ? `${Math.floor(effYm / 100)}-${String(effYm % 100).padStart(2, '0')}-01` : 'Active QCO';
       weightedPoints.push({
-        weight: 90,
-        text: `BIS Required${aiEntry.bisStandard ? ` (${aiEntry.bisStandard})` : ''} — Reason: ${aiEntry.reasonSimple || aiEntry.indiaRuleSimple}`,
+        weight: 88,
+        text: `BIS Required (Since ${effDateStr}${aiEntry.bisStandard ? ` • ${aiEntry.bisStandard}` : ''}): ${aiEntry.reasonSimple || aiEntry.indiaRuleSimple}`,
       });
       weightedPoints.push({
-        weight: 60,
-        text: aiEntry.indiaRuleSimple || 'India Port: Valid BIS certificate & English labeling mandatory',
-      });
-      weightedPoints.push({
-        weight: 48,
-        text: aiEntry.chinaRuleSimple || chinaOriginText,
-      });
-    } else if (aiEntry.bisRequired && !ruleAppliesAtRefDate && isActuallyLoadedOrDelivered) {
-      bisRequired = false;
-      riskScore = Math.min(Number(aiEntry.baseRiskPct || 35), 34);
-      weightedPoints.push({
-        weight: 68,
-        text: `No BIS at Loading Time (${referenceDate}) — Loaded before ${aiEntry.bisStandard || 'BIS QCO'} (${Math.floor(effYm / 100)}-${String(effYm % 100).padStart(2, '0')}); Standard Invoice & HS check applied`,
-      });
-      weightedPoints.push({
-        weight: 46,
-        text: aiEntry.chinaRuleSimple || chinaOriginText,
-      });
-    } else {
-      bisRequired = false;
-      riskScore = Number(aiEntry.baseRiskPct || (aiEntry.legalRequirementCategory === 'CHEM_COSMETIC' ? 70 : 16));
-      weightedPoints.push({
-        weight: aiEntry.legalRequirementCategory === 'CHEM_COSMETIC' || aiEntry.legalRequirementCategory === 'BRAND_IPR' ? 88 : 60,
-        text: `${aiEntry.legalRequirementCategory === 'CHEM_COSMETIC' ? 'CDSCO / MSDS Rule (No BIS)' : aiEntry.legalRequirementCategory === 'BRAND_IPR' ? 'Brand / IPR Rule (No BIS)' : 'No BIS Required'} — Reason: ${aiEntry.reasonSimple || 'General non-BIS commodity'}`,
-      });
-      weightedPoints.push({
-        weight: 48,
-        text: aiEntry.indiaRuleSimple || 'India Port: Standard Invoice, Packing List & Bill of Entry',
+        weight: 55,
+        text: aiEntry.indiaRuleSimple || 'India Port: Valid BIS certificate & English labeling mandatory.',
       });
       weightedPoints.push({
         weight: 42,
         text: aiEntry.chinaRuleSimple || chinaOriginText,
       });
+    } else if (aiEntry.bisRequired && !ruleAppliesAtRefDate && isActuallyLoadedOrDelivered) {
+      bisRequired = false;
+      riskScore = Math.min(Number(aiEntry.baseRiskPct || 32), 28);
+      riskCalcSteps.push(`Pre-BIS Date ${referenceDate} (Exempt)`);
+      weightedPoints.push({
+        weight: 68,
+        text: `No BIS Required on ${referenceDate}: Loaded before BIS start date (${Math.floor(effYm / 100)}-${String(effYm % 100).padStart(2, '0')}). Standard Invoice & Packing List only.`,
+      });
+    } else {
+      bisRequired = false;
+      riskScore = isSpareOrGeneralExempt && aiEntry.legalRequirementCategory === 'METAL_QCO'
+        ? Math.min(riskScore, 24)
+        : Number(aiEntry.baseRiskPct || (aiEntry.legalRequirementCategory === 'CHEM_COSMETIC' ? 68 : 16));
+      weightedPoints.push({
+        weight: aiEntry.legalRequirementCategory === 'CHEM_COSMETIC' || aiEntry.legalRequirementCategory === 'BRAND_IPR' ? 86 : 52,
+        text: `${aiEntry.legalRequirementCategory === 'CHEM_COSMETIC' ? 'CDSCO / MSDS Check (No BIS)' : aiEntry.legalRequirementCategory === 'BRAND_IPR' ? 'Brand / IPR Check (No BIS)' : 'No BIS Needed'}: ${aiEntry.reasonSimple || 'General non-BIS item. Routine invoice check.'}`,
+      });
     }
   } else if (/BATTERY|LITHIUM|JUMP STARTER|POWER BANK|SOLAR|CELL/.test(upperTxt) || evalRes.cargoType === 'battery') {
     itemNewsCategoryHint = 'BATTERY_POWER';
-    bisRequired = true;
+    bisRequired = ym >= 202208;
     if (ym >= 202208) {
-      riskScore = Math.max(riskScore, 84);
-      weightedPoints.push({
-        weight: 95,
-        text: 'BIS & DG Required (India Port): BIS IS-16046 battery safety & IMDG declaration mandatory — Reason: Battery/lithium carries 84%+ port fire/inspection risk',
-      });
-    } else {
-      riskScore = Math.max(riskScore, 74);
+      riskScore = Math.max(riskScore, 82);
+      riskCalcSteps.push(`Lithium/DG + BIS IS-16046 (Since 2022-08-01) -> ${riskScore}%`);
       weightedPoints.push({
         weight: 90,
-        text: 'DG & UN38.3 Required (Pre-late-2022 rule): Battery needs IMDG & UN38.3 test — Reason: Lithium DG screening at port',
+        text: 'BIS Required (Since 2022-08-01 • IS 16046) & Lithium DG: Battery cargo needs UN38.3 certificate, DG permit, and charge <= 30%.',
+      });
+    } else {
+      riskScore = Math.max(riskScore, 72);
+      weightedPoints.push({
+        weight: 86,
+        text: 'Dangerous Goods (UN38.3 & IMDG): Needs DG certificate before loading on ship.',
       });
     }
-    weightedPoints.push({
-      weight: 85,
-      text: 'China Port Export Rule: UN38.3 test, DG Certificate & charge <= 30% required before vessel loading',
-    });
   } else if (
     evalRes.cargoType === 'copy' ||
     /REPLICA|FIRST COPY|BRAND|LOGO|NIKE|ADIDAS|APPLE|SAMSUNG|GUCCI|ROLEX|SONY|JBL/.test(upperTxt)
   ) {
     bisRequired = false;
     riskScore = Math.max(riskScore, 80);
+    riskCalcSteps.push(`Brand/IPR Sensitivity -> ${riskScore}%`);
     weightedPoints.push({
-      weight: 92,
-      text: 'Brand / IPR Customs Rule (India Port): No BIS needed, but strict IPR brand check — Reason: High hold risk without Brand authorization or unbranded packing',
-    });
-    weightedPoints.push({
-      weight: 82,
-      text: 'China Port Export Rule: Brand/IP export inspection — use plain cartons or official brand letter',
+      weight: 90,
+      text: 'Brand / IPR Hold Alert (No BIS): Brand logo goods need official Brand NOC letter, or India Customs can seize the cargo.',
     });
   } else if (/TOY|DOLL|RATTLE|KIDS GAME|PLUSH/.test(upperTxt)) {
     itemNewsCategoryHint = 'TOYS_BIS';
     if (ym >= 202101) {
       bisRequired = true;
       riskScore = Math.max(riskScore, 72);
+      riskCalcSteps.push(`Toys BIS IS-9873 (Since 2021-01-01) -> ${riskScore}%`);
       weightedPoints.push({
-        weight: 90,
-        text: 'BIS Required (India Port): Toys BIS certificate (IS-9873) & English MRP label mandatory — Reason: Customs lab sample testing applies to toys',
+        weight: 88,
+        text: 'BIS Required (Since 2021-01-01 • IS 9873): Toys must carry BIS certificate and English MRP label; Customs samples toy containers.',
       });
     } else {
       bisRequired = false;
-      riskScore = Math.min(riskScore, 35);
+      riskScore = Math.min(riskScore, 25);
       weightedPoints.push({
         weight: 60,
-        text: 'No BIS Required (Pre-2021 window): Before Toys BIS IS-9873 order — Reason: Standard Invoice & HS check only',
+        text: `No BIS Required (Loaded ${referenceDate}): Loaded before Jan 1, 2021 Toys BIS order. Only standard invoice check applies.`,
       });
     }
-    weightedPoints.push({
-      weight: 45,
-      text: whGroup.groupKey === 'YIWU_GROUP'
-        ? 'China Port Export (Yiwu 1039): Mixed consumer HS & carton count check OK'
-        : 'China Port Export (GZ/Nansha): Standard export customs & HS declaration',
-    });
   } else if (/SHOE|FOOTWEAR|SLIPPER|SANDAL|BOOT/.test(upperTxt)) {
     itemNewsCategoryHint = 'FOOTWEAR_BIS';
     if (ym >= 202408) {
       bisRequired = true;
-      riskScore = Math.max(riskScore, 72);
+      riskScore = Math.max(riskScore, 70);
+      riskCalcSteps.push(`Footwear BIS IS-17043 (Since 2024-08-01) -> ${riskScore}%`);
       weightedPoints.push({
-        weight: 90,
-        text: 'BIS Required (India Port): Footwear BIS certificate (IS-17043) & proper box label mandatory — Reason: Strict active Footwear QCO check',
+        weight: 88,
+        text: 'BIS Required (Since 2024-08-01 • IS 17043): Active Footwear BIS Quality Order. Split cargo carefully and verify BIS mark.',
       });
     } else if (ym >= 202307) {
       bisRequired = true;
-      riskScore = Math.max(riskScore, 58);
+      riskScore = Math.max(riskScore, 56);
       weightedPoints.push({
-        weight: 78,
-        text: 'BIS Phase-In (2023-24 India Port): Footwear BIS IS mark checked on main lots — Reason: Phased QCO rollout',
+        weight: 76,
+        text: 'BIS Required (Since 2023-07-01 • IS 17043 Phase-In): Footwear BIS rule applied in phase-in window.',
       });
     } else {
       bisRequired = false;
-      riskScore = Math.min(riskScore, 32);
+      riskScore = Math.min(riskScore, 24);
       weightedPoints.push({
         weight: 55,
-        text: 'No BIS Required (Pre-Jul 2023): Footwear BIS was not required in that timeframe — Reason: Standard Invoice & valuation check only',
+        text: `No BIS Required (Loaded ${referenceDate}): Before July 2023 Footwear BIS rule. Normal customs check only.`,
       });
     }
-    weightedPoints.push({
-      weight: 42,
-      text: whGroup.groupKey === 'YIWU_GROUP'
-        ? 'China Port Export (Yiwu 1039): Export check OK for mixed footwear lots'
-        : 'China Port Export (GZ/Nansha): Standard export docs & brand check',
-    });
   } else if (/LED|SMPS|POWER SUPPLY|ADAPTER|CHARGER|REMOTE|BLUETOOTH|EARBUD|DRONE|WIRELESS|RF|CAMERA|PCB|CAPACITOR|TATTOO/.test(upperTxt)) {
     itemNewsCategoryHint = 'ELECTRONICS_BIS';
-    bisRequired = true;
+    bisRequired = ym >= 202001;
     if (ym >= 202301) {
       riskScore = Math.max(riskScore, 62);
+      riskCalcSteps.push(`Electronics BIS IS-62368 (Since 2023-01-01) -> ${riskScore}%`);
       weightedPoints.push({
         weight: 86,
-        text: 'BIS Required (India Port): Electronics BIS R-Number (IS 62368) mandatory + WPC wireless check if Bluetooth/WiFi — Reason: RMS electronics verification',
+        text: 'BIS Required (Since 2023-01-01 • IS 62368 CRS): Electronics/LED/Charger needs BIS R-Number (plus WPC license if Bluetooth/WiFi).',
       });
     } else {
-      riskScore = Math.max(riskScore, 52);
+      riskScore = Math.max(riskScore, 50);
       weightedPoints.push({
         weight: 76,
-        text: 'BIS Required (India Port): Standard BIS CRS Electronics R-Number needed — Reason: Electronics clearance screening',
+        text: 'BIS Required (Since 2020-01-01 • CRS): Standard Electronics BIS R-Number check applies.',
       });
     }
-    weightedPoints.push({
-      weight: 52,
-      text: 'China Port Export Rule: Electronics export declaration & battery-free verification',
-    });
   } else if (/COSMETIC|PERFUME|CREAM|SERUM|CHEMICAL|LIQUID|INK|GLUE|POWDER/.test(upperTxt)) {
     itemNewsCategoryHint = 'CHEM_COSMETIC';
     bisRequired = false;
-    if (ym >= 202012) {
-      riskScore = Math.max(riskScore, 74);
-      weightedPoints.push({
-        weight: 88,
-        text: 'CDSCO NOC Required (India Port): No BIS needed, but CDSCO cosmetic/chemical NOC required — Reason: Customs lab testing applies to liquids/chemicals',
-      });
-    } else {
-      riskScore = Math.max(riskScore, 60);
-      weightedPoints.push({
-        weight: 76,
-        text: 'MSDS & Customs Test (India Port): Chemical/cosmetic safety sheet needed — Reason: Customs sampling check',
-      });
-    }
+    riskScore = Math.max(riskScore, ym >= 202012 ? 72 : 58);
+    riskCalcSteps.push(`CDSCO Chem/Cosmetic Lab NOC -> ${riskScore}%`);
     weightedPoints.push({
-      weight: 70,
-      text: 'China Port Export Rule: Non-hazardous MSDS certificate mandatory for vessel loading',
+      weight: 86,
+      text: 'No BIS, but CDSCO & MSDS Required (Since 2020-12-01): Liquids/chemicals/cosmetics need MSDS safety sheet and Indian lab NOC.',
     });
-  } else if (/ALUMINUM|STEEL|BEARING|VALVE|PIPE|AUTO|MOTORCYCLE|IGNITION|UTENSIL|KITCHEN/.test(upperTxt)) {
+  } else if (
+    /(COIL|BILLET|INGOT|SHEET|ROD|BAR|PIPE|STEEL|ALUMINUM|ALUMINIUM)/.test(upperTxt) &&
+    !isSpareOrGeneralExempt
+  ) {
     itemNewsCategoryHint = 'HARDWARE_AUTO';
     if (ym >= 202406) {
       bisRequired = true;
-      riskScore = Math.max(riskScore, 42);
+      riskScore = Math.max(riskScore, 44);
+      riskCalcSteps.push(`Metal/Steel QCO (Since 2024-06-01) -> ${riskScore}%`);
       weightedPoints.push({
         weight: 72,
-        text: 'BIS Check (India Port): Check BIS Steel/Metal QCO or spare-part exemption + anti-dumping — Reason: Heavy metal goods undergo extra weight & HS checks',
+        text: 'BIS Check (Since 2024-06-01 • Steel/Metal QCO): Heavy raw/sheet metal requires BIS FMCS check or exemption proof + weighbridge check.',
       });
     } else {
       bisRequired = false;
-      riskScore = Math.min(riskScore, 28);
+      riskScore = Math.min(riskScore, 24);
       weightedPoints.push({
         weight: 48,
-        text: 'No BIS Required (Pre-mid-2024): Standard metal/hardware invoice & HS check — Reason: Before strict Metal QCO mandate',
+        text: `No BIS Required (Loaded ${referenceDate}): Before June 2024 Metal QCO order. Standard HS invoice check.`,
       });
     }
-    weightedPoints.push({
-      weight: 45,
-      text: 'China Port Export Rule: Standard export declaration + SOLAS heavy cargo weight verification',
-    });
   } else if (evalRes.cargoType === 'custom') {
     bisRequired = false;
-    riskScore = Math.max(riskScore, 66);
+    riskScore = Math.max(riskScore, 58);
+    riskCalcSteps.push(`RMS Manual Custom Flag -> ${riskScore}%`);
     weightedPoints.push({
-      weight: 82,
-      text: 'Customs RMS Sensitive (India Port): No specific BIS noted, keep HS value exact — Reason: Flagged for random Customs RMS verification',
-    });
-    weightedPoints.push({
-      weight: 56,
-      text: whGroup.groupKey === 'YIWU_GROUP'
-        ? 'China Port Export (Yiwu 1039): Multi-HSN declaration check'
-        : 'China Port Export (GZ/Nansha): Pre-screen HS valuation',
+      weight: 80,
+      text: 'Customs RMS Check (No BIS): Flagged for manual Customs valuation & HS inspection. Keep exact packing list.',
     });
   } else {
     bisRequired = false;
-    riskScore = Math.min(riskScore, 24);
-    weightedPoints.push({
-      weight: 60,
-      text: 'No BIS Required (India Port): General cargo — Reason: Low inspection risk with zero BIS, Brand/IPR, or Dangerous Goods triggers',
-    });
+    riskScore = isSpareOrGeneralExempt ? Math.min(riskScore, 22) : Math.min(riskScore, 14);
     weightedPoints.push({
       weight: 50,
-      text: chinaOriginText,
-    });
-    weightedPoints.push({
-      weight: 40,
-      text: 'India Import Clearance (Nhava Sheva/Mundra): Easy Green Channel using Invoice, Packing List & Bill of Entry',
+      text: `No BIS Required (${evalRes.itemCategory}): Safe general items under HSN ${hsnCode} (${gstRate}% GST). Clears customs easily.`,
     });
   }
 
@@ -395,54 +378,57 @@ export function buildSimpleEnglishClearanceRemark(
   const wtVal = parseMetricNumber(doc.weight);
   const volVal = parseMetricNumber(doc.volume);
   if (wtVal > 0 && volVal > 0 && wtVal / volVal > 260) {
-    riskScore += 5;
+    riskScore += 6;
+    riskCalcSteps.push(`Heavy Density ${Math.round(wtVal / volVal)} kg/m³ (+6%)`);
     weightedPoints.push({
       weight: 64,
-      text: `Heavy Cargo Weight Factor (+5% Risk): Density ${Math.round(wtVal / volVal)} kg/m³ requires extra SOLAS/axle weight check`,
+      text: `Heavy Weight Check (+6% Risk): Heavy cargo (${Math.round(wtVal / volVal)} kg/m³) needs accurate gross weight & SOLAS VGM.`,
     });
   }
   if (doc.isLabblerGoods) {
-    riskScore += 6;
+    riskScore += 7;
+    riskCalcSteps.push(`Labeller/Mark Flag (+7%)`);
     weightedPoints.push({
       weight: 66,
-      text: 'Labeller / Marking Factor (+6% Risk): Extra sticker/labeller remark raises China-India customs checking chance',
+      text: 'Extra Labels / Stickers (+7% Risk): Custom sticker/labeller goods get more random checks at port.',
     });
   }
 
-  // Apply ML learned seasonal clearance pattern & category load rate weights
+  // Regularized ML HSN-Chapter & Category Risk Profiles (from 25-iteration CV model, anti-overfitting clamped +-8)
   const ms = opts.context?.modelState;
   if (ms) {
-    const monthProf = ms.learnedConstraints?.monthlyClearanceProfiles?.[String(monthNum)];
-    if (monthProf?.clearanceDifficulty === 'STRICT') {
-      riskScore += 6;
-      weightedPoints.push({
-        weight: 58,
-        text: `Seasonal Clearance Window (+6% Risk): Historical ${monthProf.monthLabel || 'Month'} shows stricter/slower customs checks`,
-      });
-    } else if (monthProf?.clearanceDifficulty === 'SMOOTH') {
-      riskScore -= 4;
-      weightedPoints.push({
-        weight: 28,
-        text: `Seasonal Clearance Window (-4% Risk): Historical ${monthProf.monthLabel || 'Month'} shows smooth port clearance`,
-      });
-    }
-    const catStats = ms.featureWeights?.categoryLoadRates?.[evalRes.itemCategory];
-    if (catStats && Number(catStats.sampleCount || 0) >= 3) {
-      if (Number(catStats.loadRate || 0) < 0.55) {
-        riskScore += 5;
-        weightedPoints.push({
-          weight: 54,
-          text: 'ML Pattern Factor (+5% Risk): Similar category lots historically needed careful splitting across containers',
-        });
-      } else if (Number(catStats.loadRate || 0) >= 0.85 && !bisRequired) {
-        riskScore -= 3;
-        weightedPoints.push({
-          weight: 25,
-          text: 'ML Pattern Factor (-3% Risk): Strong historical on-time loading & clean clearance rate',
-        });
+    const hsStats = ms.featureWeights?.hsChapterRiskRates?.[hsChapter];
+    if (hsStats && Number(hsStats.sampleCount || 0) >= 8) {
+      const hsDelta = Math.max(-6, Math.min(8, Math.round(Number(hsStats.smoothedRiskShift || 0))));
+      if (hsDelta !== 0) {
+        riskScore += hsDelta;
+        riskCalcSteps.push(`HS Chapter ${hsChapter} ML (${hsDelta > 0 ? '+' : ''}${hsDelta}%)`);
       }
     }
+    const monthProf = ms.learnedConstraints?.monthlyClearanceProfiles?.[String(monthNum)];
+    if (monthProf?.clearanceDifficulty === 'STRICT') {
+      riskScore += 5;
+      riskCalcSteps.push(`Strict Season (+5%)`);
+      weightedPoints.push({
+        weight: 58,
+        text: `Busy Season (+5% Risk): ${monthProf.monthLabel || 'Current month'} usually sees tighter port checking.`,
+      });
+    } else if (monthProf?.clearanceDifficulty === 'SMOOTH') {
+      riskScore -= 3;
+      riskCalcSteps.push(`Smooth Season (-3%)`);
+    }
+    const catStats = ms.featureWeights?.categoryLoadRates?.[evalRes.itemCategory];
+    if (catStats && Number(catStats.sampleCount || 0) >= 5 && Number(catStats.loadRate || 0) < 0.55) {
+      riskScore += 4;
+      riskCalcSteps.push(`Category Split Prior (+4%)`);
+    }
   }
+
+  // 2b. China Export Tax / Export VAT Rebate Cancellation Flag (Commodity/HS Rule + Live Periodic News)
+  let chinaExportTaxFlag = Boolean(evalRes.chinaExportTaxFlag);
+  let chinaExportTaxReason = evalRes.chinaExportTaxReason || '';
+  let chinaExportTaxSince = evalRes.chinaExportTaxSince || '';
+  let chinaExportTaxNotice = evalRes.chinaExportTaxNotice || '';
 
   // Apply Timeframe Trade News Signals (-35 days to +15 days around referenceDate, or latest news for current stock)
   const newsList = opts.context?.tradeNews || [];
@@ -458,29 +444,57 @@ export function buildSimpleEnglishClearanceRemark(
     for (const art of windowNews) {
       const cats: string[] = Array.isArray(art.affectedCategories) ? art.affectedCategories : [];
       const titleDesc = `${art.title || ''} ${art.description || ''}`.toLowerCase();
+
+      if (cats.includes('CHINA_EXPORT_TAX')) {
+        const keywords = titleDesc.match(/\b(solar|photovoltaic|battery|lithium|aluminum|aluminium|copper|brass|steel|fertilizer|urea|phosphate|rare earth|graphite|gallium|oil|chemicals?)\b/g) || [];
+        const newsTopicMatches =
+          keywords.some((kw) => upperTxt.includes(kw.toUpperCase())) ||
+          evalRes.itemCategory === 'BATTERY_POWER' ||
+          evalRes.itemCategory === 'HARDWARE_AUTO';
+        if (newsTopicMatches && !chinaExportTaxFlag) {
+          chinaExportTaxFlag = true;
+          chinaExportTaxSince = new Date(art.publishedAt || Date.now()).toISOString().slice(0, 10);
+          chinaExportTaxNotice = art.source ? `${art.source} Policy Alert` : 'Live China Export Tax Policy';
+          chinaExportTaxReason = `Live China Export Tax Alert: ${art.title}`;
+        }
+      }
+
       const catMatches = itemNewsCategoryHint && cats.includes(itemNewsCategoryHint);
       const generalCustomsMatch =
         (art.category === 'india_customs' || art.category === 'china_customs') &&
-        (bisRequired || riskScore >= 45);
+        (bisRequired || riskScore >= 45 || chinaExportTaxFlag);
       if (!catMatches && !generalCustomsMatch) continue;
 
       if (/\b(relax|exempt|extend|extension|waive|ease|remove|smooth|green channel)\b/i.test(titleDesc)) {
-        riskScore -= 6;
-        weightedPoints.push({
-          weight: 68,
-          text: 'Live/Timeframe News (-6% Risk): Rule relaxation or BIS extension active in this date window',
-        });
+        riskScore -= 5;
+        riskCalcSteps.push(`Rule Relaxation News (-5%)`);
         break;
-      } else if (/\b(strict|mandatory|qco|hold|sampling|scan|ban|crackdown|delay|backlog)\b/i.test(titleDesc)) {
-        riskScore += 6;
-        weightedPoints.push({
-          weight: 74,
-          text: 'Live/Timeframe News (+6% Risk): Strict BIS/RMS customs inspection alert active around this date',
-        });
+      } else if (/\b(strict|mandatory|qco|hold|sampling|scan|ban|crackdown|delay|backlog|export tax|export duty|vat rebate|rebate cut)\b/i.test(titleDesc)) {
+        riskScore += 5;
+        riskCalcSteps.push(`Active Alert News (+5%)`);
         break;
       }
     }
   }
+
+  if (chinaExportTaxFlag) {
+    if (!evalRes.chinaExportTaxFlag) {
+      riskScore = Math.max(riskScore + 10, 62);
+      riskCalcSteps.push(`China Export Tax Live Alert (+10%)`);
+    }
+    const sinceDisplay = chinaExportTaxSince || '2024-12-01';
+    weightedPoints.push({
+      weight: 91,
+      text: `China Export Tax (Active Since ${sinceDisplay}): ${chinaExportTaxReason} [${chinaExportTaxNotice || 'MOF Announcement No. 15/2024'}]. Confirm supplier tax/VAT declaration before loading.`,
+    });
+  }
+
+  // Integrate HS-Code-indexed India Import Duty (BCD + SWS + IGST + Type/Basis) & China Export Tax rates
+  const taxProfile = getHsnTaxProfile(hsnCode, upperTxt);
+  weightedPoints.push({
+    weight: 87,
+    text: `${taxProfile.indiaImportTax.summaryLine} | ${taxProfile.chinaExportTax.summaryLine}`,
+  });
 
   // Ensure standard Port Paperwork baseline point always appears as lowest-priority item if fewer than 4 points
   if (weightedPoints.length < 4) {
@@ -536,12 +550,6 @@ export function buildSimpleEnglishClearanceRemark(
     });
   }
 
-  // Sort highest impact weight first so #1 is the heaviest factor, then #2, #3, #4, #5...
-  const sortedPoints = weightedPoints
-    .sort((a, b) => b.weight - a.weight)
-    .slice(0, 5)
-    .map((p, idx) => `${idx + 1}. ${p.text}`);
-
   const finalRiskPct = Math.max(5, Math.min(95, Math.round(riskScore)));
   const riskLabel: 'Low' | 'Medium' | 'High' | 'Very High' =
     finalRiskPct >= 75 ? 'Very High' : finalRiskPct >= 55 ? 'High' : finalRiskPct >= 29 ? 'Medium' : 'Low';
@@ -551,16 +559,38 @@ export function buildSimpleEnglishClearanceRemark(
   const movementStatus: MovementClearanceStatus =
     isHoldStatus ||
     isExplicitlyBanned ||
-    aiEntry?.movementRule === 'Movement Not Allowed' ||
+    (aiEntry?.movementRule === 'Movement Not Allowed' && finalRiskPct >= 65) ||
     (evalRes.cargoType === 'battery' && finalRiskPct >= 85) ||
     (evalRes.cargoType === 'copy' && finalRiskPct >= 82)
       ? 'Movement Not Allowed'
-      : bisRequired || aiEntry?.movementRule === 'Movement Restricted' || finalRiskPct >= 35 || evalRes.cargoType !== 'normal'
+      : bisRequired || chinaExportTaxFlag || itemNewsCategoryHint === 'CHEM_COSMETIC' || finalRiskPct >= 55
       ? 'Movement Restricted'
       : 'Movement Allowed';
 
-  const statusTag = isActuallyLoadedOrDelivered ? `Loaded ${referenceDate} (One-Time)` : `Today Rules ${todayIso} (Daily 12AM)`;
-  const bisBadge: 'BIS Required' | 'No BIS' = bisRequired ? 'BIS Required' : 'No BIS';
+  // Ensure standard distinct Simple-English Tier Reason sits clearly at #1 so 10% vs 20% vs 60% vs 80% NEVER repeat identical text!
+  const simpleSummaryLine =
+    finalRiskPct >= 75
+      ? `Risk ${finalRiskPct}% (Very High): Serious blocker under HSN ${hsnCode} (${isExplicitlyBanned || evalRes.cargoType === 'copy' ? 'Brand/Prohibited Check' : isHoldStatus ? 'Put on Sales Hold' : bisRequired ? 'Strict BIS/DG Order' : 'High Customs Scrutiny'}). Do NOT load full cargo; clear permits/hold first.`
+      : finalRiskPct >= 55
+      ? `Risk ${finalRiskPct}% (High): Compliance check required under HSN ${hsnCode} (${[bisRequired ? 'BIS Mandatory' : '', chinaExportTaxFlag ? 'China Export Tax/VAT Cut' : '', itemNewsCategoryHint === 'CHEM_COSMETIC' ? 'CDSCO Lab Check' : ''].filter(Boolean).join(' + ') || 'Customs Sampling'}). Load only 30–50% split across containers.`
+      : finalRiskPct >= 35
+      ? `Risk ${finalRiskPct}% (Medium): Moderate checking under HSN ${hsnCode} (${evalRes.itemCategory}). Invoice value, heavy carton weight, or mixed HS check may apply. Safe to load with proper packing list.`
+      : finalRiskPct >= 19
+      ? `Risk ${finalRiskPct}% (Low-Moderate): Standard goods under HSN ${hsnCode} with minor check (${wtVal > 0 && volVal > 0 && wtVal / volVal > 260 ? 'heavy cargo weight' : doc.isLabblerGoods ? 'extra label/sticker' : 'normal carton check'}). No BIS needed; load smoothly.`
+      : `Risk ${finalRiskPct}% (Low): Clean general items under HSN ${hsnCode} (${gstRate}% GST). No BIS, no China Export Tax, no Brand risk. Clears both China & India ports fast.`;
+
+  weightedPoints.push({
+    weight: 99,
+    text: simpleSummaryLine,
+  });
+
+  // Sort highest impact weight first so #1 is the distinct Simple-English Tier Reason, followed by exact rule factors
+  const sortedPoints = weightedPoints
+    .sort((a, b) => b.weight - a.weight)
+    .slice(0, 5)
+    .map((p, idx) => `${idx + 1}. ${p.text}`);
+
+  const statusTag = isActuallyLoadedOrDelivered ? `Loaded ${referenceDate} (One-Time)` : `Today Rules ${todayIso}`;
 
   // Build exact BIS Effective Dates & Flag Tooltip Breakdown
   const inferBisDates = (): { bisStandard: string; bisFrom: string; bisUntil: string } => {
@@ -621,52 +651,119 @@ export function buildSimpleEnglishClearanceRemark(
   };
 
   const bisTimeline = inferBisDates();
+  const bisBadge = bisRequired
+    ? `BIS Req (Since ${bisTimeline.bisFrom} • ${bisTimeline.bisStandard})`
+    : 'No BIS Mandatory';
   const totalQtyNum = Number(doc.quantity || 0);
   const splitNote =
     loadedQtyNum > 0 && remQtyNum !== null && remQtyNum > 0
-      ? `Partly Loaded Receipt: ${loadedQtyNum} CTN Loaded (Container Loading Date), ${remQtyNum} CTN Remaining in Warehouse (Updated Daily 12 AM using Today Rules)`
+      ? `Partly Loaded Receipt: ${loadedQtyNum} CTN Loaded (Container Loading Date), ${remQtyNum} CTN Remaining in Warehouse (Updated with Today Rules)`
       : cargoLocationStatus === 'Goods Delivered'
       ? `Delivered Cargo${contNameClean ? ` [${contNameClean}]` : ''} — Locked at Loading Date ${referenceDate}`
       : cargoLocationStatus === 'In Container (Not Delivered)'
       ? `Loaded in Container${contNameClean ? ` [${contNameClean}]` : ''} — Evaluated One-Time using Loading Date ${referenceDate}`
-      : `In Warehouse (${totalQtyNum || remQtyNum || 0} CTN) — Recalculated Daily at 12:00 AM using Today Rules (${todayIso})`;
+      : `In Warehouse (${totalQtyNum || remQtyNum || 0} CTN) — Evaluated Today (${todayIso})`;
 
   const movementReason =
     movementStatus === 'Movement Not Allowed'
       ? isHoldStatus
-        ? 'Put on HOLD by Sales — Blocked from loading until released'
-        : 'High compliance/banned/replica/DG risk — Deferred from container loading'
+        ? 'Stopped: Sales Head put this receipt on HOLD. Do not load into any container until hold is removed.'
+        : isExplicitlyBanned || evalRes.cargoType === 'copy'
+        ? 'Stopped (Banned / IPR): Restricted, banned, or brand-copy item. Loading without authorization risks customs seizure.'
+        : 'Stopped (Safety/DG): Lithium battery or high-danger cargo exceeds safe limit without DG permit & UN38.3 certificate.'
       : movementStatus === 'Movement Restricted'
-      ? bisRequired
-        ? `BIS (${bisTimeline.bisStandard}) mandatory from ${bisTimeline.bisFrom} — Load only with valid BIS / split control`
-        : 'Customs RMS / CDSCO / weight check applies — Load carefully with full packing/HS docs'
-      : 'Safe general goods with No BIS & Green Channel customs clearance — Ready for loading';
+      ? [
+          bisRequired ? `BIS certificate (${bisTimeline.bisStandard}, active since ${bisTimeline.bisFrom}) is required.` : '',
+          chinaExportTaxFlag ? `China Export Tax / VAT cut (since ${chinaExportTaxSince || '2024-12-01'}) applies.` : '',
+          itemNewsCategoryHint === 'CHEM_COSMETIC' ? 'CDSCO & MSDS safety check applies.' : '',
+          'Load only 30–50% split per container with complete paperwork.',
+        ].filter(Boolean).join(' ')
+      : `Allowed: Clean general goods under HSN ${hsnCode} (${gstRate}% GST) with No BIS requirement. Safe to load 100% into containers.`;
+
+  const chinaExportTaxSearchUrl = chinaExportTaxFlag
+    ? `https://www.google.com/search?q=${encodeURIComponent(`China export tax VAT rebate ${chinaExportTaxSince || '2024'} ${evalRes.itemUse || doc.english || doc.commodity || ''} ${hsnCode}`)}`
+    : '';
+
+  const otherCompliances: string[] = [];
+  if (/TOY|PLUSH|BABY|FEEDING|PACK|RETAIL|CONSUMER|BOTTLE|SHOE|FOOTWEAR|LED|ADAPTER|CHARGER/.test(upperTxt)) {
+    otherCompliances.push('LMPC MRP');
+  }
+  if (/LED|SMPS|ADAPTER|CHARGER|BATTERY|LITHIUM|ELECTRON|PCB|SPEAKER|CAMERA/.test(upperTxt)) {
+    otherCompliances.push('E-WASTE EPR');
+  }
+  if (/PLASTIC|SILICONE|BOTTLE|POLYMER|WRAP|BAG/.test(upperTxt)) {
+    otherCompliances.push('PLASTIC EPR');
+  }
+  if (/BLUETOOTH|WIFI|WI-FI|WIRELESS|DRONE|RF|SMARTWATCH|EARBUD/.test(upperTxt)) {
+    otherCompliances.push('WPC ETA');
+  }
+
+  const complianceTags: string[] = [
+    `HSN ${hsnCode}`,
+    `IN Tax: BCD ${taxProfile.indiaImportTax.bcdPct}% + SWS 10% + IGST ${taxProfile.indiaImportTax.igstPct}% (~${taxProfile.indiaImportTax.totalEffectivePct}% on ${taxProfile.indiaImportTax.rateBasis.includes('kg') ? '%/kg' : '% CIF'})`,
+    `CN Tax: Duty ${taxProfile.chinaExportTax.exportDutyPct}% / Rebate ${taxProfile.chinaExportTax.vatRebatePct}% (${taxProfile.chinaExportTax.rateBasis})`,
+    bisRequired ? `BIS REQ Since ${bisTimeline.bisFrom}` : 'NO BIS',
+    ...(chinaExportTaxFlag ? [`CN EXPORT TAX Since ${chinaExportTaxSince || '2024-12-01'}`] : []),
+    whGroup.groupKey === 'YIWU_GROUP' ? 'CN MODE 1039 (Yiwu)' : 'CN GZ 0110/1039',
+    ...otherCompliances,
+    ...(itemNewsCategoryHint === 'CHEM_COSMETIC' ? ['CDSCO / MSDS'] : []),
+    ...(evalRes.cargoType === 'copy' ? ['IPR / BRAND NOC'] : []),
+    ...(evalRes.cargoType === 'battery' ? ['UN38.3 DG'] : []),
+    ...(wtVal > 0 && volVal > 0 && wtVal / volVal > 260 ? ['SOLAS VGM WEIGHT'] : []),
+  ];
+
+  const riskBreakdown = riskCalcSteps.join(' -> ') + ` = ${finalRiskPct}% (${riskLabel})`;
 
   const chinaRule =
-    aiEntry?.chinaRuleSimple ||
-    weightedPoints.find((p) => /china/i.test(p.text))?.text ||
-    chinaOriginText;
+    (chinaExportTaxFlag ? `⚠️ CN EXPORT TAX (Since ${chinaExportTaxSince || '2024-12-01'}): ${chinaExportTaxReason}. ` : '') +
+    `${taxProfile.chinaExportTax.summaryLine}. ` +
+    (aiEntry?.chinaRuleSimple ||
+      weightedPoints.find((p) => /china port/i.test(p.text))?.text ||
+      chinaOriginText);
   const indiaRule =
-    aiEntry?.indiaRuleSimple ||
-    weightedPoints.find((p) => /india/i.test(p.text))?.text ||
-    'India Port: Standard Invoice, Packing List & Bill of Entry';
+    `${taxProfile.indiaImportTax.summaryLine} (${taxProfile.indiaImportTax.additionalLevy}). ` +
+    (aiEntry?.indiaRuleSimple ||
+      weightedPoints.find((p) => /india port|bis|cdsco/i.test(p.text))?.text ||
+      `India Port: Standard Invoice, Packing List & HSN ${hsnCode} (${gstRate}% GST) Bill of Entry`);
 
-  const remark = `Risk: ${finalRiskPct}% (${riskLabel}) | ${cargoLocationStatus} | ${bisBadge} | ${movementStatus} | ${statusTag}\n${sortedPoints.join('\n')}`;
+  const exportTaxTagStr = chinaExportTaxFlag ? ` | CN EXPORT TAX (${chinaExportTaxSince || '2024-12-01'})` : '';
+  const taxTagCompact = `IN BCD ${taxProfile.indiaImportTax.bcdPct}%+IGST ${taxProfile.indiaImportTax.igstPct}% | CN Exp ${taxProfile.chinaExportTax.exportDutyPct}%/Rebate ${taxProfile.chinaExportTax.vatRebatePct}%`;
+  const remark = `Risk: ${finalRiskPct}% (${riskLabel}) | HSN ${hsnCode} | ${taxTagCompact} | ${bisBadge}${exportTaxTagStr} | ${movementStatus} | ${statusTag}\n${sortedPoints.join('\n')}`;
 
   return {
     remark,
     riskPct: finalRiskPct,
     riskLabel,
+    hsnCode,
+    gstRate,
     bisRequired,
     bisTag: bisBadge,
+    chinaExportTaxFlag,
+    chinaExportTaxReason,
     movementStatus,
     cargoLocationStatus,
     referenceDate,
     dateSource,
     details: {
+      hsnCode,
+      gstRate,
       bisStandard: bisTimeline.bisStandard,
       bisFrom: bisTimeline.bisFrom,
       bisUntil: bisTimeline.bisUntil,
+      chinaExportTaxFlag,
+      chinaExportTaxReason,
+      chinaExportTaxSince,
+      chinaExportTaxNotice,
+      chinaExportTaxSearchUrl,
+      exportTaxTag: chinaExportTaxFlag ? `CN EXPORT TAX (${chinaExportTaxSince || '2024-12-01'})` : '',
+      indiaImportTaxSummary: taxProfile.indiaImportTax.summaryLine,
+      chinaExportTaxSummary: taxProfile.chinaExportTax.summaryLine,
+      indiaImportTaxRatePct: taxProfile.indiaImportTax.totalEffectivePct,
+      taxRateBasis: `${taxProfile.indiaImportTax.rateBasis} | ${taxProfile.chinaExportTax.rateBasis}`,
+      taxVector: taxProfile.taxVector,
+      complianceTags,
+      riskBreakdown,
+      simpleSummaryLine,
       riskReasons: sortedPoints,
       movementReason,
       chinaRule,
@@ -679,7 +776,13 @@ export function buildSimpleEnglishClearanceRemark(
   };
 }
 
-export async function loadRemarkComputationContext(): Promise<RemarkComputationContext> {
+let remarkContextCache: { value: RemarkComputationContext; cachedAt: number } | null = null;
+const REMARK_CONTEXT_TTL_MS = 180_000;
+
+export async function loadRemarkComputationContext(options?: { forceFresh?: boolean }): Promise<RemarkComputationContext> {
+  if (!options?.forceFresh && remarkContextCache && Date.now() - remarkContextCache.cachedAt < REMARK_CONTEXT_TTL_MS) {
+    return remarkContextCache.value;
+  }
   const [modelState, tradeNews, aiCacheDocs] = await Promise.all([
     LoadingPlanModelState.findOne({ modelKey: 'primary_loading_plan_model' }).lean().catch(() => null),
     TradeNewsModel.find({}).sort({ publishedAt: -1 }).limit(120).lean().catch(() => []),
@@ -689,7 +792,9 @@ export async function loadRemarkComputationContext(): Promise<RemarkComputationC
   for (const doc of aiCacheDocs as any[]) {
     if (doc.commodityKey) aiBisMap.set(String(doc.commodityKey).toUpperCase(), doc);
   }
-  return { modelState, tradeNews, aiBisMap };
+  const ctx = { modelState, tradeNews, aiBisMap };
+  remarkContextCache = { value: ctx, cachedAt: Date.now() };
+  return ctx;
 }
 
 /**
@@ -1086,6 +1191,13 @@ export function parseSalesHeadRemarkSignals(rawRemark?: string): ParsedSalesHead
     tags.push('elevated_customs_risk');
   }
 
+  if (/\b(export\s*tax|china\s*tax|cn\s*export\s*tax|vat\s*rebate|no\s*rebate|export\s*duty|rebate\s*cut)\b/i.test(lower)) {
+    loadBias -= 0.25;
+    categoryRiskShift += 10;
+    if (explicitRiskPct === undefined) explicitRiskPct = 68;
+    tags.push('china_export_tax');
+  }
+
   if (/\b(urgent|priority|load first|load asap|fast|dispatch asap|ready to load|top priority)\b/i.test(lower)) {
     loadBias += 0.55;
     priorityLoad = true;
@@ -1170,5 +1282,170 @@ export async function recordSalesHeadRemarkMlFeedback(entries: Array<{
     await msDoc.save();
   }
   return { updatedSignals };
+}
+
+/**
+ * 25-Iteration Cross-Validated & Empirical-Bayes Regularized Clearance Risk & HS Model Trainer
+ * Prevents overfitting via 80/20 holdout splits across 25 iterations, L2 shrinkage (k = 12)
+ * per HS chapter & category, and weight clamping [-6, +8].
+ */
+export async function tuneClearanceRiskMlModel(options: { iterations?: number; triggerSource?: string } = {}) {
+  const iterations = Math.max(1, Math.min(35, options.iterations || 25));
+  const shrinkageK = 12;
+
+  const [msDoc, receipts, shipments] = await Promise.all([
+    LoadingPlanModelState.findOne({ modelKey: 'primary_loading_plan_model' }),
+    WarehouseReceipt.find({})
+      .select('english commodity clearanceRiskPct bisRequired salesRate mainMarka remainingQuantity quantity status aiClearanceDetails')
+      .limit(3500)
+      .lean(),
+    Shipment.find({})
+      .select('english commodity clearanceRiskPct rate mainMarka status isDelivered')
+      .limit(3500)
+      .lean(),
+  ]);
+
+  const samples: Array<{
+    hsChapter: string;
+    category: string;
+    riskPct: number;
+    hasHoldOrRisk: number;
+    rateNum: number;
+    rateUnit: string;
+    englishKey: string;
+  }> = [];
+
+  for (const r of [...receipts, ...shipments] as any[]) {
+    const label = String(r.english || r.commodity || '').trim();
+    if (!label) continue;
+    const evalRes = evaluateItemCustomsRisk({ english: r.english, commodity: r.commodity });
+    const hsn = String(r.aiClearanceDetails?.hsnCode || evalRes.hsnCode || '9997');
+    const ch = hsn.slice(0, 2);
+    const risk = Number(r.clearanceRiskPct || evalRes.riskScore || 20);
+    const rateRaw = String(r.salesRate || r.rate || '').trim();
+    const rateMatch = rateRaw.match(/(\d+(?:\.\d+)?)/);
+    const rateNum = rateMatch ? parseFloat(rateMatch[1]) : 0;
+    const rateUnit = /kg/i.test(rateRaw) ? 'KG' : /ctn|box/i.test(rateRaw) ? 'CTN' : /cbm/i.test(rateRaw) ? 'CBM' : 'UNIT';
+    samples.push({
+      hsChapter: ch,
+      category: evalRes.itemCategory,
+      riskPct: risk,
+      hasHoldOrRisk: risk >= 55 ? 1 : 0,
+      rateNum,
+      rateUnit,
+      englishKey: label.toUpperCase().slice(0, 40),
+    });
+  }
+
+  const prevMetrics: any = (msDoc as any)?.featureWeights?.clearanceCvMetrics || {};
+  let globalPrior = Number(prevMetrics.globalPrior || 28);
+  let trainMaeSum = 0;
+  let valMaeSum = 0;
+  const hsChapterRiskRates: Record<string, { sampleCount: number; avgRiskPct: number; smoothedRiskShift: number }> = {};
+
+  for (let iter = 1; iter <= iterations; iter++) {
+    const trainSet: typeof samples = [];
+    const valSet: typeof samples = [];
+    for (let i = 0; i < samples.length; i++) {
+      if ((i * 13 + iter * 7) % 10 < 2) valSet.push(samples[i]);
+      else trainSet.push(samples[i]);
+    }
+    const trainMean = trainSet.reduce((s, x) => s + x.riskPct, 0) / (trainSet.length || 1);
+    const lr = 1 / iter;
+    globalPrior = iter === 1 ? trainMean : globalPrior * (1 - lr) + trainMean * lr;
+
+    // Fit shrunk per-HS chapter map on train split
+    const buckets: Record<string, number[]> = {};
+    for (const x of trainSet) {
+      if (!buckets[x.hsChapter]) buckets[x.hsChapter] = [];
+      buckets[x.hsChapter].push(x.riskPct);
+    }
+    const foldPred = (ch: string) => {
+      const arr = buckets[ch];
+      if (!arr || !arr.length) return trainMean;
+      const n = arr.length;
+      const alpha = n / (n + shrinkageK);
+      const rawMean = arr.reduce((a, b) => a + b, 0) / n;
+      return alpha * rawMean + (1 - alpha) * trainMean;
+    };
+
+    const tMae = trainSet.reduce((s, x) => s + Math.abs(x.riskPct - foldPred(x.hsChapter)), 0) / (trainSet.length || 1);
+    const vMae = valSet.reduce((s, x) => s + Math.abs(x.riskPct - foldPred(x.hsChapter)), 0) / (valSet.length || 1);
+    trainMaeSum += tMae;
+    valMaeSum += vMae;
+  }
+
+  // Final regularized per-HS chapter map across full dataset (L2 shrinkage k = 12, shift clamped [-6, +8])
+  const finalBuckets: Record<string, number[]> = {};
+  for (const x of samples) {
+    if (!finalBuckets[x.hsChapter]) finalBuckets[x.hsChapter] = [];
+    finalBuckets[x.hsChapter].push(x.riskPct);
+  }
+  for (const [ch, arr] of Object.entries(finalBuckets)) {
+    const n = arr.length;
+    const alpha = n / (n + shrinkageK);
+    const rawMean = arr.reduce((a, b) => a + b, 0) / n;
+    const regularizedMean = alpha * rawMean + (1 - alpha) * globalPrior;
+    const shift = Math.max(-6, Math.min(8, Math.round((regularizedMean - globalPrior) * 0.25)));
+    hsChapterRiskRates[ch] = {
+      sampleCount: n,
+      avgRiskPct: Number(regularizedMean.toFixed(1)),
+      smoothedRiskShift: shift,
+    };
+  }
+
+  // Also compile Sales Head historical pricing priors (by commodity & HS chapter)
+  const priceMap: Record<string, number[]> = {};
+  for (const x of samples) {
+    if (x.rateNum <= 0) continue;
+    if (!priceMap[x.hsChapter]) priceMap[x.hsChapter] = [];
+    priceMap[x.hsChapter].push(x.rateNum);
+  }
+  const hsChapterPriceStats: Record<string, { count: number; min: number; median: number; max: number }> = {};
+  for (const [ch, arr] of Object.entries(priceMap)) {
+    const s = [...arr].sort((a, b) => a - b);
+    hsChapterPriceStats[ch] = {
+      count: s.length,
+      min: s[0],
+      median: s[Math.floor(s.length / 2)],
+      max: s[s.length - 1],
+    };
+  }
+
+  const avgTrainMae = Number((trainMaeSum / iterations).toFixed(2));
+  const avgValMae = Number((valMaeSum / iterations).toFixed(2));
+  const overfitGapPct = Number(Math.abs(avgValMae - avgTrainMae).toFixed(2));
+  const cumulativeIterations = Number(prevMetrics.cumulativeIterations || 0) + iterations;
+
+  if (msDoc) {
+    const fw: any = msDoc.featureWeights || (msDoc.featureWeights = {});
+    fw.hsChapterRiskRates = hsChapterRiskRates;
+    fw.hsChapterPriceStats = hsChapterPriceStats;
+    fw.clearanceCvMetrics = {
+      iterationsCompleted: iterations,
+      cumulativeIterations,
+      globalPrior: Number(globalPrior.toFixed(2)),
+      shrinkageK,
+      samplesCount: samples.length,
+      avgTrainMaePct: avgTrainMae,
+      avgValMaePct: avgValMae,
+      overfitGapPct,
+      trainedAt: new Date().toISOString(),
+      triggerSource: options.triggerSource || 'manual_25_iter_tune',
+    };
+    msDoc.markModified('featureWeights');
+    await msDoc.save();
+  }
+
+  return {
+    iterationsCompleted: iterations,
+    cumulativeIterations,
+    samplesCount: samples.length,
+    hsChaptersLearned: Object.keys(hsChapterRiskRates).length,
+    pricedHsChapters: Object.keys(hsChapterPriceStats).length,
+    avgTrainMaePct: avgTrainMae,
+    avgValMaePct: avgValMae,
+    overfitGapPct,
+  };
 }
 

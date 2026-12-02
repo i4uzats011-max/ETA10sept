@@ -24,6 +24,10 @@ export interface ICustomsEvaluation {
   maxSingleItemCbmInContainer: number; // e.g. 12..68
   indiaCustomsRule: string;
   chinaCustomsRule: string;
+  chinaExportTaxFlag: boolean;
+  chinaExportTaxReason: string;
+  chinaExportTaxSince: string;
+  chinaExportTaxNotice: string;
   riskReasons: string[];
 }
 
@@ -273,12 +277,50 @@ export function evaluateItemCustomsRisk(
     if (inferredType === 'normal') inferredType = 'custom';
     indiaRule = 'India CDSCO Cosmetic/Chemical NOC & Hazmat Screening — Split partly across containers';
     riskReasons.push('Cosmetic/Liquid/Chemical triggers CDSCO & lab check');
-  } else if (/ALUMINUM|STEEL|BEARING|VALVE|PIPE|AUTO|MOTORCYCLE|IGNITION/.test(upperText)) {
-    riskScore = Math.max(riskScore, 36);
-    indiaRule = 'India Steel/Auto BIS FMCS & Anti-Dumping Check + SOLAS VGM Heavy Payload Balancing (<= 28t)';
+  } else if (
+    /(COIL|BILLET|INGOT|SHEET|ROD|BAR|PIPE|STEEL|ALUMINUM|ALUMINIUM)/.test(upperText) &&
+    !/\b(SPARE PART|SPARES|DOOR HANDLE|HINGE|CLIP|FASTENER|WASHER)\b/.test(upperText)
+  ) {
+    riskScore = Math.max(riskScore, 42);
+    indiaRule = 'India Steel/Metal BIS FMCS (from 2024-06-01) & Anti-Dumping Check + SOLAS VGM Heavy Weight Balancing';
+  } else if (/\b(SPARE|BEARING|VALVE|AUTO|MOTORCYCLE|IGNITION|MACHINE PART)\b/.test(upperText)) {
+    riskScore = Math.max(riskScore, 26);
+    indiaRule = 'Industrial / Auto Spare Parts (Non-BIS Spare Exemption unless electrical/safety critical) — Check Invoice & HSN cleanly';
   }
 
-  // 4. China Export Customs Rules (Yiwu GACC Mode 1039 Market Procurement vs Guangzhou General Trade 0110)
+  // 4. China Export Customs Rules & China Export Tax / VAT Rebate Cancellation Detection
+  //    (Yiwu GACC Mode 1039 vs Guangzhou 0110 + China MOF Export Duty / VAT Rebate Cuts updated over time)
+  let chinaExportTaxFlag = false;
+  let chinaExportTaxReason = '';
+  let chinaExportTaxSince = '';
+  let chinaExportTaxNotice = '';
+  if (/\b(EXPORT\s*TAX|EXPORT\s*DUTY|VAT\s*REBATE|NO\s*REBATE|TAX\s*REBATE\s*CUT|EXPORT\s*TARIFF)\b/.test(upperText)) {
+    chinaExportTaxFlag = true;
+    chinaExportTaxSince = '2024-12-01';
+    chinaExportTaxNotice = 'China MOF/SAT Announcement No. 15 of 2024 & Export Tax Flag';
+    chinaExportTaxReason = 'Explicit China Export Tax / VAT Rebate tag noted in cargo remarks';
+  } else if (/\b(SOLAR|PHOTOVOLTAIC|PV\s*PANEL|PV\s*MODULE|SILICON\s*WAFER|POLYSILICON)\b/.test(upperText)) {
+    chinaExportTaxFlag = true;
+    chinaExportTaxSince = '2024-12-01';
+    chinaExportTaxNotice = 'China MOF/SAT Announcement No. 15 of 2024 (PV VAT rebate cut 13% -> 9%)';
+    chinaExportTaxReason = 'Solar / PV category impacted by China Export VAT Rebate cuts from Dec 1, 2024 (verify supplier tax rate)';
+  } else if (/\b(LITHIUM|LI-ION|LIFEPO4|BATTERY\s*CELL|ENERGY\s*STORAGE|GRAPHITE|ANODE)\b/.test(upperText)) {
+    chinaExportTaxFlag = true;
+    chinaExportTaxSince = '2024-12-01';
+    chinaExportTaxNotice = 'China MOF/SAT Announcement No. 15 of 2024 (Battery rebate cut 13% -> 9%; Graphite control Dec 2023)';
+    chinaExportTaxReason = 'Lithium Battery / Graphite cell subject to China Export VAT Rebate cut (since Dec 1, 2024) & GACC DG check';
+  } else if (/\b(ALUMINUM\s*INGOT|ALUMINIUM\s*BILLET|COPPER\s*ROD|BRASS\s*BILLET|STEEL\s*BILLET|FERRO|RARE\s*EARTH|GALLIUM|GERMANIUM|ANTIMONY|TUNGSTEN|MAGNESIUM|QUARTZ)\b/.test(upperText)) {
+    chinaExportTaxFlag = true;
+    chinaExportTaxSince = '2024-12-01';
+    chinaExportTaxNotice = 'China MOF/SAT Announcement No. 15 of 2024 (Aluminum/Copper 13% rebate cancelled) & MOFCOM Critical Minerals';
+    chinaExportTaxReason = 'Aluminum / Copper / Metals / Critical Minerals subject to China Export Tax or 13% VAT rebate removal from Dec 1, 2024';
+  } else if (/\b(FERTILIZER|UREA|PHOSPHATE|POTASH|BIODIESEL|USED\s*COOKING\s*OIL)\b/.test(upperText)) {
+    chinaExportTaxFlag = true;
+    chinaExportTaxSince = '2024-12-01';
+    chinaExportTaxNotice = 'China MOF/SAT Announcement No. 15 of 2024 (UCO rebate cancelled Dec 2024) / GACC CIQ Fertilizer Rule (Oct 2021)';
+    chinaExportTaxReason = 'Fertilizer / Refined Biofuel / Chemical subject to China Export Tax, rebate removal & quota inspection';
+  }
+
   const whGroup = resolveWarehouseGroup(doc.warehouse || '');
   let chinaRule =
     whGroup.groupKey === 'YIWU_GROUP'
@@ -294,6 +336,12 @@ export function evaluateItemCustomsRisk(
       whGroup.groupKey === 'YIWU_GROUP'
         ? 'China Yiwu 1039 Customs Inspection + Carrier VGM Rule — Keep multi-HSN balance & limit risky share <= 25%'
         : 'China Guangzhou/Nansha Customs RMS + Carrier Pre-Screening — Split large high-risk lot across containers';
+  }
+
+  if (chinaExportTaxFlag) {
+    riskScore = Math.max(riskScore + 10, 62);
+    chinaRule = `⚠️ CHINA EXPORT TAX / VAT REBATE ALERT: ${chinaExportTaxReason}. ${chinaRule}`;
+    riskReasons.push(`CN Export Tax Alert: ${chinaExportTaxReason}`);
   }
 
   if (options?.newsHasCustomsAlert && riskScore >= 50) {
@@ -348,6 +396,10 @@ export function evaluateItemCustomsRisk(
     maxSingleItemCbmInContainer,
     indiaCustomsRule: indiaRule,
     chinaCustomsRule: chinaRule,
+    chinaExportTaxFlag,
+    chinaExportTaxReason,
+    chinaExportTaxSince,
+    chinaExportTaxNotice,
     riskReasons,
   };
 }

@@ -32,6 +32,9 @@ import {
   X,
   Tag,
   Copy,
+  Bot,
+  ExternalLink,
+  Scale,
 } from 'lucide-react';
 import SalesWhatsAppChat from '@/components/SalesWhatsAppChat';
 import SalesDiscrepancyModal from '@/components/SalesDiscrepancyModal';
@@ -116,6 +119,41 @@ export default function SalesPortalPage() {
     row: any;
     tab: 'location' | 'risk' | 'bis' | 'movement' | 'all';
   } | null>(null);
+
+  // Exclusive Sales Head Customs, China Export Tax & Rate/Buffer AI Chat Drawer
+  const [aiAdvisorOpen, setAiAdvisorOpen] = useState(false);
+  const [aiAdvisorQuery, setAiAdvisorQuery] = useState('');
+  const [aiAdvisorHsn, setAiAdvisorHsn] = useState('');
+  const [aiAdvisorDate, setAiAdvisorDate] = useState('');
+  const [aiAdvisorLoading, setAiAdvisorLoading] = useState(false);
+  const [aiAdvisorResult, setAiAdvisorResult] = useState<any | null>(null);
+  const [aiAdvisorError, setAiAdvisorError] = useState<string | null>(null);
+
+  const handleAskCustomsAi = async (overrideQuery?: string, overrideHsn?: string) => {
+    const q = (overrideQuery ?? aiAdvisorQuery).trim();
+    const hsn = (overrideHsn ?? aiAdvisorHsn).trim();
+    if (!q && !hsn) return;
+    setAiAdvisorLoading(true);
+    setAiAdvisorError(null);
+    try {
+      const res = await fetch('/api/sales/customs-ai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: q || `Check HSN ${hsn}`,
+          hsnCode: hsn,
+          referenceDate: aiAdvisorDate.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to consult Customs & Rate AI');
+      setAiAdvisorResult(data);
+    } catch (err: any) {
+      setAiAdvisorError(err?.message || 'Error querying Customs & Rate AI');
+    } finally {
+      setAiAdvisorLoading(false);
+    }
+  };
 
   // Close notifications on outside click
   useEffect(() => {
@@ -954,6 +992,20 @@ export default function SalesPortalPage() {
                   )}
                 </button>
               </div>
+            )}
+
+            {/* Exclusive Sales Head Customs, Export Tax & Rate/Buffer AI Chatbot Trigger */}
+            {isSalesHeadOrDev && (
+              <button
+                type="button"
+                onClick={() => setAiAdvisorOpen(true)}
+                className="px-2.5 sm:px-3 py-1.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-bold rounded-lg text-xs transition flex items-center space-x-1.5 shadow-md border border-indigo-400/50 shrink-0 cursor-pointer"
+                title="Sales Head Exclusive AI: Indian & Chinese Customs Law, HS Code, China Export Tax & Risk-Buffer Rate Advisor"
+              >
+                <Bot className="w-3.5 h-3.5 text-amber-300" />
+                <span className="hidden md:inline">Customs &amp; Rate AI</span>
+                <span className="md:hidden">AI Rate</span>
+              </button>
             )}
 
             {/* Quick link back to Admin if Developer */}
@@ -2197,6 +2249,14 @@ export default function SalesPortalPage() {
                                     Risk {row.clearanceRiskPct}%
                                   </button>
                                 )}
+                                {row.aiClearanceDetails?.hsnCode && (
+                                  <span
+                                    title={`HSN ${row.aiClearanceDetails.hsnCode} (${row.aiClearanceDetails.gstRate || 18}% GST)`}
+                                    className="px-1.5 py-0.5 rounded font-mono font-bold border bg-slate-100 text-slate-800 border-slate-300"
+                                  >
+                                    HSN {row.aiClearanceDetails.hsnCode}
+                                  </span>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => setActiveFlagInfo({ row, tab: 'bis' })}
@@ -2211,7 +2271,9 @@ export default function SalesPortalPage() {
                                       : 'bg-emerald-100 text-emerald-900 border-emerald-300'
                                   }`}
                                 >
-                                  {row.bisRequired ? 'BIS Required' : 'No BIS'}
+                                  {row.bisRequired
+                                    ? `BIS Req${row.aiClearanceDetails?.bisFrom && /^\d{4}/.test(row.aiClearanceDetails.bisFrom) ? ` (${row.aiClearanceDetails.bisFrom.slice(0, 7)})` : ''}`
+                                    : 'No BIS'}
                                 </button>
                                 <button
                                   type="button"
@@ -2227,6 +2289,16 @@ export default function SalesPortalPage() {
                                 >
                                   {row.clearanceMovementStatus || 'Movement Allowed'}
                                 </button>
+                                {(row.aiClearanceDetails?.chinaExportTaxFlag || /CN\s*EXPORT\s*TAX|EXPORT\s*TAX/i.test(row.aiClearanceSummary || '')) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setActiveFlagInfo({ row, tab: 'risk' })}
+                                    title={row.aiClearanceDetails?.chinaExportTaxReason || 'China Export Tax / VAT Rebate Alert'}
+                                    className="px-1.5 py-0.5 rounded font-black border bg-rose-100 text-rose-800 border-rose-300 cursor-pointer hover:bg-rose-200"
+                                  >
+                                    CN Export Tax{row.aiClearanceDetails?.chinaExportTaxSince ? ` (${row.aiClearanceDetails.chinaExportTaxSince.slice(0, 7)})` : ''}
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => setActiveFlagInfo({ row, tab: 'all' })}
@@ -2629,6 +2701,14 @@ export default function SalesPortalPage() {
                                       >
                                         {row.clearanceRiskPct !== undefined ? `Risk ${row.clearanceRiskPct}%` : 'Auto Risk'}
                                       </button>
+                                      {row.aiClearanceDetails?.hsnCode && (
+                                        <span
+                                          title={`HSN ${row.aiClearanceDetails.hsnCode} (${row.aiClearanceDetails.gstRate || 18}% GST)`}
+                                          className="px-1.5 py-0.5 rounded font-mono font-bold border bg-slate-100 text-slate-800 border-slate-300"
+                                        >
+                                          HSN {row.aiClearanceDetails.hsnCode}
+                                        </span>
+                                      )}
                                       <button
                                         type="button"
                                         onClick={() => setActiveFlagInfo({ row, tab: 'bis' })}
@@ -2643,7 +2723,9 @@ export default function SalesPortalPage() {
                                             : 'bg-emerald-100 text-emerald-900 border-emerald-300'
                                         }`}
                                       >
-                                        {row.bisRequired ? 'BIS Required' : 'No BIS'}
+                                        {row.bisRequired
+                                          ? `BIS Req${row.aiClearanceDetails?.bisFrom && /^\d{4}/.test(row.aiClearanceDetails.bisFrom) ? ` (${row.aiClearanceDetails.bisFrom.slice(0, 7)})` : ''}`
+                                          : 'No BIS'}
                                       </button>
                                       <button
                                         type="button"
@@ -2659,6 +2741,16 @@ export default function SalesPortalPage() {
                                       >
                                         {row.clearanceMovementStatus || 'Movement Allowed'}
                                       </button>
+                                      {(row.aiClearanceDetails?.chinaExportTaxFlag || /CN\s*EXPORT\s*TAX|EXPORT\s*TAX/i.test(row.aiClearanceSummary || '')) && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setActiveFlagInfo({ row, tab: 'risk' })}
+                                          title={row.aiClearanceDetails?.chinaExportTaxReason || 'China Export Tax / VAT Rebate Alert'}
+                                          className="px-1.5 py-0.5 rounded font-black border bg-rose-100 text-rose-800 border-rose-300 cursor-pointer hover:bg-rose-200"
+                                        >
+                                          CN Export Tax{row.aiClearanceDetails?.chinaExportTaxSince ? ` (${row.aiClearanceDetails.chinaExportTaxSince.slice(0, 7)})` : ''}
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
                                         onClick={() => setActiveFlagInfo({ row, tab: 'all' })}
@@ -2975,6 +3067,74 @@ export default function SalesPortalPage() {
                 </div>
               )}
 
+              {(activeFlagInfo.row.aiClearanceDetails?.chinaExportTaxFlag || /CN\s*EXPORT\s*TAX/i.test(activeFlagInfo.row.aiClearanceSummary || '')) && (
+                <div className="p-3 rounded-xl border bg-rose-50 border-rose-300 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-black text-rose-900">
+                      🏷️ CN EXPORT TAX / VAT Rebate Alert
+                      {activeFlagInfo.row.aiClearanceDetails?.chinaExportTaxSince ? ` (Since ${activeFlagInfo.row.aiClearanceDetails.chinaExportTaxSince})` : ''}
+                    </span>
+                    {activeFlagInfo.row.aiClearanceDetails?.chinaExportTaxSearchUrl && (
+                      <a
+                        href={activeFlagInfo.row.aiClearanceDetails.chinaExportTaxSearchUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center space-x-1 px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-800 text-white text-[10px] font-bold"
+                      >
+                        <span>Verify Online</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-rose-800">
+                    {activeFlagInfo.row.aiClearanceDetails?.chinaExportTaxReason || 'China export tax or VAT rebate cut applies to this commodity category.'}
+                  </p>
+                  {activeFlagInfo.row.aiClearanceDetails?.chinaExportTaxNotice && (
+                    <div className="text-[10px] font-mono text-rose-700">
+                      Source Ref: {activeFlagInfo.row.aiClearanceDetails.chinaExportTaxNotice}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Legal Compliance Tags + Risk Math Breakdown */}
+              {(activeFlagInfo.row.aiClearanceDetails?.hsnCode || activeFlagInfo.row.aiClearanceDetails?.riskBreakdown) && (
+                <div className="p-3 rounded-xl border bg-indigo-50/70 border-indigo-200 space-y-1.5">
+                  <div className="font-black text-indigo-950 flex items-center justify-between">
+                    <span>HS Code, Legal Tags &amp; Risk Calculation Math</span>
+                    {activeFlagInfo.row.aiClearanceDetails?.hsnCode && (
+                      <span className="font-mono text-[11px] bg-white px-2 py-0.5 rounded border border-indigo-200">
+                        HSN {activeFlagInfo.row.aiClearanceDetails.hsnCode} • {activeFlagInfo.row.aiClearanceDetails.gstRate || 18}% GST
+                      </span>
+                    )}
+                  </div>
+                  {activeFlagInfo.row.aiClearanceDetails?.riskBreakdown && (
+                    <div className="text-[11px] font-mono text-indigo-900 bg-white px-2.5 py-1.5 rounded border border-indigo-100">
+                      {activeFlagInfo.row.aiClearanceDetails.riskBreakdown}
+                    </div>
+                  )}
+                  {(activeFlagInfo.row.aiClearanceDetails?.indiaImportTaxSummary || activeFlagInfo.row.aiClearanceDetails?.chinaExportTaxSummary) && (
+                    <div className="text-[11px] text-slate-800 bg-white px-2.5 py-1.5 rounded border border-indigo-100 space-y-1">
+                      {activeFlagInfo.row.aiClearanceDetails?.indiaImportTaxSummary && (
+                        <div><span className="font-bold text-emerald-800">India Import Duties:</span> {activeFlagInfo.row.aiClearanceDetails.indiaImportTaxSummary}</div>
+                      )}
+                      {activeFlagInfo.row.aiClearanceDetails?.chinaExportTaxSummary && (
+                        <div><span className="font-bold text-rose-800">China Export Tax / VAT:</span> {activeFlagInfo.row.aiClearanceDetails.chinaExportTaxSummary}</div>
+                      )}
+                    </div>
+                  )}
+                  {Array.isArray(activeFlagInfo.row.aiClearanceDetails?.complianceTags) && activeFlagInfo.row.aiClearanceDetails.complianceTags.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {activeFlagInfo.row.aiClearanceDetails.complianceTags.map((tg: string, idx: number) => (
+                        <span key={idx} className="px-1.5 py-0.5 rounded bg-white border border-indigo-200 text-indigo-900 text-[10px] font-bold">
+                          {tg}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {(activeFlagInfo.tab === 'location' || activeFlagInfo.tab === 'all') && (
                 <div className="p-3 rounded-xl border bg-blue-50 border-blue-200">
                   <div className="font-black text-slate-900 mb-1">
@@ -3009,6 +3169,225 @@ export default function SalesPortalPage() {
                   )}
                   {activeFlagInfo.row.aiClearanceDetails?.indiaRule && (
                     <p className="text-[11px]"><span className="font-bold">India Import Rule:</span> {activeFlagInfo.row.aiClearanceDetails.indiaRule}</p>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* EXCLUSIVE SALES HEAD CUSTOMS LAW, CHINA EXPORT TAX & RATE/BUFFER AI ADVISOR */}
+      {aiAdvisorOpen && isSalesHeadOrDev && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-2.5 sm:p-4 overflow-y-auto">
+          <div className="w-full max-w-3xl bg-white rounded-2xl shadow-2xl border border-indigo-300 overflow-hidden my-auto flex flex-col max-h-[92dvh]">
+            <div className="px-5 py-3.5 bg-gradient-to-r from-slate-900 via-indigo-950 to-purple-950 text-white flex items-center justify-between shrink-0">
+              <div className="flex items-center space-x-2.5">
+                <div className="p-2 bg-indigo-500/20 rounded-xl border border-indigo-400/40">
+                  <Bot className="w-5 h-5 text-amber-300" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black tracking-wide">
+                    Sales Head Exclusive AI — Customs Laws, Export Tax &amp; Rate Buffer Advisor
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    Query any Item or HS Code for India/China Laws, Export Tax Dates, Legal Risk &amp; Your Historical Rates
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAiAdvisorOpen(false)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 overflow-y-auto text-xs text-slate-800">
+              {/* Query Form */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                  <div className="sm:col-span-6">
+                    <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                      Item Name / Question *
+                    </label>
+                    <input
+                      type="text"
+                      value={aiAdvisorQuery}
+                      onChange={(e) => setAiAdvisorQuery(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') handleAskCustomsAi(); }}
+                      placeholder="e.g. Solar panel, LED charger, Kids toy, Shoes, Spare parts..."
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                      HS Code (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={aiAdvisorHsn}
+                      onChange={(e) => setAiAdvisorHsn(e.target.value)}
+                      placeholder="e.g. 85414011"
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                      Loading Date (Opt.)
+                    </label>
+                    <input
+                      type="date"
+                      value={aiAdvisorDate}
+                      onChange={(e) => setAiAdvisorDate(e.target.value)}
+                      className="w-full px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-xs text-slate-900 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap gap-1">
+                    {[
+                      { q: 'Solar Panel', h: '85414011' },
+                      { q: 'Lithium Power Bank', h: '85076000' },
+                      { q: 'Kids Plastic Toys', h: '95030030' },
+                      { q: 'Men Sports Shoes', h: '64041990' },
+                      { q: 'LED Adapter Charger', h: '85044090' },
+                    ].map((chip) => (
+                      <button
+                        key={chip.q}
+                        type="button"
+                        onClick={() => {
+                          setAiAdvisorQuery(chip.q);
+                          setAiAdvisorHsn(chip.h);
+                          handleAskCustomsAi(chip.q, chip.h);
+                        }}
+                        className="px-2 py-1 rounded-md bg-white hover:bg-indigo-50 border border-slate-300 text-[10px] font-bold text-indigo-800"
+                      >
+                        {chip.q} ({chip.h})
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={aiAdvisorLoading || (!aiAdvisorQuery.trim() && !aiAdvisorHsn.trim())}
+                    onClick={() => handleAskCustomsAi()}
+                    className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs flex items-center space-x-1.5"
+                  >
+                    {aiAdvisorLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                    <span>{aiAdvisorLoading ? 'Analyzing Laws & Rates...' : 'Ask Customs & Rate AI'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {aiAdvisorError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 font-semibold">
+                  {aiAdvisorError}
+                </div>
+              )}
+
+              {aiAdvisorResult?.structured && (
+                <div className="space-y-3">
+                  {/* Quick KPI & Rate Strip */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                      <div className="text-[10px] font-bold text-slate-500 uppercase">HS Code &amp; GST</div>
+                      <div className="text-sm font-black font-mono text-slate-900">
+                        {aiAdvisorResult.structured.hsnCode}
+                      </div>
+                      <div className="text-[10px] text-slate-600">India GST: {aiAdvisorResult.structured.gstRate}%</div>
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200">
+                      <div className="text-[10px] font-bold text-amber-700 uppercase">Risk &amp; BIS Date</div>
+                      <div className="text-sm font-black text-amber-900">
+                        {aiAdvisorResult.structured.riskPct}% ({aiAdvisorResult.structured.riskLabel})
+                      </div>
+                      <div className="text-[10px] text-amber-800">
+                        {aiAdvisorResult.structured.bisRequired
+                          ? `BIS From ${aiAdvisorResult.structured.bisFrom}`
+                          : 'No BIS Mandatory'}
+                      </div>
+                    </div>
+
+                    <div className={`p-2.5 rounded-xl border ${aiAdvisorResult.structured.chinaExportTaxFlag ? 'bg-rose-50 border-rose-300' : 'bg-emerald-50 border-emerald-200'}`}>
+                      <div className="text-[10px] font-bold uppercase text-slate-600">China Export Tax</div>
+                      <div className={`text-sm font-black ${aiAdvisorResult.structured.chinaExportTaxFlag ? 'text-rose-800' : 'text-emerald-800'}`}>
+                        {aiAdvisorResult.structured.chinaExportTaxFlag
+                          ? `YES (${aiAdvisorResult.structured.chinaExportTaxSince || '2024-12-01'})`
+                          : 'NO EXPORT TAX'}
+                      </div>
+                      {aiAdvisorResult.structured.chinaExportTaxSearchUrl && (
+                        <a
+                          href={aiAdvisorResult.structured.chinaExportTaxSearchUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[10px] font-bold text-rose-700 underline inline-flex items-center space-x-0.5"
+                        >
+                          <span>Verify Online</span>
+                          <ExternalLink className="w-2.5 h-2.5" />
+                        </a>
+                      )}
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200">
+                      <div className="text-[10px] font-bold text-indigo-700 uppercase">Suggested Rate + Buffer</div>
+                      <div className="text-sm font-black font-mono text-indigo-950">
+                        {aiAdvisorResult.structured.pricingAdvisor?.suggestedSafeRate
+                          ? `${aiAdvisorResult.structured.pricingAdvisor.suggestedSafeRate}/${aiAdvisorResult.structured.pricingAdvisor.dominantUnit}`
+                          : `+${aiAdvisorResult.structured.pricingAdvisor?.recommendedBufferPct || 8}% Buffer`}
+                      </div>
+                      <div className="text-[10px] text-indigo-800">
+                        Buffer: +{aiAdvisorResult.structured.pricingAdvisor?.recommendedBufferPct || 8}% margin
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Risk Calculation + Laws Summary */}
+                  <div className="p-3 rounded-xl bg-white border border-slate-200 space-y-1.5">
+                    <div className="font-bold text-slate-900">Full Legal Compliance, Risk Math &amp; Container Strategy</div>
+                    <div className="text-[11px] font-mono bg-slate-50 px-2.5 py-1.5 rounded border border-slate-200 text-slate-800">
+                      {aiAdvisorResult.structured.riskBreakdown}
+                    </div>
+                    <div className="whitespace-pre-wrap text-xs text-slate-800 leading-relaxed pt-1">
+                      {aiAdvisorResult.answer}
+                    </div>
+                  </div>
+
+                  {/* Historical Sales Head Quotes Table */}
+                  {Array.isArray(aiAdvisorResult.structured.pricingAdvisor?.recentQuotes) &&
+                    aiAdvisorResult.structured.pricingAdvisor.recentQuotes.length > 0 && (
+                    <div className="border border-slate-200 rounded-xl overflow-hidden">
+                      <div className="px-3 py-2 bg-slate-900 text-white text-[11px] font-bold flex items-center justify-between">
+                        <span>Your Past Sales Head Quotes for Similar Items ({aiAdvisorResult.structured.pricingAdvisor.matchedQuotesCount} matched)</span>
+                        <span className="font-mono text-amber-300">
+                          Range: {aiAdvisorResult.structured.pricingAdvisor.historicalMin}–{aiAdvisorResult.structured.pricingAdvisor.historicalMax}/{aiAdvisorResult.structured.pricingAdvisor.dominantUnit}
+                        </span>
+                      </div>
+                      <table className="w-full text-left border-collapse text-[11px]">
+                        <thead className="bg-slate-100 text-slate-700 uppercase text-[10px]">
+                          <tr>
+                            <th className="py-1.5 px-2.5">Party</th>
+                            <th className="py-1.5 px-2.5">Marka</th>
+                            <th className="py-1.5 px-2.5">Commodity</th>
+                            <th className="py-1.5 px-2.5">Quoted Rate</th>
+                            <th className="py-1.5 px-2.5">Receipt / Date</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {aiAdvisorResult.structured.pricingAdvisor.recentQuotes.map((q: any, i: number) => (
+                            <tr key={i} className="hover:bg-slate-50">
+                              <td className="py-1.5 px-2.5 font-semibold">{q.party}</td>
+                              <td className="py-1.5 px-2.5 font-mono text-indigo-700">{q.marka}</td>
+                              <td className="py-1.5 px-2.5 truncate max-w-[160px]">{q.commodity}</td>
+                              <td className="py-1.5 px-2.5 font-mono font-bold text-emerald-700">{q.rateRaw}</td>
+                              <td className="py-1.5 px-2.5 font-mono text-slate-500">#{q.receipt} • {q.date || '—'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   )}
                 </div>
               )}

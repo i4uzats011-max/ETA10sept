@@ -43,69 +43,200 @@ export function toIstHHMMFromDate(d: Date): string {
   return new Date(d.getTime() + IST_OFFSET_MS).toISOString().slice(11, 16);
 }
 
-/**
- * 1. ML Auto-Tune Schedule:
- *    - Allowed ONLY between 10:00 PM (22:00) and 08:00 AM (08:00) IST
- *    - Interval: Strictly once every 30 minutes (29m jitter tolerance)
- */
-export async function checkMlAutoTuneSchedule(options: { bypass?: boolean } = {}) {
-  const clock = getIstClock();
-  if (options.bypass) {
-    return { allowed: true, reason: 'Admin forced override', clock };
-  }
+export const VERCEL_HOBBY_LIMITS = {
+  // Vercel Hobby Monthly Included Active CPU: 4 hours (14,400,000 ms) -> 40% Cap for Background Agents/ML = 5,760,000 ms (1.6 hrs)
+  maxMonthlyBgCpuMsTotal: 14_400_000,
+  maxMonthlyBgCpuMs40Pct: 5_760_000,
+  // Vercel Hobby Monthly Invocations: 100,000 -> 40% Cap for Background Crons = 40,000 invocations/month
+  maxMonthlyBgInvocations40Pct: 40_000,
+  // Daily guard: ~192s (3.2 mins/day) background compute budget across all crons so monthly quota never burns out early
+  maxDailyBgCpuMs40Pct: 192_000,
+};
 
-  const inNightWindow = clock.istHour >= 22 || clock.istHour < 8;
-  if (!inNightWindow) {
+const BG_CRON_API_NAMES = [
+  'ml_cron_15m',
+  'cron_12am_routine',
+  'tracking_agent_cron',
+  'china_cron_1h',
+];
+
+/**
+ * Enforces the User's strict 40% Vercel Hobby Free-Plan Background Quota Cap
+ * (Reserving 60%+ of monthly compute & invocations strictly for interactive user traffic).
+ */
+export async function checkVercelFree40PctQuota(clock: IstClock = getIstClock()): Promise<{
+  allowed: boolean;
+  reason: string;
+  usage: {
+    monthCalls: number;
+    monthLatencyMs: number;
+    monthCpuPctUsed: number;
+    todayLatencyMs: number;
+    todayCpuPctUsed: number;
+  };
+}> {
+  const monthStartIstMs =
+    Date.UTC(clock.istDate.getUTCFullYear(), clock.istDate.getUTCMonth(), 1, 0, 0, 0) - IST_OFFSET_MS;
+  const dayStartIstMs =
+    Date.UTC(
+      clock.istDate.getUTCFullYear(),
+      clock.istDate.getUTCMonth(),
+      clock.istDate.getUTCDate(),
+      0,
+      0,
+      0
+    ) - IST_OFFSET_MS;
+
+  const [monthAgg, todayAgg] = await Promise.all([
+    ApiUsageLog.aggregate([
+      { $match: { apiName: { $in: BG_CRON_API_NAMES }, createdAt: { $gte: new Date(monthStartIstMs) } } },
+      { $group: { _id: null, calls: { $sum: 1 }, latencyMs: { $sum: { $ifNull: ['$latencyMs', 2000] } } } },
+    ]).catch(() => []),
+    ApiUsageLog.aggregate([
+      { $match: { apiName: { $in: BG_CRON_API_NAMES }, createdAt: { $gte: new Date(dayStartIstMs) } } },
+      { $group: { _id: null, calls: { $sum: 1 }, latencyMs: { $sum: { $ifNull: ['$latencyMs', 2000] } } } },
+    ]).catch(() => []),
+  ]);
+
+  const monthCalls = Number(monthAgg[0]?.calls || 0);
+  const monthLatencyMs = Number(monthAgg[0]?.latencyMs || 0);
+  const todayLatencyMs = Number(todayAgg[0]?.latencyMs || 0);
+  const monthCpuPctUsed = Number(((monthLatencyMs / VERCEL_HOBBY_LIMITS.maxMonthlyBgCpuMsTotal) * 100).toFixed(2));
+  const todayCpuPctUsed = Number(((todayLatencyMs / VERCEL_HOBBY_LIMITS.maxDailyBgCpuMs40Pct) * 40).toFixed(1));
+
+  const usage = { monthCalls, monthLatencyMs, monthCpuPctUsed, todayLatencyMs, todayCpuPctUsed };
+
+  if (monthLatencyMs >= VERCEL_HOBBY_LIMITS.maxMonthlyBgCpuMs40Pct) {
     return {
       allowed: false,
-      reason: `ML Auto-Tune paused during daytime (runs every 30m only from 10:00 PM to 08:00 AM IST; current: ${formatIstMins(clock.istMinsOfDay)})`,
-      clock,
+      reason: `Paused by 40% Vercel Free-Plan Monthly CPU Guard (${monthCpuPctUsed}% used >= 40% limit; 60% reserved for live portal)`,
+      usage,
+    };
+  }
+  if (monthCalls >= VERCEL_HOBBY_LIMITS.maxMonthlyBgInvocations40Pct) {
+    return {
+      allowed: false,
+      reason: `Paused by 40% Vercel Free-Plan Invocation Guard (${monthCalls} / 40,000 monthly bg limit reached)`,
+      usage,
+    };
+  }
+  if (todayLatencyMs >= VERCEL_HOBBY_LIMITS.maxDailyBgCpuMs40Pct) {
+    return {
+      allowed: false,
+      reason: `Paused by 40% Daily Background Compute Pacing Guard (${Math.round(todayLatencyMs / 1000)}s / ${Math.round(VERCEL_HOBBY_LIMITS.maxDailyBgCpuMs40Pct / 1000)}s today)`,
+      usage,
     };
   }
 
-  const latestMlRun: any = await ApiUsageLog.findOne({
+  return { allowed: true, reason: `Within 40% Vercel Free-Plan background cap (${monthCpuPctUsed}% monthly CPU used)`, usage };
+}
+
+/**
+ * 1. ML Auto-Tune & Inter-Model Nightly Sync Schedule:
+ *    - Allowed ONLY between 12:00 AM (00:00) and 08:00 AM (08:00) IST
+ *    - Frequency: Strictly MAX 4 times per night inside 12 AM - 8 AM IST (~1h 45m gap)
+ *    - Protected by 40% Vercel Hobby Free-Plan monthly compute quota
+ */
+export async function checkMlAutoTuneSchedule(options: { bypass?: boolean } = {}) {
+  const clock = getIstClock();
+  const quota = await checkVercelFree40PctQuota(clock);
+  if (options.bypass) {
+    return { allowed: true, reason: 'Admin forced override', clock, quota };
+  }
+  if (!quota.allowed) {
+    return { allowed: false, reason: quota.reason, clock, quota };
+  }
+
+  const inMidnightMorningWindow = clock.istHour >= 0 && clock.istHour < 8;
+  if (!inMidnightMorningWindow) {
+    return {
+      allowed: false,
+      reason: `Inter-Model ML Sync paused during daytime/evening (runs 4 times nightly only 12:00 AM – 08:00 AM IST; current: ${formatIstMins(clock.istMinsOfDay)})`,
+      clock,
+      quota,
+    };
+  }
+
+  const istMidnightMs = Date.UTC(
+    clock.istDate.getUTCFullYear(),
+    clock.istDate.getUTCMonth(),
+    clock.istDate.getUTCDate(),
+    0,
+    0,
+    0
+  ) - IST_OFFSET_MS;
+
+  const nightlyRuns: any[] = await ApiUsageLog.find({
     apiName: 'ml_cron_15m',
     status: 'success',
+    createdAt: { $gte: new Date(istMidnightMs) },
   })
     .sort({ createdAt: -1 })
     .select('createdAt')
     .lean();
 
-  if (latestMlRun?.createdAt) {
-    const elapsedMs = clock.nowUtc.getTime() - new Date(latestMlRun.createdAt).getTime();
-    const minIntervalMs = 29 * 60 * 1000;
+  if (nightlyRuns.length >= 4) {
+    return {
+      allowed: false,
+      reason: `Inter-Model ML Sync completed all 4 scheduled runs for tonight (${nightlyRuns.length}/4 between 12:00 AM – 08:00 AM IST)`,
+      clock,
+      quota,
+    };
+  }
+
+  if (nightlyRuns[0]?.createdAt) {
+    const elapsedMs = clock.nowUtc.getTime() - new Date(nightlyRuns[0].createdAt).getTime();
+    const minIntervalMs = 105 * 60 * 1000;
     if (elapsedMs < minIntervalMs) {
-      const waitMin = Math.ceil((30 * 60 * 1000 - elapsedMs) / 60000);
+      const waitMin = Math.ceil((minIntervalMs - elapsedMs) / 60000);
       return {
         allowed: false,
-        reason: `ML Auto-Tune 30-min interval cooldown active (next allowed in ~${Math.max(1, waitMin)} min)`,
+        reason: `Inter-Model ML Sync cooldown active (4x/night 12 AM–8 AM IST; run ${nightlyRuns.length}/4 done, next in ~${Math.max(1, waitMin)} min)`,
         clock,
+        quota,
       };
     }
   }
 
-  return { allowed: true, reason: 'Within 10:00 PM – 08:00 AM IST 30-min window', clock };
+  return {
+    allowed: true,
+    reason: `Within 12:00 AM – 08:00 AM IST Inter-Model ML Sync window (run ${nightlyRuns.length + 1}/4)`,
+    clock,
+    quota,
+  };
 }
 
 /**
  * 2. Customs / Warehouse Rules Bulk Recalculation Schedule:
- *    - Runs ONCE a week on SUNDAY (IST dayOfWeek === 0)
+ *    - Runs ONCE a week on SUNDAY inside 12:00 AM – 08:00 AM IST (protected by 40% quota cap)
  */
 export async function checkSundayCustomsSchedule(options: { bypass?: boolean } = {}) {
   const clock = getIstClock();
+  const quota = await checkVercelFree40PctQuota(clock);
   if (options.bypass) {
-    return { allowed: true, reason: 'Admin/migration override', clock };
+    return { allowed: true, reason: 'Admin/migration override', clock, quota };
+  }
+  if (!quota.allowed) {
+    return { allowed: false, reason: quota.reason, clock, quota };
   }
 
   if (clock.istDayOfWeek !== 0) {
     return {
       allowed: false,
-      reason: `Warehouse Customs Rules Sync runs weekly on Sunday IST (today is ${clock.istDate.toUTCString().slice(0, 3)})`,
+      reason: `Warehouse Customs Rules & Exception ML Sync runs weekly on Sunday IST 12 AM–8 AM (today is ${clock.istDate.toUTCString().slice(0, 3)})`,
       clock,
+      quota,
+    };
+  }
+  if (clock.istHour >= 8) {
+    return {
+      allowed: false,
+      reason: `Sunday Customs & Exception ML window is 12:00 AM – 08:00 AM IST (current: ${formatIstMins(clock.istMinsOfDay)})`,
+      clock,
+      quota,
     };
   }
 
-  // Compute start of current Sunday in UTC (00:00 IST)
   const istMidnightMs = Date.UTC(
     clock.istDate.getUTCFullYear(),
     clock.istDate.getUTCMonth(),
@@ -128,44 +259,45 @@ export async function checkSundayCustomsSchedule(options: { bypass?: boolean } =
       allowed: false,
       reason: `Weekly Sunday Customs Rules Sync already completed today (${clock.istYmd})`,
       clock,
+      quota,
     };
   }
 
-  return { allowed: true, reason: 'Sunday weekly Customs Rules update due', clock };
+  return { allowed: true, reason: 'Sunday weekly Customs Rules update due (12 AM–8 AM IST)', clock, quota };
 }
 
 /**
  * 3. ETA Tracking Agent Schedule:
- *    - Allowed ONLY between 10:00 PM (22:00) and 10:00 AM (10:00) IST
- *    - Strictly MAX 2 checks inside that overnight 12-hour window (>= 4h gap between check #1 and #2)
+ *    - Allowed ONLY between 12:00 AM (00:00) and 08:00 AM (08:00) IST
+ *    - Strictly MAX 2 checks inside that overnight 8-hour window (>= 3h gap)
  */
 export async function checkTrackingAgentSchedule(options: { bypass?: boolean } = {}) {
   const clock = getIstClock();
+  const quota = await checkVercelFree40PctQuota(clock);
   if (options.bypass) {
-    return { allowed: true, runsInWindow: 0, reason: 'Admin forced override', clock };
+    return { allowed: true, runsInWindow: 0, reason: 'Admin forced override', clock, quota };
+  }
+  if (!quota.allowed) {
+    return { allowed: false, runsInWindow: 0, reason: quota.reason, clock, quota };
   }
 
-  const inOvernightWindow = clock.istHour >= 22 || clock.istHour < 10;
-  if (!inOvernightWindow) {
+  const inNightWindow = clock.istHour >= 0 && clock.istHour < 8;
+  if (!inNightWindow) {
     return {
       allowed: false,
       runsInWindow: 0,
-      reason: `ETA Tracking Agent paused during 10:00 AM – 10:00 PM IST (runs 2x only between 10:00 PM and 10:00 AM IST; current: ${formatIstMins(clock.istMinsOfDay)})`,
+      reason: `ETA Tracking Agent paused during 08:00 AM – 12:00 AM IST (runs max 2x only 12:00 AM – 08:00 AM IST; current: ${formatIstMins(clock.istMinsOfDay)})`,
       clock,
+      quota,
     };
   }
 
-  // Start of current 22:00 IST -> 10:00 IST window
-  const windowBaseIst = new Date(clock.istDate.getTime());
-  if (clock.istHour < 10) {
-    windowBaseIst.setUTCDate(windowBaseIst.getUTCDate() - 1);
-  }
   const windowStartUtcMs =
     Date.UTC(
-      windowBaseIst.getUTCFullYear(),
-      windowBaseIst.getUTCMonth(),
-      windowBaseIst.getUTCDate(),
-      22,
+      clock.istDate.getUTCFullYear(),
+      clock.istDate.getUTCMonth(),
+      clock.istDate.getUTCDate(),
+      0,
       0,
       0
     ) - IST_OFFSET_MS;
@@ -183,21 +315,23 @@ export async function checkTrackingAgentSchedule(options: { bypass?: boolean } =
     return {
       allowed: false,
       runsInWindow: windowRuns.length,
-      reason: `ETA Tracking Agent already completed 2/2 checks for tonight's 10:00 PM – 10:00 AM IST window`,
+      reason: `ETA Tracking Agent already completed 2/2 checks for tonight's 12:00 AM – 08:00 AM IST window`,
       clock,
+      quota,
     };
   }
 
   if (windowRuns.length === 1 && windowRuns[0]?.createdAt) {
     const elapsedMs = clock.nowUtc.getTime() - new Date(windowRuns[0].createdAt).getTime();
-    const minSpacingMs = 4 * 60 * 60 * 1000;
+    const minSpacingMs = 3 * 60 * 60 * 1000;
     if (elapsedMs < minSpacingMs) {
       const waitMin = Math.ceil((minSpacingMs - elapsedMs) / 60000);
       return {
         allowed: false,
         runsInWindow: windowRuns.length,
-        reason: `ETA Tracking Agent check #2 spaced >= 4h after check #1 (next check allowed in ~${waitMin} min)`,
+        reason: `ETA Tracking Agent check #2 spaced >= 3h after check #1 (next check allowed in ~${waitMin} min)`,
         clock,
+        quota,
       };
     }
   }
@@ -205,8 +339,9 @@ export async function checkTrackingAgentSchedule(options: { bypass?: boolean } =
   return {
     allowed: true,
     runsInWindow: windowRuns.length,
-    reason: `Overnight check #${windowRuns.length + 1}/2 allowed (10:00 PM – 10:00 AM IST)`,
+    reason: `Overnight check #${windowRuns.length + 1}/2 allowed (12:00 AM – 08:00 AM IST)`,
     clock,
+    quota,
   };
 }
 
@@ -292,6 +427,7 @@ export async function computeChinaSyncWindowIst(): Promise<{
 
 export async function checkChinaSyncSchedule(options: { bypass?: boolean } = {}) {
   const clock = getIstClock();
+  const quota = await checkVercelFree40PctQuota(clock);
   const windowInfo = await computeChinaSyncWindowIst().catch(() => ({
     startMinsIST: 10 * 60,
     stopMinsIST: 19 * 60,
@@ -302,7 +438,10 @@ export async function checkChinaSyncSchedule(options: { bypass?: boolean } = {})
   }));
 
   if (options.bypass) {
-    return { allowed: true, reason: 'Manual/Admin override', clock, windowInfo };
+    return { allowed: true, reason: 'Manual/Admin override', clock, windowInfo, quota };
+  }
+  if (!quota.allowed) {
+    return { allowed: false, reason: quota.reason, clock, windowInfo, quota };
   }
 
   if (clock.istMinsOfDay < windowInfo.startMinsIST || clock.istMinsOfDay > windowInfo.stopMinsIST) {

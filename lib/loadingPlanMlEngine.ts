@@ -86,6 +86,8 @@ interface IEnrichedBalanceCandidate {
   maxSingleItemCbmInContainer: number;
   indiaCustomsRule: string;
   chinaCustomsRule: string;
+  chinaExportTaxFlag?: boolean;
+  chinaExportTaxReason?: string;
   riskReasons: string[];
   availableQty: number;
   availableCbm: number;
@@ -1353,6 +1355,8 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
       maxSingleItemCbmInContainer: customs.maxSingleItemCbmInContainer,
       indiaCustomsRule: customs.indiaCustomsRule,
       chinaCustomsRule: customs.chinaCustomsRule,
+      chinaExportTaxFlag: customs.chinaExportTaxFlag,
+      chinaExportTaxReason: customs.chinaExportTaxReason,
       riskReasons: customs.riskReasons,
       availableQty: availQty,
       availableCbm: Math.round(availCbm * 1000) / 1000,

@@ -39,5 +39,9 @@ const AiCommodityBisCacheSchema = new Schema<IAiCommodityBisCache>(
   { timestamps: true }
 );
 
+AiCommodityBisCacheSchema.index({ bisRequired: 1, bisEffectiveYm: 1 });
+AiCommodityBisCacheSchema.index({ legalRequirementCategory: 1 });
+AiCommodityBisCacheSchema.index({ verifiedAt: -1 });
+
 export default mongoose.models.AiCommodityBisCache ||
   mongoose.model<IAiCommodityBisCache>('AiCommodityBisCache', AiCommodityBisCacheSchema);

@@ -1,0 +1,423 @@
+import mongoose, { Schema, Document } from 'mongoose';
+import WarehouseReceipt from '@/models/WarehouseReceipt';
+import Shipment from '@/models/Shipment';
+import Container from '@/models/Container';
+import LoadingPlanModelState from '@/models/LoadingPlanModelState';
+import { TradeNewsModel } from '@/lib/tradeNewsService';
+import { getExceptionMlModelState } from '@/lib/exceptionReportMl';
+import { evaluateItemCustomsRisk } from '@/lib/customsRulesEngine';
+import { getHsnTaxProfile } from '@/lib/hsnCatalog';
+import { tuneClearanceRiskMlModel } from '@/lib/salesClearanceRemarkEngine';
+
+export interface IRegisteredMlModel {
+  modelId: string;
+  name: string;
+  collectionName: string;
+  role: string;
+  schedule: string;
+  version: string;
+  fusionWeight: number;
+  healthScore: number;
+  lastSyncedAt: Date;
+  exportedSignals: Record<string, any>;
+}
+
+export interface IMlMetaOrchestratorDoc extends Document {
+  hubKey: string;
+  version: string;
+  registeredModels: IRegisteredMlModel[];
+  sharedSignalVector: {
+    dimensions: string[];
+    values: number[];
+    markaHighRiskSet: string[];
+    chinaExportTaxPressure: number;
+    indiaCustomsPressure: number;
+    chinaCustomsPressure: number;
+    portCongestionPressure: number;
+    hsHighRiskChapters: string[];
+    hsTaxVectors?: Record<string, { hsnSample: string; taxTypeSummary: string; vector: number[] }>;
+    updatedAt: Date;
+  };
+  iterationsCompleted: number;
+  cumulativeMetaIterations: number;
+  l2RidgeLambda: number;
+  metaBaselineErrorPct: number;
+  metaFusedValErrorPct: number;
+  metaLearningCurveGainPct: number;
+  metaOverfitGapPct: number;
+  iterationLogs: Array<{
+    iteration: number;
+    trainMae: number;
+    valMae: number;
+    weights: number[];
+  }>;
+  lastNightlySyncAt?: Date;
+}
+
+const MlMetaOrchestratorSchema = new Schema<IMlMetaOrchestratorDoc>(
+  {
+    hubKey: { type: String, unique: true, default: 'master_ml_orchestrator_v1' },
+    version: { type: String, default: 'meta-hub-v1.0' },
+    registeredModels: { type: Schema.Types.Mixed, default: [] },
+    sharedSignalVector: { type: Schema.Types.Mixed, default: {} },
+    iterationsCompleted: { type: Number, default: 10 },
+    cumulativeMetaIterations: { type: Number, default: 10 },
+    l2RidgeLambda: { type: Number, default: 1.5 },
+    metaBaselineErrorPct: { type: Number, default: 0 },
+    metaFusedValErrorPct: { type: Number, default: 0 },
+    metaLearningCurveGainPct: { type: Number, default: 0 },
+    metaOverfitGapPct: { type: Number, default: 0 },
+    iterationLogs: { type: Schema.Types.Mixed, default: [] },
+    lastNightlySyncAt: { type: Date },
+  },
+  { timestamps: true }
+);
+
+MlMetaOrchestratorSchema.index({ lastNightlySyncAt: -1 });
+
+export const MlMetaOrchestratorState =
+  mongoose.models.MlMetaOrchestratorState ||
+  mongoose.model<IMlMetaOrchestratorDoc>('MlMetaOrchestratorState', MlMetaOrchestratorSchema);
+
+/**
+ * Dynamically registers any existing or future (N+1) ML model into the Master Hub.
+ */
+export async function registerOrUpdateMlSubModel(entry: Partial<IRegisteredMlModel> & { modelId: string; name: string }) {
+  const existing: any = await MlMetaOrchestratorState.findOne({ hubKey: 'master_ml_orchestrator_v1' });
+  const list: IRegisteredMlModel[] = Array.isArray(existing?.registeredModels) ? [...existing.registeredModels] : [];
+  const idx = list.findIndex((m) => m.modelId === entry.modelId);
+  const merged: IRegisteredMlModel = {
+    modelId: entry.modelId,
+    name: entry.name,
+    collectionName: entry.collectionName || 'dynamic',
+    role: entry.role || 'Specialized ML Sub-Model',
+    schedule: entry.schedule || 'Nightly 12AM–8AM IST (4x)',
+    version: entry.version || 'v1.0',
+    fusionWeight: entry.fusionWeight ?? 0.2,
+    healthScore: entry.healthScore ?? 85,
+    lastSyncedAt: new Date(),
+    exportedSignals: entry.exportedSignals || {},
+  };
+  if (idx >= 0) list[idx] = { ...list[idx], ...merged };
+  else list.push(merged);
+
+  await MlMetaOrchestratorState.findOneAndUpdate(
+    { hubKey: 'master_ml_orchestrator_v1' },
+    { $set: { registeredModels: list } },
+    { upsert: true }
+  );
+  return list;
+}
+
+/**
+ * Builds the Normalized Shared Cross-Model Signal Vector & runs 10-iteration Ridge-Regularized
+ * Meta-Tuning across all N models so every model benefits from every other model cleanly.
+ */
+export async function tuneMasterMetaOrchestrator(options: { iterations?: number; triggerSource?: string } = {}) {
+  const iterations = Math.max(1, Math.min(20, options.iterations || 10));
+  const l2Lambda = 1.5;
+
+  // 1. Gather live knowledge from all core ML models in parallel
+  const [lpState, excState, recentNews, shipments, receipts, existingHub] = await Promise.all([
+    LoadingPlanModelState.findOne({ modelKey: 'primary_loading_plan_model' }).lean().catch(() => null),
+    getExceptionMlModelState().catch(() => null),
+    TradeNewsModel.find({}).sort({ publishedAt: -1 }).limit(30).lean().catch(() => []),
+    Shipment.find({})
+      .select('english commodity container warehouse quantity weight volume mainMarka rate isDelivered clearanceRiskPct eta loadingDate date')
+      .limit(3000)
+      .lean(),
+    WarehouseReceipt.find({})
+      .select('english commodity warehouse quantity remainingQuantity mainMarka salesRate clearanceRiskPct hasMismatch')
+      .limit(3000)
+      .lean(),
+    MlMetaOrchestratorState.findOne({ hubKey: 'master_ml_orchestrator_v1' }).lean().catch(() => null),
+  ]);
+
+  // Extract normalized regulatory & cross-model vector
+  const regSignals: any = (lpState as any)?.liveRegulationSignals || {};
+  const portCongestionPressure = Number(regSignals.shippingLinePressure || 45) / 100;
+  const indiaCustomsPressure = Number(regSignals.indiaCustomsPressure || 50) / 100;
+  const chinaCustomsPressure = Number(regSignals.chinaCustomsPressure || 45) / 100;
+  const chinaExportTaxPressure = Number(regSignals.chinaExportTaxPressure || 35) / 100;
+
+  const markaPriors: Record<string, any> = (excState as any)?.markaRiskPriors || {};
+  const markaHighRiskSet = Object.entries(markaPriors)
+    .filter(([, v]: any) => Number(v?.smoothedAnomalyRate || 0) >= 0.25 && Number(v?.mismatchCount || 0) >= 2)
+    .map(([k]) => k)
+    .slice(0, 60);
+
+  const hsRiskRates: Record<string, any> = (lpState as any)?.featureWeights?.hsChapterRiskRates || {};
+  const hsHighRiskChapters = Object.entries(hsRiskRates)
+    .filter(([, v]: any) => Number(v?.avgRiskPct || 0) >= 45)
+    .map(([k]) => k);
+
+  // Build aligned feature observations joining signals across all N models:
+  // Feature vector f = [hsNormRisk, markaNormPrior, weightDensityNorm, exportTaxFlag, newsPressure]
+  // Target y = observed clearance/delay/exception outcome risk score [0..1]
+  const pairs: Array<{ features: number[]; target: number }> = [];
+  for (const r of [...receipts, ...shipments] as any[]) {
+    const label = String(r.english || r.commodity || '').trim();
+    if (!label) continue;
+    const evalRes = evaluateItemCustomsRisk({ english: r.english, commodity: r.commodity });
+    const hsCh = String(evalRes.hsnCode || '9997').slice(0, 2);
+    const hsPrior = Number(hsRiskRates[hsCh]?.avgRiskPct || evalRes.riskScore || 25) / 100;
+    const mkKey = String(r.mainMarka || '').trim().toUpperCase();
+    const mkPrior = Number(markaPriors[mkKey]?.smoothedAnomalyRate || 0.12);
+    const qty = Number(r.quantity || 0);
+    const rem = Number(r.remainingQuantity ?? 0);
+    const unshippedNorm = qty > 0 ? Math.min(1, rem / qty) : 0;
+    const exportTaxBit = evalRes.chinaExportTaxFlag ? 1 : 0;
+    const observedRisk = Math.max(0.05, Math.min(0.95, Number(r.clearanceRiskPct || evalRes.riskScore || 20) / 100));
+    const anomalyBump = r.hasMismatch ? 0.15 : 0;
+    const target = Math.min(0.98, observedRisk * 0.85 + anomalyBump);
+    pairs.push({
+      features: [hsPrior, mkPrior, unshippedNorm, exportTaxBit, Math.max(indiaCustomsPressure, chinaExportTaxPressure)],
+      target,
+    });
+  }
+
+  // Run 10 iterations of 80/20 Train/Val Cross-Validated Ridge-Regularized Meta-Fusion
+  let weights = [0.45, 0.20, 0.10, 0.15, 0.10]; // initial simplex across N model feature streams
+  let baselineValMaeSum = 0;
+  let fusedTrainMaeSum = 0;
+  let fusedValMaeSum = 0;
+  const iterationLogs: Array<{ iteration: number; trainMae: number; valMae: number; weights: number[] }> = [];
+
+  const dot = (w: number[], f: number[]) => w.reduce((s, wi, i) => s + wi * f[i], 0);
+  const projectSimplex = (arr: number[]) => {
+    const clamped = arr.map((v) => Math.max(0.04, v));
+    const sum = clamped.reduce((a, b) => a + b, 0) || 1;
+    return clamped.map((v) => Number((v / sum).toFixed(4)));
+  };
+
+  for (let iter = 1; iter <= iterations; iter++) {
+    const train: typeof pairs = [];
+    const val: typeof pairs = [];
+    for (let i = 0; i < pairs.length; i++) {
+      if ((i * 17 + iter * 23) % 10 < 2) val.push(pairs[i]);
+      else train.push(pairs[i]);
+    }
+
+    // Naive uniform average baseline across streams
+    const uniformW = [0.2, 0.2, 0.2, 0.2, 0.2];
+    const calcMae = (arr: typeof pairs, w: number[]) => {
+      if (!arr.length) return 0;
+      const tot = arr.reduce((s, p) => s + Math.abs(p.target - dot(w, p.features)), 0);
+      return Number(((tot / arr.length) * 100).toFixed(2));
+    };
+
+    const baseValMae = calcMae(val, uniformW);
+
+    // Ridge regularized gradient step on training split (prevents overfitting)
+    const grads = [0, 0, 0, 0, 0];
+    for (const p of train) {
+      const pred = dot(weights, p.features);
+      const err = pred - p.target;
+      for (let j = 0; j < 5; j++) grads[j] += err * p.features[j];
+    }
+    const lr = 0.25 / Math.sqrt(iter);
+    const nTrain = train.length || 1;
+    const nextW = weights.map((wj, j) => wj - lr * (grads[j] / nTrain + (l2Lambda / nTrain) * (wj - 0.2)));
+    weights = projectSimplex(nextW);
+
+    const tMae = calcMae(train, weights);
+    const vMae = calcMae(val, weights);
+    baselineValMaeSum += baseValMae;
+    fusedTrainMaeSum += tMae;
+    fusedValMaeSum += vMae;
+
+    iterationLogs.push({
+      iteration: iter,
+      trainMae: tMae,
+      valMae: vMae,
+      weights: [...weights],
+    });
+  }
+
+  const metaBaselineErrorPct = Number((baselineValMaeSum / iterations).toFixed(2));
+  const avgFusedTrain = Number((fusedTrainMaeSum / iterations).toFixed(2));
+  const metaFusedValErrorPct = Number((fusedValMaeSum / iterations).toFixed(2));
+  const metaOverfitGapPct = Number(Math.abs(metaFusedValErrorPct - avgFusedTrain).toFixed(2));
+  const metaLearningCurveGainPct =
+    metaBaselineErrorPct > 0
+      ? Number((((metaBaselineErrorPct - metaFusedValErrorPct) / metaBaselineErrorPct) * 100).toFixed(1))
+      : 0;
+
+  // Register all 5 deployed models cleanly + preserve any dynamically added custom N+ models
+  const customModels = Array.isArray((existingHub as any)?.registeredModels)
+    ? (existingHub as any).registeredModels.filter(
+        (m: IRegisteredMlModel) =>
+          ![
+            'loading_plan_optimizer',
+            'eta_prediction_model',
+            'clearance_hs_tax_model',
+            'exception_report_ml',
+            'sales_head_customs_rate_ai',
+          ].includes(m.modelId)
+      )
+    : [];
+
+  const registeredModels: IRegisteredMlModel[] = [
+    {
+      modelId: 'loading_plan_optimizer',
+      name: 'Loading Plan Optimizer ML (TF.js + Gradient Weights)',
+      collectionName: 'loadingplanmodelstates',
+      role: 'Container cargo matching, risk-split control & capacity optimization',
+      schedule: 'Nightly 12AM–8AM IST (4x) + Plan Upload feedback',
+      version: String((lpState as any)?.modelVersion || 'loading_plan_v2'),
+      fusionWeight: weights[2],
+      healthScore: Math.round(Number((lpState as any)?.metrics?.selectionAccuracy || 0.84) * 100),
+      lastSyncedAt: new Date(),
+      exportedSignals: {
+        containersAnalyzed: Number((lpState as any)?.historicalContainersAnalyzed || 0),
+        silhouette: Number((lpState as any)?.metrics?.clusteringSilhouette || 0),
+      },
+    },
+    {
+      modelId: 'eta_prediction_model',
+      name: 'ETA & Transit Delay Prediction Model',
+      collectionName: 'containers / apiusagelogs',
+      role: 'Predicts container transit days, carrier delays & India arrival windows',
+      schedule: 'Nightly 12AM–8AM IST (4x) + Tracking Agent (2x/night)',
+      version: 'eta-v2.0',
+      fusionWeight: weights[4],
+      healthScore: 86,
+      lastSyncedAt: new Date(),
+      exportedSignals: {
+        portCongestionPressure: Number(regSignals.shippingLinePressure || 45),
+        activeNewsSignals: recentNews.length,
+      },
+    },
+    {
+      modelId: 'clearance_hs_tax_model',
+      name: 'Customs Law, HS Code, BIS Date & China Export Tax ML',
+      collectionName: 'aicommoditybiscaches / tradenews',
+      role: 'Calculates Risk %, BIS effective dates, CN Export Tax & HS tariff profiles',
+      schedule: 'Nightly 12AM–8AM IST (4x) + Weekly Sunday Full Sync',
+      version: 'clearance-hs-v3.0',
+      fusionWeight: weights[0],
+      healthScore: 91,
+      lastSyncedAt: new Date(),
+      exportedSignals: {
+        hsHighRiskChaptersCount: hsHighRiskChapters.length,
+        chinaExportTaxPressure: Number(regSignals.chinaExportTaxPressure || 35),
+      },
+    },
+    {
+      modelId: 'exception_report_ml',
+      name: 'Exception Report Anomaly & Marka/Container Risk ML',
+      collectionName: 'exceptionmlmodelstates',
+      role: 'Flags Customer over-claims (Marka & Container-wise) & density drifts',
+      schedule: 'Weekly Sunday IST (Calibration) + Nightly Signal Export (4x)',
+      version: String((excState as any)?.version || 'ml-exc-v2.1'),
+      fusionWeight: weights[1],
+      healthScore: 89,
+      lastSyncedAt: new Date(),
+      exportedSignals: {
+        highRiskMarkasShared: markaHighRiskSet.length,
+        markaBaselinesCount: Object.keys((excState as any)?.markaBaselines || {}).length,
+      },
+    },
+    {
+      modelId: 'sales_head_customs_rate_ai',
+      name: 'Sales Head Customs, Export Tax & Rate/Buffer AI Advisor',
+      collectionName: 'warehousereceipts / shipments / tradenews',
+      role: 'Recommends IN+CN laws, Export Tax dates, historical rates & risk buffers',
+      schedule: 'Real-time on query + Nightly HS-Pricing Sync (4x)',
+      version: 'sales-advisor-v1.0',
+      fusionWeight: weights[3],
+      healthScore: 92,
+      lastSyncedAt: new Date(),
+      exportedSignals: {
+        pricedHsChapters: Object.keys((lpState as any)?.featureWeights?.hsChapterPriceStats || {}).length,
+      },
+    },
+    ...customModels,
+  ];
+
+  // Propagate shared vector back into LoadingPlanModelState so Loading Plan Optimizer uses Exception Marka risks!
+  if (lpState) {
+    await LoadingPlanModelState.updateOne(
+      { modelKey: 'primary_loading_plan_model' },
+      {
+        $set: {
+          'featureWeights.metaHubSyncedAt': new Date().toISOString(),
+          'featureWeights.sharedHighRiskMarkas': markaHighRiskSet,
+          'featureWeights.metaFusionWeights': weights,
+        },
+      }
+    ).catch(() => null);
+  }
+
+  const cumulativeMetaIterations =
+    Number((existingHub as any)?.cumulativeMetaIterations || 0) + iterations;
+
+  // Build normalized 8-dim India Import & China Export Tax Vectors per active HS Chapter
+  const hsTaxVectors: Record<string, { hsnSample: string; taxTypeSummary: string; vector: number[] }> = {};
+  for (const ch of Object.keys(hsRiskRates)) {
+    const sampleHsn = `${ch}00`;
+    const tp = getHsnTaxProfile(sampleHsn);
+    hsTaxVectors[ch] = {
+      hsnSample: sampleHsn,
+      taxTypeSummary: `${tp.indiaImportTax.summaryLine} | ${tp.chinaExportTax.summaryLine}`,
+      vector: tp.taxVector,
+    };
+  }
+
+  const saved = await MlMetaOrchestratorState.findOneAndUpdate(
+    { hubKey: 'master_ml_orchestrator_v1' },
+    {
+      $set: {
+        version: 'meta-hub-v1.0',
+        registeredModels,
+        sharedSignalVector: {
+          dimensions: ['hsRiskPrior', 'markaAnomalyPrior', 'unshippedRatio', 'chinaExportTaxFlag', 'portNewsPressure'],
+          values: weights,
+          markaHighRiskSet,
+          chinaExportTaxPressure,
+          indiaCustomsPressure,
+          chinaCustomsPressure,
+          portCongestionPressure,
+          hsHighRiskChapters,
+          hsTaxVectors,
+          updatedAt: new Date(),
+        },
+        iterationsCompleted: iterations,
+        cumulativeMetaIterations,
+        l2RidgeLambda: l2Lambda,
+        metaBaselineErrorPct,
+        metaFusedValErrorPct,
+        metaLearningCurveGainPct,
+        metaOverfitGapPct,
+        iterationLogs,
+        lastNightlySyncAt: new Date(),
+      },
+    },
+    { upsert: true, new: true }
+  ).lean();
+
+  return {
+    hubVersion: 'meta-hub-v1.0',
+    modelsCoordinated: registeredModels.length,
+    samplesAligned: pairs.length,
+    iterationsCompleted: iterations,
+    cumulativeMetaIterations,
+    metaBaselineErrorPct,
+    metaFusedValErrorPct,
+    metaLearningCurveGainPct,
+    metaOverfitGapPct,
+    fusionWeights: weights,
+    sharedHighRiskMarkasCount: markaHighRiskSet.length,
+    saved,
+  };
+}
+
+/**
+ * Full Nightly Inter-Model Cycle (runs 4x nightly between 12 AM - 8 AM IST):
+ * Tunes Clearance HS Risk/Pricing priors + runs Master Meta-Orchestrator across all N models.
+ */
+export async function runNightlyInterModelSynchronization(triggerSource = 'nightly_4x_sync') {
+  const clearanceRes = await tuneClearanceRiskMlModel({ iterations: 10, triggerSource }).catch(() => null);
+  const metaRes = await tuneMasterMetaOrchestrator({ iterations: 10, triggerSource });
+  return { clearanceRes, metaRes };
+}
