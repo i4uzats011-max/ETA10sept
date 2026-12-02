@@ -642,6 +642,8 @@ export default function SalesPortalPage() {
       'Rate': r.rate || '',
       'Sales Person': r.salesPerson || '',
       'Clearance Risk %': r.clearanceRiskPct !== undefined ? `${r.clearanceRiskPct}%` : '',
+      'BIS Status': r.bisRequired ? 'BIS Required' : 'No BIS',
+      'Movement Status': r.clearanceMovementStatus || 'Movement Allowed',
       'Sales Remarks': r.salesRemarks || '',
       'Remarks Lock': r.salesRemarksLockedBySalesHead ? 'Locked by Sales Head' : 'ML Live Auto',
       'Sales Status': r.salesStatus || 'Normal',
@@ -2137,12 +2139,40 @@ export default function SalesPortalPage() {
                               <label className="text-[11px] font-bold text-slate-700 shrink-0">
                                 Remarks 💬:
                               </label>
-                              <div className="flex items-center gap-1 text-[10px]">
+                              <div className="flex flex-wrap items-center gap-1 text-[10px]">
                                 {row.clearanceRiskPct !== undefined && (
-                                  <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 font-mono font-bold">
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded font-mono font-black ${
+                                      Number(row.clearanceRiskPct ?? 0) >= 70
+                                        ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                                        : Number(row.clearanceRiskPct ?? 0) >= 35
+                                        ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                                        : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                    }`}
+                                  >
                                     Risk {row.clearanceRiskPct}%
                                   </span>
                                 )}
+                                <span
+                                  className={`px-1.5 py-0.5 rounded font-bold border ${
+                                    row.bisRequired
+                                      ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                      : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                  }`}
+                                >
+                                  {row.bisRequired ? 'BIS Required' : 'No BIS'}
+                                </span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded font-bold border ${
+                                    row.clearanceMovementStatus === 'Movement Not Allowed'
+                                      ? 'bg-rose-600 text-white border-rose-700'
+                                      : row.clearanceMovementStatus === 'Movement Restricted'
+                                      ? 'bg-orange-100 text-orange-900 border-orange-300'
+                                      : 'bg-emerald-600 text-white border-emerald-700'
+                                  }`}
+                                >
+                                  {row.clearanceMovementStatus || 'Movement Allowed'}
+                                </span>
                                 <span
                                   className={`px-1.5 py-0.5 rounded font-bold ${
                                     row.salesRemarksLockedBySalesHead ? 'bg-slate-800 text-white' : 'bg-indigo-50 text-indigo-700'
@@ -2155,7 +2185,7 @@ export default function SalesPortalPage() {
                             {isSalesHeadOrDev ? (
                               <div className="flex items-start space-x-1">
                                 <textarea
-                                  rows={2}
+                                  rows={5}
                                   value={sheetEdits[row.receipt]?.remarks !== undefined ? sheetEdits[row.receipt].remarks : (row.salesRemarks || '')}
                                   onChange={(e) => handleSheetRemarksChange(row.receipt, row.warehouse, e.target.value)}
                                   onBlur={(e) => {
@@ -2285,7 +2315,7 @@ export default function SalesPortalPage() {
                         <th className="py-2.5 px-3 border-r border-emerald-800 bg-[#0d452b] min-w-[140px]">
                           Sales Person 👤
                         </th>
-                        <th className="py-2.5 px-3 border-r border-emerald-800 bg-[#0d452b] min-w-[340px]">
+                        <th className="py-2.5 px-3 border-r border-emerald-800 bg-[#0d452b] min-w-[390px]">
                           Remarks (Sales Head • BIS &amp; Risk %) 💬
                         </th>
                         <th className="py-2.5 px-3 border-r border-emerald-800 text-center">Status</th>
@@ -2499,22 +2529,44 @@ export default function SalesPortalPage() {
                               )}
                             </td>
 
-                            {/* REMARKS (Auto-filled Simple English Clearance Risk % + Reasons + India-China BIS rules; Locked once edited by Sales Head) */}
-                            <td className="py-1.5 px-2 border-r border-slate-200 relative align-top min-w-[340px]">
+                            {/* REMARKS (Auto-filled Point-by-Point Weighted Clearance Risk % + Reasons + India-China BIS rules; Locked once edited by Sales Head) */}
+                            <td className="py-1.5 px-2 border-r border-slate-200 relative align-top min-w-[390px]">
                               {isSalesHeadOrDev ? (
                                 <div className="space-y-1">
-                                  <div className="flex items-center justify-between gap-1.5 text-[10px]">
-                                    <span
-                                      className={`px-1.5 py-0.5 rounded font-mono font-black ${
-                                        Number(row.clearanceRiskPct ?? 0) >= 70
-                                          ? 'bg-rose-100 text-rose-800'
-                                          : Number(row.clearanceRiskPct ?? 0) >= 40
-                                          ? 'bg-amber-100 text-amber-800'
-                                          : 'bg-emerald-100 text-emerald-800'
-                                      }`}
-                                    >
-                                      {row.clearanceRiskPct !== undefined ? `Risk ${row.clearanceRiskPct}%` : 'Auto Risk'}
-                                    </span>
+                                  <div className="flex items-center justify-between flex-wrap gap-1 text-[10px]">
+                                    <div className="flex items-center flex-wrap gap-1">
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded font-mono font-black border ${
+                                          Number(row.clearanceRiskPct ?? 0) >= 70
+                                            ? 'bg-rose-100 text-rose-800 border-rose-300'
+                                            : Number(row.clearanceRiskPct ?? 0) >= 35
+                                            ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                            : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                        }`}
+                                      >
+                                        {row.clearanceRiskPct !== undefined ? `Risk ${row.clearanceRiskPct}%` : 'Auto Risk'}
+                                      </span>
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded font-bold border ${
+                                          row.bisRequired
+                                            ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                            : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                        }`}
+                                      >
+                                        {row.bisRequired ? 'BIS Required' : 'No BIS'}
+                                      </span>
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded font-bold border ${
+                                          row.clearanceMovementStatus === 'Movement Not Allowed'
+                                            ? 'bg-rose-600 text-white border-rose-700'
+                                            : row.clearanceMovementStatus === 'Movement Restricted'
+                                            ? 'bg-orange-100 text-orange-900 border-orange-300'
+                                            : 'bg-emerald-600 text-white border-emerald-700'
+                                        }`}
+                                      >
+                                        {row.clearanceMovementStatus || 'Movement Allowed'}
+                                      </span>
+                                    </div>
                                     <span
                                       className={`px-1.5 py-0.5 rounded font-bold ${
                                         row.salesRemarksLockedBySalesHead
@@ -2524,7 +2576,7 @@ export default function SalesPortalPage() {
                                       title={
                                         row.salesRemarksLockedBySalesHead
                                           ? 'Manually edited by Sales Head — ML will NEVER overwrite and uses this for predictions'
-                                          : 'ML Auto-generated simple English clearance rule (will lock once you edit)'
+                                          : 'ML Auto-generated point-by-point clearance rule (locks once edited)'
                                       }
                                     >
                                       {row.salesRemarksLockedBySalesHead ? '🔒 Sales Head Edited' : '✨ ML Live Auto'}
@@ -2532,7 +2584,7 @@ export default function SalesPortalPage() {
                                   </div>
                                   <div className="flex items-start space-x-1">
                                     <textarea
-                                      rows={2}
+                                      rows={5}
                                       value={sheetEdits[row.receipt]?.remarks !== undefined ? sheetEdits[row.receipt].remarks : (row.salesRemarks || '')}
                                       onChange={(e) => handleSheetRemarksChange(row.receipt, row.warehouse, e.target.value)}
                                       onBlur={(e) => {

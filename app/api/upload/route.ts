@@ -635,6 +635,8 @@ export async function POST(req: NextRequest) {
           doc.salesRemarksUpdatedAt = nowAuto;
           doc.salesRemarksUpdatedBy = 'auto_ml_customs';
           doc.clearanceRiskPct = comp.riskPct;
+          doc.bisRequired = comp.bisRequired;
+          doc.clearanceMovementStatus = comp.movementStatus;
         }
         await WarehouseReceipt.bulkWrite(whBulkOps);
         // Async index to Typesense

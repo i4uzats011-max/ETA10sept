@@ -743,6 +743,8 @@ export async function POST(req: NextRequest) {
       salesRemarksUpdatedAt: new Date(),
       salesRemarksUpdatedBy: (rest as any).salesRemarks ? 'manual' : 'auto_ml_customs',
       clearanceRiskPct: compRemark.riskPct,
+      bisRequired: compRemark.bisRequired,
+      clearanceMovementStatus: compRemark.movementStatus,
       uploadedAt: new Date(),
       ...rest,
     });

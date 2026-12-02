@@ -16,6 +16,7 @@ import {
 import { fetchAndStoreTradeNews } from '@/lib/tradeNewsService';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 // GET: Fetch sales records on-demand with multi-select (NO EAGER LOADING)
 export async function GET(req: NextRequest) {
@@ -141,6 +142,15 @@ export async function GET(req: NextRequest) {
 
         let finalRemark = existingRemark;
         let finalRiskPct = Number(s.clearanceRiskPct ?? wh.clearanceRiskPct ?? 0) || undefined;
+        let finalBisRequired: boolean = Boolean(s.bisRequired ?? wh.bisRequired ?? /BIS Required/i.test(existingRemark));
+        let finalMovementStatus: string =
+          s.clearanceMovementStatus ||
+          wh.clearanceMovementStatus ||
+          (/Movement Not Allowed/i.test(existingRemark)
+            ? 'Movement Not Allowed'
+            : /Movement Restricted/i.test(existingRemark)
+            ? 'Movement Restricted'
+            : 'Movement Allowed');
         if (shouldAutoCompute) {
           const comp = buildSimpleEnglishClearanceRemark(
             {
@@ -157,7 +167,9 @@ export async function GET(req: NextRequest) {
           );
           finalRemark = comp.remark;
           finalRiskPct = comp.riskPct;
-          if (!s.salesRemarks || s.salesRemarks !== comp.remark) {
+          finalBisRequired = comp.bisRequired;
+          finalMovementStatus = comp.movementStatus;
+          if (!s.salesRemarks || s.salesRemarks !== comp.remark || !s.clearanceMovementStatus) {
             autoSaveShOps.push({
               updateOne: {
                 filter: { _id: s._id },
@@ -167,6 +179,8 @@ export async function GET(req: NextRequest) {
                     salesRemarksUpdatedAt: nowAuto,
                     salesRemarksUpdatedBy: 'auto_ml_customs',
                     clearanceRiskPct: comp.riskPct,
+                    bisRequired: comp.bisRequired,
+                    clearanceMovementStatus: comp.movementStatus,
                   },
                 },
               },
@@ -197,6 +211,8 @@ export async function GET(req: NextRequest) {
           salesRemarksUpdatedBy: shouldAutoCompute ? 'auto_ml_customs' : (s.salesRemarksUpdatedBy || wh.salesRemarksUpdatedBy || ''),
           salesRemarksLockedBySalesHead: isLockedBySalesHead,
           clearanceRiskPct: finalRiskPct,
+          bisRequired: finalBisRequired,
+          clearanceMovementStatus: finalMovementStatus,
           salesStatus: s.salesStatus || wh.salesStatus || 'Normal',
           holdReason: s.holdReason || wh.holdReason || '',
           salesDiscrepancy: s.salesDiscrepancy || wh.salesDiscrepancy || null,
@@ -286,6 +302,14 @@ export async function GET(req: NextRequest) {
 
         let finalRemark = existingRemark;
         let finalRiskPct = Number(r.clearanceRiskPct ?? 0) || undefined;
+        let finalBisRequired: boolean = Boolean(r.bisRequired ?? /BIS Required/i.test(existingRemark));
+        let finalMovementStatus: string =
+          r.clearanceMovementStatus ||
+          (/Movement Not Allowed/i.test(existingRemark)
+            ? 'Movement Not Allowed'
+            : /Movement Restricted/i.test(existingRemark)
+            ? 'Movement Restricted'
+            : 'Movement Allowed');
         if (shouldAutoCompute) {
           const comp = buildSimpleEnglishClearanceRemark(r, {
             isLoaded: isRowLoaded,
@@ -295,7 +319,9 @@ export async function GET(req: NextRequest) {
           });
           finalRemark = comp.remark;
           finalRiskPct = comp.riskPct;
-          if (!r.salesRemarks || r.salesRemarks !== comp.remark) {
+          finalBisRequired = comp.bisRequired;
+          finalMovementStatus = comp.movementStatus;
+          if (!r.salesRemarks || r.salesRemarks !== comp.remark || !r.clearanceMovementStatus) {
             autoSaveWhOps.push({
               updateOne: {
                 filter: { _id: r._id },
@@ -305,6 +331,8 @@ export async function GET(req: NextRequest) {
                     salesRemarksUpdatedAt: nowAuto,
                     salesRemarksUpdatedBy: 'auto_ml_customs',
                     clearanceRiskPct: comp.riskPct,
+                    bisRequired: comp.bisRequired,
+                    clearanceMovementStatus: comp.movementStatus,
                   },
                 },
               },
@@ -335,6 +363,8 @@ export async function GET(req: NextRequest) {
           salesRemarksUpdatedBy: shouldAutoCompute ? 'auto_ml_customs' : (r.salesRemarksUpdatedBy || ''),
           salesRemarksLockedBySalesHead: isLockedBySalesHead,
           clearanceRiskPct: finalRiskPct,
+          bisRequired: finalBisRequired,
+          clearanceMovementStatus: finalMovementStatus,
           salesStatus: r.salesStatus || 'Normal',
           holdReason: r.holdReason || '',
           salesDiscrepancy: r.salesDiscrepancy || null,
