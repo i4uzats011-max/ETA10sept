@@ -119,8 +119,8 @@ export async function GET(req: NextRequest) {
       return NextResponse.json(operationsContainersCache.payload);
     }
 
-    // Fetch containers, shipment aggregates & warehouse receipt metadata in parallel to cut Vercel cold-start latency
-    const [storedContainers, distinctShipmentContainers, whReceiptMetaDocs] = await Promise.all([
+    // Fetch containers & lightweight shipment aggregates in parallel (using pre-computed ML risk fields for sub-3s SLA)
+    const [storedContainers, distinctShipmentContainers] = await Promise.all([
       Container.find({})
         .select('-jsonCargoData -apiCallHistory')
         .sort({ container: 1 })
@@ -136,22 +136,15 @@ export async function GET(req: NextRequest) {
             _id: '$container',
             items: {
               $push: {
-                receipt: '$receipt',
                 quantity: '$quantity',
                 weight: '$weight',
                 volume: '$volume',
+                clearanceRiskPct: '$clearanceRiskPct',
+                bisRequired: '$bisRequired',
                 commodity: '$commodity',
                 english: '$english',
-                chinese: '$chinese',
-                party: '$party',
-                type: '$type',
                 warehouse: '$warehouse',
-                remarks: '$remarks',
-                notes: '$notes',
-                salesRemarks: '$salesRemarks',
-                packaging: '$packaging',
-                mainMarka: '$mainMarka',
-                subMarka: '$subMarka',
+                type: '$type',
                 isLabblerGoods: '$isLabblerGoods',
               },
             },
@@ -171,22 +164,11 @@ export async function GET(req: NextRequest) {
         },
         { $sort: { _id: 1 } },
       ]),
-      WarehouseReceipt.find(
-        {},
-        { receipt: 1, type: 1, remarks: 1, salesRemarks: 1, notes: 1, isLabblerGoods: 1 }
-      ).lean() as Promise<any[]>,
     ]);
 
     const containerMap = new Map<string, any>();
     for (const c of storedContainers as any[]) {
       containerMap.set(c.container.toUpperCase(), c);
-    }
-
-    const whMetaMap = new Map<string, any>();
-    for (const w of whReceiptMetaDocs as any[]) {
-      if (w.receipt) {
-        whMetaMap.set(String(w.receipt).toLowerCase().trim(), w);
-      }
     }
 
     for (const sc of distinctShipmentContainers) {
@@ -210,43 +192,40 @@ export async function GET(req: NextRequest) {
           weight += w;
           volume += v;
 
-          const whMeta = it.receipt ? whMetaMap.get(String(it.receipt).toLowerCase().trim()) : null;
-          const ev = evaluateItemCustomsRisk({
-            commodity: it.commodity,
-            english: it.english,
-            chinese: it.chinese,
-            packaging: it.packaging,
-            mainMarka: it.mainMarka,
-            subMarka: it.subMarka,
-            party: it.party,
-            warehouse: it.warehouse,
-            type: it.type || whMeta?.type,
-            remarks: it.remarks || whMeta?.remarks,
-            notes: it.notes || whMeta?.notes,
-            salesRemarks: it.salesRemarks || whMeta?.salesRemarks,
-            isLabblerGoods: Boolean(it.isLabblerGoods || whMeta?.isLabblerGoods),
-            quantity: q,
-            weight: w,
-            volume: v,
-          });
+          let scoreNum = typeof it.clearanceRiskPct === 'number' ? it.clearanceRiskPct : NaN;
+          let bisReq = typeof it.bisRequired === 'boolean' ? it.bisRequired : false;
+
+          if (!Number.isFinite(scoreNum)) {
+            const ev = evaluateItemCustomsRisk({
+              commodity: it.commodity,
+              english: it.english,
+              warehouse: it.warehouse,
+              type: it.type,
+              isLabblerGoods: Boolean(it.isLabblerGoods),
+              quantity: q,
+              weight: w,
+              volume: v,
+            });
+            scoreNum = ev.riskScore;
+            bisReq =
+              ev.itemCategory.endsWith('_BIS') ||
+              ev.itemCategory === 'BATTERY_POWER' ||
+              /\bBIS\b|QCO|IS-\d+/i.test(ev.indiaCustomsRule);
+          }
 
           totalItems += 1;
-          riskScoreSum += ev.riskScore;
-          if (ev.riskLevel === 'CRITICAL') {
+          riskScoreSum += scoreNum;
+          if (scoreNum >= 75) {
             veryRiskyCount += 1;
-          } else if (ev.riskLevel === 'HIGH') {
+          } else if (scoreNum >= 55) {
             riskyCount += 1;
-          } else if (ev.riskLevel === 'MEDIUM') {
+          } else if (scoreNum >= 29) {
             moderateCount += 1;
           } else {
             safeCount += 1;
           }
 
-          if (
-            ev.itemCategory.endsWith('_BIS') ||
-            ev.itemCategory === 'BATTERY_POWER' ||
-            /\bBIS\b|QCO|IS-\d+/i.test(ev.indiaCustomsRule)
-          ) {
+          if (bisReq) {
             bisRequiredCount += 1;
           }
         }

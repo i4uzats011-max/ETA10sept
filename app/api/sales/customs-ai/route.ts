@@ -302,7 +302,7 @@ Rules:
           maxTokens: 900,
           actionContext: 'sales_head_customs_advisor',
         }),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 9000)),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 4500)),
       ]);
       if (promptRes && promptRes.text) {
         aiResponse = promptRes.text.trim();
