@@ -2,19 +2,19 @@
   "crons": [
     {
       "path": "/api/cron/news-sync",
-      "schedule": "30 18 * * *"
+      "schedule": "30 18 * * 6"
     },
     {
       "path": "/api/cron/china-sync",
-      "schedule": "0 1 * * *"
+      "schedule": "30 4 * * *"
     },
     {
       "path": "/api/cron/tracking-agent",
-      "schedule": "30 22 * * *"
+      "schedule": "30 16 * * *"
     },
     {
       "path": "/api/cron/ml-retrain",
-      "schedule": "15 2 * * *"
+      "schedule": "30 17 * * *"
     }
   ]
 }

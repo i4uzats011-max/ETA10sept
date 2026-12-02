@@ -6,6 +6,7 @@ import { connectToDatabase } from '@/lib/mongodb';
 import { isAdminAuthenticated } from '@/lib/auth';
 import { detectFeatureDriftAndAutoRetrain, getOrInitModelState } from '@/lib/loadingPlanMlEngine';
 import { fetchAndStoreTradeNews } from '@/lib/tradeNewsService';
+import { checkMlAutoTuneSchedule } from '@/lib/schedulePolicy';
 import LoadingPlanModelState from '@/models/LoadingPlanModelState';
 import ApiUsageLog from '@/models/ApiUsageLog';
 import { processPendingCustomerQueriesIfDue } from '@/lib/queryAutoResponder';
@@ -42,6 +43,19 @@ async function handleMlDriftAndRetrain(req: NextRequest) {
   const startedAt = Date.now();
   try {
     await connectToDatabase();
+    const forceParam = req.nextUrl?.searchParams?.get('force') === '1';
+    const schedule = await checkMlAutoTuneSchedule({ bypass: isAdmin && forceParam });
+    if (!schedule.allowed) {
+      return NextResponse.json({
+        success: true,
+        skipped: true,
+        reason: schedule.reason,
+        istTime: schedule.clock.istHHMM,
+        window: '10:00 PM – 08:00 AM IST (every 30 mins)',
+        durationMs: Date.now() - startedAt,
+      });
+    }
+
     const newsRes = await Promise.race([
       fetchAndStoreTradeNews().catch(() => null),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
@@ -52,15 +66,14 @@ async function handleMlDriftAndRetrain(req: NextRequest) {
         { $set: { liveRegulationSignals: newsRes.liveRegulationSummary } }
       ).catch(() => null);
     }
-    const forceParam = req.nextUrl?.searchParams?.get('force') === '1';
     const driftStatus: any = await Promise.race([
       detectFeatureDriftAndAutoRetrain({
         autoRetrainIfNeeded: true,
         forceRetrain: forceParam,
-        triggerSource: forceParam ? 'scheduled_15m_cron' : 'scheduled_cron',
+        triggerSource: forceParam ? 'scheduled_30m_night_cron' : 'scheduled_cron',
       }),
       new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('ML 15m retrain exceeded 42s serverless time budget')), 42000)
+        setTimeout(() => reject(new Error('ML 30m night retrain exceeded 42s serverless time budget')), 42000)
       ),
     ]);
 

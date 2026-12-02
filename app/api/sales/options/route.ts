@@ -7,6 +7,9 @@ import { isSalesPersonOrHeadAuthenticated, isOperationsHeadAuthenticated } from 
 
 export const dynamic = 'force-dynamic';
 
+let salesOptionsCache: { key: string; data: any; cachedAt: number } | null = null;
+const OPTIONS_CACHE_TTL_MS = 60_000;
+
 export async function GET(req: NextRequest) {
   if (!isSalesPersonOrHeadAuthenticated(req) && !isOperationsHeadAuthenticated(req)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -16,42 +19,44 @@ export async function GET(req: NextRequest) {
     await connectToDatabase();
     const { searchParams } = new URL(req.url);
     const selectedWarehouse = searchParams.get('warehouse')?.trim();
+    const forceRefresh = searchParams.get('refresh') === '1';
+    const cacheKey = selectedWarehouse || 'ALL';
 
-    // 1. Fetch available warehouses
-    const rawWarehouses = await WarehouseReceipt.distinct('warehouse');
-    const warehouses = (rawWarehouses || [])
-      .filter((w: any) => typeof w === 'string' && w.trim().length > 0)
-      .sort();
+    if (!forceRefresh && salesOptionsCache && salesOptionsCache.key === cacheKey && Date.now() - salesOptionsCache.cachedAt < OPTIONS_CACHE_TTL_MS) {
+      return NextResponse.json(salesOptionsCache.data);
+    }
 
-    // 2. Fetch distinct dates for selected warehouse (or all warehouses if none selected)
     const dateQuery: Record<string, any> = {};
     if (selectedWarehouse && selectedWarehouse !== 'ALL') {
       dateQuery.warehouse = new RegExp(`^${selectedWarehouse.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
     }
-    const rawDates = await WarehouseReceipt.distinct('date', dateQuery);
+
+    // Run all 5 metadata queries in parallel
+    const [rawWarehouses, rawDates, containers, rawMarkas, salesTeam] = await Promise.all([
+      WarehouseReceipt.distinct('warehouse'),
+      WarehouseReceipt.distinct('date', dateQuery),
+      Container.find({})
+        .select('container containerNumber loadingDate warehouse planStatus status totalQuantity totalVolume totalWeight destinationDate eta shippedTo shippedFrom portDate rawEta etaUpdatedAt updatedAt')
+        .sort({ createdAt: -1 })
+        .limit(300)
+        .lean(),
+      WarehouseReceipt.distinct('mainMarka'),
+      User.find({ role: 'sales_person', isActive: true }).select('username name phone').lean(),
+    ]);
+
+    const warehouses = (rawWarehouses || [])
+      .filter((w: any) => typeof w === 'string' && w.trim().length > 0)
+      .sort();
+
     const dates = (rawDates || [])
       .filter((d: any) => typeof d === 'string' && d.trim().length > 0)
-      .sort((a: string, b: string) => b.localeCompare(a)); // Newest first
+      .sort((a: string, b: string) => b.localeCompare(a));
 
-    // 3. Fetch available containers / loading plans with full logistics metadata
-    const containers = await Container.find({})
-      .select('container containerNumber loadingDate warehouse planStatus status totalQuantity totalVolume totalWeight destinationDate eta shippedTo shippedFrom portDate rawEta etaUpdatedAt updatedAt lastApiSync')
-      .sort({ createdAt: -1 })
-      .limit(300)
-      .lean();
-
-    // 4. Fetch distinct markas for fast search suggestions
-    const rawMarkas = await WarehouseReceipt.distinct('mainMarka');
     const markas = (rawMarkas || [])
       .filter((m: any) => typeof m === 'string' && m.trim().length > 0)
       .sort();
 
-    // 5. Fetch sales team members for dropdown
-    const salesTeam = await User.find({ role: 'sales_person', isActive: true })
-      .select('username name phone')
-      .lean();
-
-    return NextResponse.json({
+    const payload = {
       success: true,
       warehouses: warehouses.length > 0 ? warehouses : ['Guangzhou', 'Yiwu', 'Ningbo', 'Shenzhen', 'Foshan'],
       dates,
@@ -79,7 +84,10 @@ export async function GET(req: NextRequest) {
         name: u.name || u.username,
         phone: u.phone || '',
       })),
-    });
+    };
+
+    salesOptionsCache = { key: cacheKey, data: payload, cachedAt: Date.now() };
+    return NextResponse.json(payload);
   } catch (error: any) {
     console.error('Error fetching sales options:', error);
     return NextResponse.json({ error: error?.message || 'Server error' }, { status: 500 });

@@ -36,6 +36,16 @@ export const GENERIC_MARKA_WORDS = new Set([
   'CARGO', 'LOGISTICS', 'INTERNATIONAL', 'INDIA', 'CHINA', 'WAREHOUSE'
 ]);
 
+export function normalizeWhGroupCode(raw?: string): string {
+  const clean = String(raw || '').toUpperCase().trim();
+  const compact = clean.replace(/[^A-Z0-9]/g, '');
+  if (!clean) return '';
+  if (clean === 'GZ' || clean === 'RS-21' || compact === 'RS21' || clean.includes('GUANGZHOU')) return 'RS-21';
+  if (clean === 'YW-55' || compact === 'YW55') return 'YW-55';
+  if (clean === 'YW' || clean === 'AS-14' || compact === 'AS14' || clean.includes('YIWU')) return 'AS-14';
+  return clean;
+}
+
 /**
  * Normalizes shipping mark string for resilient comparison.
  */
@@ -127,12 +137,8 @@ export function pickTargetWarehouseReceipt(
   // Filter pool by warehouse if warehouse was explicitly specified
   let candidatePool = whList;
   if (entryWh) {
-    const normEntryWh = (entryWh === 'GZ' || entryWh === 'RS-21') ? 'RS-21' : (entryWh === 'YW' || entryWh === 'AS-14') ? 'AS-14' : entryWh;
-    candidatePool = whList.filter(w => {
-      const wWh = (w.warehouse || '').toUpperCase().trim();
-      const normW = (wWh === 'GZ' || wWh === 'RS-21') ? 'RS-21' : (wWh === 'YW' || wWh === 'AS-14') ? 'AS-14' : wWh;
-      return normW === normEntryWh;
-    });
+    const normEntryWh = normalizeWhGroupCode(entryWh);
+    candidatePool = whList.filter((w) => normalizeWhGroupCode(w.warehouse) === normEntryWh);
     // If an explicit warehouse was requested (e.g. RS-21 / GZ), but whList has none for that warehouse,
     // we MUST NOT blindly fall back to another warehouse (Rule 1: Never cross warehouses).
     if (candidatePool.length === 0) return null;
@@ -489,10 +495,10 @@ export async function resolveLiveReceiptsForTrackingDoc(
     // NEVER SHOW OTHER WAREHOUSE SAME RECEIPT NO.
     let rShipments: any[] = allShipmentsForReceipt.filter((s: any) => {
       const sWh = (s.warehouse || '').toUpperCase().trim();
-      // 1. Strict Warehouse match: RS-21 (GZ) and AS-14 (YW) never mix - NEVER show other warehouse
-      if (targetWarehouse) {
-        const normTarget = (targetWarehouse === 'GZ' || targetWarehouse === 'RS-21') ? 'RS-21' : (targetWarehouse === 'YW' || targetWarehouse === 'AS-14') ? 'AS-14' : targetWarehouse;
-        const normSWh = (sWh === 'GZ' || sWh === 'RS-21') ? 'RS-21' : (sWh === 'YW' || sWh === 'AS-14') ? 'AS-14' : sWh;
+      const normTarget = targetWarehouse ? normalizeWhGroupCode(targetWarehouse) : '';
+      const normSWh = normalizeWhGroupCode(sWh);
+      // 1. Strict Warehouse match: RS-21 (GZ/Guangzhou) and AS-14 (YW/Yiwu) never mix
+      if (normTarget) {
         if (!normSWh || normSWh !== normTarget) return false;
       }
 
@@ -523,9 +529,9 @@ export async function resolveLiveReceiptsForTrackingDoc(
         }
       }
 
-      // Fallback: must match targetWarehouse if specified
-      if (targetWarehouse) {
-        return sWh === targetWarehouse;
+      // Fallback: must match normalized warehouse if specified
+      if (normTarget) {
+        return normSWh === normTarget;
       }
 
       return !sWh;

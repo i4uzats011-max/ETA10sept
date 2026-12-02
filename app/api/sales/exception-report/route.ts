@@ -8,6 +8,30 @@ import { evaluateBalanceException, IBalanceExceptionEvaluation } from '@/lib/exc
 import { parseMetricNumber } from '@/lib/metricUtils';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
+
+// Short-lived cache for full Exception Report computation to avoid re-scanning 5,500+ docs on tab switches/badges
+let exceptionBaseCache: {
+  key: string;
+  cachedAt: number;
+  base: {
+    summary: any;
+    containerSummaries: any[];
+    allEvaluatedItems: any[];
+    availableContainers: any[];
+    availableWarehouses: string[];
+  };
+} | null = null;
+const EXCEPTION_CACHE_TTL_MS = 45_000;
+
+function sumReceiptItemsMetric(wh: any, field: 'quantity' | 'volume' | 'weight'): number {
+  if (!wh || !Array.isArray(wh.items) || wh.items.length === 0) return 0;
+  let total = 0;
+  for (const it of wh.items) {
+    total += parseMetricNumber(it?.[field]);
+  }
+  return total;
+}
 
 export async function GET(req: NextRequest) {
   // Allow Sales Head, Developer Admin, or Super Admin
@@ -25,28 +49,41 @@ export async function GET(req: NextRequest) {
     const selectedCategory = searchParams.get('category')?.trim() || 'ALL';
     const searchQuery = searchParams.get('search')?.trim().toLowerCase() || '';
     const onlyFinalized = searchParams.get('onlyFinalized') === 'true';
+    const summaryOnly = searchParams.get('summaryOnly') === '1';
+    const forceRefresh = searchParams.get('refresh') === '1';
 
-    // 1. Build queries and fetch Container, Shipment, and WarehouseReceipt in parallel for maximum speed
-    const shipmentQuery: Record<string, any> = {};
-    const whQuery: Record<string, any> = {};
-    if (selectedWarehouse !== 'ALL') {
-      const whRegex = new RegExp(`^${selectedWarehouse.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
-      shipmentQuery.warehouse = whRegex;
-      whQuery.warehouse = whRegex;
+    const cacheKey = `${selectedWarehouse}|||${selectedContainer}`;
+    let baseData =
+      !forceRefresh && exceptionBaseCache && exceptionBaseCache.key === cacheKey && Date.now() - exceptionBaseCache.cachedAt < EXCEPTION_CACHE_TTL_MS
+        ? exceptionBaseCache.base
+        : null;
+
+    if (summaryOnly && baseData) {
+      return NextResponse.json({ success: true, summary: baseData.summary });
     }
 
-    const [containerDocs, shipments, whReceipts] = await Promise.all([
-      Container.find({})
-        .select('container containerNumber shippingLine loadingDate eta destinationDate status planStatus isFinalized warehouse isDelivered')
-        .sort({ loadingDate: -1, container: 1 })
-        .lean(),
-      Shipment.find(shipmentQuery)
-        .select('receipt receiptId container containerNumber warehouse date loadingDate quantity volume weight party mainMarka subMarka commodity english rate remarks')
-        .lean(),
-      WarehouseReceipt.find(whQuery)
-        .select('receipt warehouse date quantity weight volume party mainMarka subMarka commodity english salesPerson salesRate salesRemarks')
-        .lean(),
-    ]);
+    if (!baseData) {
+      // 1. Build queries and fetch Container, Shipment, and WarehouseReceipt in parallel for maximum speed
+      const shipmentQuery: Record<string, any> = {};
+      const whQuery: Record<string, any> = {};
+      if (selectedWarehouse !== 'ALL') {
+        const whRegex = new RegExp(`^${selectedWarehouse.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+        shipmentQuery.warehouse = whRegex;
+        whQuery.warehouse = whRegex;
+      }
+
+      const [containerDocs, shipments, whReceipts] = await Promise.all([
+        Container.find({})
+          .select('container containerNumber shippingLine loadingDate eta destinationDate status planStatus isFinalized warehouse isDelivered')
+          .sort({ loadingDate: -1, container: 1 })
+          .lean(),
+        Shipment.find(shipmentQuery)
+          .select('receipt receiptId container containerNumber warehouse date loadingDate quantity volume weight party mainMarka subMarka commodity english rate remarks')
+          .lean(),
+        WarehouseReceipt.find(whQuery)
+          .select('receipt warehouse date quantity weight volume items party mainMarka subMarka commodity english salesPerson salesRate salesRemarks')
+          .lean(),
+      ]);
 
     const containerMap = new Map<string, any>();
     containerDocs.forEach((c: any) => {
@@ -105,7 +142,7 @@ export async function GET(req: NextRequest) {
       const effectiveWarehouse = (whMatch?.warehouse || s.warehouse || cDoc?.warehouse || 'China Warehouse').trim();
       const groupKey = `${effectiveWarehouse.toLowerCase()}___${cleanR}`;
 
-      const sQty = parseInt(String(s.quantity || 0), 10) || 0;
+      const sQty = Math.round(parseMetricNumber(s.quantity));
       const sCbm = parseMetricNumber(s.volume);
       const sWeight = parseMetricNumber(s.weight);
 
@@ -217,9 +254,12 @@ export async function GET(req: NextRequest) {
 
     for (const [groupKey, item] of groupedMap.entries()) {
       const wh = item.whDoc;
-      const receivedQty = wh ? parseInt(String(wh.quantity || 0), 10) || 0 : 0;
-      const receivedCbm = wh ? parseMetricNumber(wh.volume) : 0;
-      const receivedWeight = wh ? parseMetricNumber(wh.weight) : 0;
+      const topQty = wh ? Math.round(parseMetricNumber(wh.quantity)) : 0;
+      const topCbm = wh ? parseMetricNumber(wh.volume) : 0;
+      const topWt = wh ? parseMetricNumber(wh.weight) : 0;
+      const receivedQty = topQty > 0 ? topQty : Math.round(sumReceiptItemsMetric(wh, 'quantity'));
+      const receivedCbm = topCbm > 0 ? topCbm : sumReceiptItemsMetric(wh, 'volume');
+      const receivedWeight = topWt > 0 ? topWt : sumReceiptItemsMetric(wh, 'weight');
 
       const evalResult: IBalanceExceptionEvaluation = evaluateBalanceException(
         receivedQty,
@@ -356,8 +396,100 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 6. Filter mismatch items by Category (supports single OR comma-separated multi-select) and Search Query
-    let filteredItems = allEvaluatedItems;
+      // Build container summary list
+      const containerSummaries = Array.from(containerStatsMap.entries()).map(([cAlias, stats]) => {
+        const cDoc = containerMap.get(cAlias);
+        return {
+          container: cAlias,
+          containerNumber: cDoc?.containerNumber || '',
+          shippingLine: cDoc?.shippingLine || 'MSC',
+          warehouse: cDoc?.warehouse || 'China Warehouse',
+          loadingDate: cDoc?.loadingDate || '',
+          eta: (cDoc?.eta && cDoc.eta !== 'N/A') ? cDoc.eta : (cDoc?.destinationDate || 'Pending'),
+          planStatus: cDoc?.planStatus || (cDoc?.containerNumber ? 'Finalized' : 'Planning'),
+          isFinalized: Boolean(cDoc?.isFinalized),
+          isDelivered: Boolean(cDoc?.isDelivered),
+          totalItems: stats.totalItems,
+          mismatchCount: stats.mismatchCount,
+          matchedCount: stats.matchedCount,
+          receivedCartons: stats.receivedCartons,
+          loadedCartons: stats.loadedCartons,
+          netCartonDiff: stats.balanceCartons,
+          receivedCbm: stats.receivedCbm,
+          loadedCbm: stats.loadedCbm,
+          netCbmDiff: stats.balanceCbm,
+          receivedWeight: stats.receivedWeight,
+          loadedWeight: stats.loadedWeight,
+          netWeightDiff: stats.balanceWeight,
+          hasDiscrepancies: stats.mismatchCount > 0,
+          categories: stats.categories,
+        };
+      });
+
+      containerSummaries.sort((a, b) => b.mismatchCount - a.mismatchCount);
+
+      const availableContainers = containerDocs.map((c) => {
+        const stats = containerStatsMap.get(c.container.toUpperCase().trim());
+        return {
+          container: c.container,
+          containerNumber: c.containerNumber || '',
+          mismatchCount: stats?.mismatchCount || 0,
+          matchedCount: stats?.matchedCount || 0,
+          isFinalized: Boolean(c.isFinalized),
+          planStatus: c.planStatus || 'Planning',
+          loadingDate: c.loadingDate || '',
+          shippingLine: c.shippingLine || 'MSC',
+        };
+      });
+
+      const availableWarehouses = Array.from(
+        new Set(
+          [
+            ...containerDocs.map((c) => c.warehouse).filter(Boolean),
+            ...shipments.map((s) => s.warehouse).filter(Boolean),
+            ...whReceipts.map((w) => w.warehouse).filter(Boolean),
+          ]
+        )
+      );
+
+      const matchedTotal = Math.max(0, groupedMap.size - allEvaluatedItems.length);
+
+      baseData = {
+        summary: {
+          totalContainers: containerDocs.length,
+          containersWithMismatches: containerSummaries.filter((c) => c.mismatchCount > 0).length,
+          totalMismatches: allEvaluatedItems.length,
+          zeroExceptionsCount: allEvaluatedItems.length,
+          filteredMismatches: allEvaluatedItems.length,
+          totalMatched: matchedTotal,
+          overallLoadedCartons,
+          overallReceivedCartons,
+          netCartonDiff: overallBalanceCartons,
+          overallLoadedCbm,
+          overallReceivedCbm,
+          netCbmDiff: overallBalanceCbm,
+          overallLoadedWeight,
+          overallReceivedWeight,
+          netWeightDiff: overallBalanceWeight,
+          categoryCounts: globalCategoryCounts,
+        },
+        containerSummaries,
+        allEvaluatedItems,
+        availableContainers,
+        availableWarehouses,
+      };
+      exceptionBaseCache = { key: cacheKey, cachedAt: Date.now(), base: baseData };
+    }
+
+    if (summaryOnly) {
+      return NextResponse.json({
+        success: true,
+        summary: baseData.summary,
+      });
+    }
+
+    // Filter mismatch items by Category & Search Query cleanly from cached/computed base
+    let filteredItems = baseData.allEvaluatedItems;
 
     if (selectedCategory !== 'ALL') {
       const selectedList = selectedCategory
@@ -388,88 +520,16 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 7. Build container summary list
-    const containerSummaries = Array.from(containerStatsMap.entries()).map(([cAlias, stats]) => {
-      const cDoc = containerMap.get(cAlias);
-      return {
-        container: cAlias,
-        containerNumber: cDoc?.containerNumber || '',
-        shippingLine: cDoc?.shippingLine || 'MSC',
-        warehouse: cDoc?.warehouse || 'China Warehouse',
-        loadingDate: cDoc?.loadingDate || '',
-        eta: (cDoc?.eta && cDoc.eta !== 'N/A') ? cDoc.eta : (cDoc?.destinationDate || 'Pending'),
-        planStatus: cDoc?.planStatus || (cDoc?.containerNumber ? 'Finalized' : 'Planning'),
-        isFinalized: Boolean(cDoc?.isFinalized),
-        isDelivered: Boolean(cDoc?.isDelivered),
-        totalItems: stats.totalItems,
-        mismatchCount: stats.mismatchCount,
-        matchedCount: stats.matchedCount,
-        receivedCartons: stats.receivedCartons,
-        loadedCartons: stats.loadedCartons,
-        netCartonDiff: stats.balanceCartons,
-        receivedCbm: stats.receivedCbm,
-        loadedCbm: stats.loadedCbm,
-        netCbmDiff: stats.balanceCbm,
-        receivedWeight: stats.receivedWeight,
-        loadedWeight: stats.loadedWeight,
-        netWeightDiff: stats.balanceWeight,
-        hasDiscrepancies: stats.mismatchCount > 0,
-        categories: stats.categories,
-      };
-    });
-
-    containerSummaries.sort((a, b) => b.mismatchCount - a.mismatchCount);
-
-    const availableContainers = containerDocs.map((c) => {
-      const stats = containerStatsMap.get(c.container.toUpperCase().trim());
-      return {
-        container: c.container,
-        containerNumber: c.containerNumber || '',
-        mismatchCount: stats?.mismatchCount || 0,
-        matchedCount: stats?.matchedCount || 0,
-        isFinalized: Boolean(c.isFinalized),
-        planStatus: c.planStatus || 'Planning',
-        loadingDate: c.loadingDate || '',
-        shippingLine: c.shippingLine || 'MSC',
-      };
-    });
-
-    const availableWarehouses = Array.from(
-      new Set(
-        [
-          ...containerDocs.map((c) => c.warehouse).filter(Boolean),
-          ...shipments.map((s) => s.warehouse).filter(Boolean),
-          ...whReceipts.map((w) => w.warehouse).filter(Boolean),
-        ]
-      )
-    );
-
-    const matchedTotal = Math.max(0, groupedMap.size - allEvaluatedItems.length);
-
     return NextResponse.json({
       success: true,
       summary: {
-        totalContainers: containerDocs.length,
-        containersWithMismatches: containerSummaries.filter((c) => c.mismatchCount > 0).length,
-        totalMismatches: allEvaluatedItems.length,
-        zeroExceptionsCount: allEvaluatedItems.length,
+        ...baseData.summary,
         filteredMismatches: filteredItems.length,
-        totalMatched: matchedTotal,
-        overallLoadedCartons,
-        overallReceivedCartons,
-        netCartonDiff: overallBalanceCartons,
-        overallLoadedCbm,
-        overallReceivedCbm,
-        netCbmDiff: overallBalanceCbm,
-        overallLoadedWeight,
-        overallReceivedWeight,
-        netWeightDiff: overallBalanceWeight,
-        categoryCounts: globalCategoryCounts,
       },
-      containerSummaries,
+      containerSummaries: baseData.containerSummaries,
       items: filteredItems,
-      availableContainers,
-      availableWarehouses,
+      availableContainers: baseData.availableContainers,
+      availableWarehouses: baseData.availableWarehouses,
     });
   } catch (error: any) {
     console.error('Exception Report API Error:', error);

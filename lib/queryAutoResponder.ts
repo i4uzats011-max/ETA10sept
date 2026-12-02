@@ -5,12 +5,14 @@ import TrackingQuery from '@/models/TrackingQuery';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
 import Shipment from '@/models/Shipment';
 import Container from '@/models/Container';
+import ReceiptTracking from '@/models/ReceiptTracking';
 import LoadingPlanPrediction from '@/models/LoadingPlanPrediction';
 import LoadingPlanModelState from '@/models/LoadingPlanModelState';
 import SalesMessage from '@/models/SalesMessage';
 import ApiUsageLog from '@/models/ApiUsageLog';
 import { generateHumanCustomerReply, IShipmentDetailItem } from '@/lib/dualAiService';
 import { getSmartExcuse, getLatestTradeNewsForContext } from '@/lib/tradeNewsService';
+import { isMarkaMatch, normalizeWhGroupCode, resolveLiveReceiptsForTrackingDoc } from '@/lib/liveTrackingResolver';
 
 export interface IAutoReplyResult {
   processedCount: number;
@@ -132,17 +134,30 @@ export async function processPendingCustomerQueries(options?: {
         )
       );
 
-      // 1. Fetch ALL latest WarehouseReceipt, Shipment, and Container docs across all splits
+      // 1. Resolve LIVE status using ReceiptTracking + liveTrackingResolver FIRST so composite key
+      // (Receipt No. + Marka + Warehouse) never mixes up duplicate receipt numbers across different parties.
+      const trackingDoc = query.token ? await ReceiptTracking.findOne({ token: query.token }).lean() : null;
+      const liveResolvedList = trackingDoc
+        ? await resolveLiveReceiptsForTrackingDoc(trackingDoc, { includeAdminFields: true }).catch(() => [])
+        : [];
+      const matchingResolved = liveResolvedList.filter((lr) =>
+        receiptList.some((rNo) => rNo.toUpperCase() === String(lr.receiptNo || '').trim().toUpperCase())
+      );
+
+      // 2. Also fetch WarehouseReceipt, Shipment, and Container docs matching this token's warehouse & marka
       const [whList, shList] = await Promise.all([
         WarehouseReceipt.find({ receipt: { $in: [receiptNo, ...receiptList] } }).lean(),
         Shipment.find({ receipt: { $in: [receiptNo, ...receiptList] } }).lean(),
       ]);
 
-      const contNames = Array.from(
-        new Set((shList as any[]).map((s) => String(s.container || '').trim()).filter(Boolean))
+      const resolvedContainerNames = Array.from(
+        new Set([
+          ...matchingResolved.map((m) => String(m.containerNo || '').trim()),
+          ...(shList as any[]).map((s) => String(s.container || '').trim()),
+        ].filter(Boolean))
       );
-      const contDocs = contNames.length
-        ? await Container.find({ container: { $in: contNames } })
+      const contDocs = resolvedContainerNames.length
+        ? await Container.find({ container: { $in: resolvedContainerNames } })
             .select('container status loadingDate eta destinationDate deliveryDate isDelivered currentLocation vesselName mlEtaPrediction')
             .lean()
         : [];
@@ -151,7 +166,7 @@ export async function processPendingCustomerQueries(options?: {
         if (c.container) contMap.set(String(c.container).trim().toUpperCase(), c);
       }
 
-      // Check active ML predicted loading plans for any matching receipts
+      // Check active ML predicted loading plans internally (timeframe insights only, never leaked to customer)
       const queuedPlanByReceipt = new Map<string, string>();
       for (const p of activePredPlans as any[]) {
         for (const it of p.items || []) {
@@ -162,70 +177,111 @@ export async function processPendingCustomerQueries(options?: {
         }
       }
 
-      // 2. Build comprehensive split-aware details per receipt (container legs + remaining WH stock)
+      // 3. Build verified per-receipt details scoped cleanly to THIS customer/tracking link
       const shipmentDetails: IShipmentDetailItem[] = [];
-      for (const rNo of receiptList.length > 0 ? receiptList : [receiptNo]) {
-        const shMatches = (shList as any[]).filter((s) => String(s.receipt || '').trim().toUpperCase() === rNo.toUpperCase());
-        const whMatches = (whList as any[]).filter((w) => String(w.receipt || '').trim().toUpperCase() === rNo.toUpperCase());
-        const primaryWh = whMatches[0];
-        const commName = primaryWh?.english || primaryWh?.commodity || shMatches[0]?.english || shMatches[0]?.commodity || 'General Cargo';
+      const queryMarkaHint = String(query.marka || (trackingDoc as any)?.name || '').trim();
 
-        for (const sh of shMatches) {
-          const cKey = String(sh.container || '').trim().toUpperCase();
-          const cont = contMap.get(cKey);
-          const rawStatus = String(cont?.status || sh.status || 'In Transit').trim();
-          const delDate = String(sh.deliveryDate || cont?.deliveryDate || '').trim();
-          const isDelivered =
-            Boolean(sh.isDelivered || cont?.isDelivered) ||
-            rawStatus.toLowerCase().includes('deliver') ||
-            (Boolean(delDate) && delDate <= todayStr);
-          const contEta = String(cont?.eta || sh.eta || sh.actualEta || cont?.destinationDate || sh.destinationDate || '').trim();
-          const mlPredEta = String(cont?.mlEtaPrediction?.predictedEta || '').trim();
+      if (matchingResolved.length > 0) {
+        for (const mr of matchingResolved) {
+          const rNo = String(mr.receiptNo || '').trim();
+          const cNo = String(mr.containerNo || '').trim();
+          const cDoc = cNo ? contMap.get(cNo.toUpperCase()) : null;
+          const whNorm = normalizeWhGroupCode(mr.warehouse || '');
+          const matchedWh = (whList as any[]).find(
+            (w) =>
+              String(w.receipt || '').trim().toUpperCase() === rNo.toUpperCase() &&
+              (!whNorm || normalizeWhGroupCode(w.warehouse) === whNorm)
+          );
+          const isDeliv =
+            Boolean(cDoc?.isDelivered) ||
+            /deliver/i.test(String(mr.status || '')) ||
+            (Boolean(mr.deliveryDate) && String(mr.deliveryDate) <= todayStr);
+          const isInWh = /warehouse|received/i.test(String(mr.status || '')) && !cNo;
 
           shipmentDetails.push({
             receipt: rNo,
-            container: sh.container || 'Container Assigned',
-            commodity: sh.english || sh.commodity || commName,
-            status: isDelivered ? 'Delivered' : rawStatus,
-            isDelivered,
-            deliveryDate: delDate,
-            portDate: sh.destinationDate || cont?.destinationDate || '',
-            rawEta: sh.rawEta || '',
-            eta: contEta && contEta !== 'N/A' ? contEta : mlPredEta,
-            warehouse: sh.warehouse || primaryWh?.warehouse || '',
-            quantity: Number(sh.quantity || 0) || undefined,
-            loadedQuantity: Number(sh.quantity || 0) || undefined,
-            loadingDate: sh.loadingDate || cont?.loadingDate || '',
-            currentLocation: cont?.currentLocation || sh.currentLocation || '',
-            vesselName: cont?.vesselName || sh.vesselName || '',
-            mlPredictedEta: mlPredEta,
-            mlConfidenceNote: cont?.mlEtaPrediction?.confidence ? `${Math.round(Number(cont.mlEtaPrediction.confidence) * 100)}% ML conf` : '',
-            bisRequired: primaryWh?.bisRequired,
-            clearanceRiskPct: primaryWh?.clearanceRiskPct,
-            movementStatus: primaryWh?.clearanceMovementStatus,
+            container: cNo || (isInWh ? 'Not Loaded Yet (At China Warehouse)' : 'Scheduled Container'),
+            commodity: mr.itemName || matchedWh?.english || matchedWh?.commodity || 'General Cargo',
+            status: isDeliv ? 'Delivered' : isInWh ? 'In China Warehouse (Pending Loading)' : String(mr.status || 'In Transit'),
+            isDelivered: isDeliv,
+            deliveryDate: String(mr.deliveryDate || cDoc?.deliveryDate || ''),
+            portDate: cDoc?.destinationDate || '',
+            eta: String(mr.eta || cDoc?.eta || cDoc?.mlEtaPrediction?.predictedEta || ''),
+            warehouse: mr.warehouse || matchedWh?.warehouse || '',
+            quantity: Number(mr.ctn || matchedWh?.quantity || 0) || undefined,
+            remainingQuantity: isInWh ? Number(matchedWh?.remainingQuantity ?? mr.ctn ?? 0) : undefined,
+            loadingDate: cDoc?.loadingDate || '',
+            currentLocation: cDoc?.currentLocation || '',
+            vesselName: cDoc?.vesselName || '',
+            loadingPlanQueueNote: isInWh
+              ? queuedPlanByReceipt.has(rNo.toUpperCase())
+                ? 'Scheduled in upcoming loading batch'
+                : 'Ready in active warehouse dispatch queue'
+              : undefined,
           });
         }
+      } else {
+        for (const rNo of receiptList.length > 0 ? receiptList : [receiptNo]) {
+          const allWh = (whList as any[]).filter((w) => String(w.receipt || '').trim().toUpperCase() === rNo.toUpperCase());
+          const allSh = (shList as any[]).filter((s) => String(s.receipt || '').trim().toUpperCase() === rNo.toUpperCase());
+          // Prefer records matching query/link Marka if duplicates exist across parties
+          const shMatches = queryMarkaHint
+            ? allSh.filter((s) => isMarkaMatch(queryMarkaHint, s.mainMarka || s.subMarka || s.party))
+            : allSh;
+          const whMatches = queryMarkaHint
+            ? allWh.filter((w) => isMarkaMatch(queryMarkaHint, w.mainMarka || w.subMarka || w.party))
+            : allWh;
+          const finalSh = shMatches.length > 0 ? shMatches : allSh;
+          const finalWh = whMatches.length > 0 ? whMatches : allWh;
+          const primaryWh = finalWh[0];
+          const commName = primaryWh?.english || primaryWh?.commodity || finalSh[0]?.english || finalSh[0]?.commodity || 'General Cargo';
 
-        // Also include remaining warehouse cartons (e.g. still waiting to load OR partially loaded balance)
-        for (const wh of whMatches) {
-          const remQty = wh.remainingQuantity !== undefined && wh.remainingQuantity !== null ? Number(wh.remainingQuantity) : Number(wh.quantity || 0);
-          if (shMatches.length === 0 || (remQty > 0 && !wh.isDelivered && !/delivered|fully loaded/i.test(String(wh.status || '')))) {
-            const queuePlan = queuedPlanByReceipt.get(rNo.toUpperCase());
+          for (const sh of finalSh) {
+            const cKey = String(sh.container || '').trim().toUpperCase();
+            const cont = contMap.get(cKey);
+            const rawStatus = String(cont?.status || sh.status || 'In Transit').trim();
+            const delDate = String(sh.deliveryDate || cont?.deliveryDate || '').trim();
+            const isDelivered =
+              Boolean(sh.isDelivered || cont?.isDelivered) ||
+              rawStatus.toLowerCase().includes('deliver') ||
+              (Boolean(delDate) && delDate <= todayStr);
+            const contEta = String(cont?.eta || sh.eta || sh.actualEta || cont?.destinationDate || sh.destinationDate || '').trim();
+            const mlPredEta = String(cont?.mlEtaPrediction?.predictedEta || '').trim();
+
             shipmentDetails.push({
               receipt: rNo,
-              container: shMatches.length > 0 ? 'Warehouse Remaining Stock' : 'Not Loaded Yet (At China Warehouse)',
-              commodity: wh.english || wh.commodity || wh.chinese || 'General Cargo',
-              status: remQty > 0 ? 'In China Warehouse (Pending Container Loading)' : String(wh.status || 'Received in Warehouse'),
-              isDelivered: Boolean(wh.isDelivered),
-              warehouse: wh.warehouse || 'China WH',
-              quantity: Number(wh.quantity || 0),
-              loadedQuantity: Number(wh.loadedQuantity || 0),
-              remainingQuantity: remQty,
-              bisRequired: wh.bisRequired,
-              clearanceRiskPct: wh.clearanceRiskPct,
-              movementStatus: wh.clearanceMovementStatus || 'Movement Allowed',
-              loadingPlanQueueNote: queuePlan ? `Queued in ML Plan: ${queuePlan}` : `In active FIFO queue at ${wh.warehouse || 'China WH'} (Risk ${wh.clearanceRiskPct ?? '--'}%)`,
+              container: sh.container || 'Container Assigned',
+              commodity: sh.english || sh.commodity || commName,
+              status: isDelivered ? 'Delivered' : rawStatus,
+              isDelivered,
+              deliveryDate: delDate,
+              portDate: sh.destinationDate || cont?.destinationDate || '',
+              eta: contEta && contEta !== 'N/A' ? contEta : mlPredEta,
+              warehouse: sh.warehouse || primaryWh?.warehouse || '',
+              quantity: Number(sh.quantity || 0) || undefined,
+              loadingDate: sh.loadingDate || cont?.loadingDate || '',
+              currentLocation: cont?.currentLocation || sh.currentLocation || '',
+              vesselName: cont?.vesselName || sh.vesselName || '',
             });
+          }
+
+          for (const wh of finalWh) {
+            const remQty = wh.remainingQuantity !== undefined && wh.remainingQuantity !== null ? Number(wh.remainingQuantity) : Number(wh.quantity || 0);
+            if (finalSh.length === 0 || (remQty > 0 && !wh.isDelivered && !/delivered|fully loaded/i.test(String(wh.status || '')))) {
+              shipmentDetails.push({
+                receipt: rNo,
+                container: finalSh.length > 0 ? 'Warehouse Remaining Stock' : 'Not Loaded Yet (At China Warehouse)',
+                commodity: wh.english || wh.commodity || wh.chinese || 'General Cargo',
+                status: remQty > 0 ? 'In China Warehouse (Pending Container Loading)' : String(wh.status || 'Received in Warehouse'),
+                isDelivered: Boolean(wh.isDelivered),
+                warehouse: wh.warehouse || 'China WH',
+                quantity: Number(wh.quantity || 0),
+                remainingQuantity: remQty,
+                loadingPlanQueueNote: queuedPlanByReceipt.has(rNo.toUpperCase())
+                  ? 'Scheduled in upcoming loading batch'
+                  : 'Ready in active warehouse dispatch queue',
+              });
+            }
           }
         }
       }

@@ -71,6 +71,7 @@ export default function PartyArrivalNotifications({ initialDate, onClose, readOn
   const [distinctDates, setDistinctDates] = useState<string[]>([]);
   const [receipts, setReceipts] = useState<NotificationReceipt[]>([]);
   const [loading, setLoading] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [stats, setStats] = useState<Stats>({
     total: 0,
     pending: 0,
@@ -116,59 +117,76 @@ export default function PartyArrivalNotifications({ initialDate, onClose, readOn
   // Default warehouse label for message
   const [customWarehouse, setCustomWarehouse] = useState<string>('RS-21 Warehouse');
 
-  // Fetch receipts for the selected date
-  const fetchReceipts = useCallback(async (dateToFetch?: string) => {
+  // Fetch receipts STRICTLY for the selected date (prevents loading all DB rows upfront)
+  const fetchReceipts = useCallback(async (dateToFetch?: string, refreshDates = false) => {
     setLoading(true);
+    setFetchError(null);
     try {
       const targetDate = dateToFetch !== undefined ? dateToFetch : selectedDate;
       const params = new URLSearchParams();
       if (targetDate) params.set('date', targetDate);
+      if (refreshDates) params.set('refresh', '1');
 
       const res = await fetch(`/api/warehouse/notifications?${params.toString()}`);
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
-      if (res.ok && data.success) {
-        setReceipts(data.receipts || []);
-        setStats(data.stats || {
-          total: 0,
-          pending: 0,
-          sent: 0,
-          totalCartons: 0,
-          totalWeight: 0,
-          totalVolume: 0,
-        });
-
-        if (data.distinctDates && data.distinctDates.length > 0) {
-          setDistinctDates(data.distinctDates);
-          // If no date was selected yet, select the most recent date
-          if (!targetDate && data.distinctDates[0]) {
-            setSelectedDate(data.distinctDates[0]);
-          }
-        }
-
-        // Initialize phone, entry, and rate inputs
-        const initialPhones: Record<string, string> = {};
-        const initialEntries: Record<string, string> = {};
-        const initialRates: Record<string, string> = {};
-        (data.receipts || []).forEach((r: NotificationReceipt) => {
-          if (r.phone) initialPhones[r._id] = r.phone;
-          if (r.warehouseEntry) initialEntries[r._id] = r.warehouseEntry;
-          if (r.rate) initialRates[r._id] = r.rate;
-        });
-        setPhoneInputs((prev) => ({ ...initialPhones, ...prev }));
-        setEntryInputs((prev) => ({ ...initialEntries, ...prev }));
-        setRateInputs((prev) => ({ ...initialRates, ...prev }));
+      if (!res.ok || !data.success) {
+        throw new Error(data?.error || `Failed to load notifications (${res.status})`);
       }
+
+      setReceipts(data.receipts || []);
+      setStats(data.stats || {
+        total: 0,
+        pending: 0,
+        sent: 0,
+        totalCartons: 0,
+        totalWeight: 0,
+        totalVolume: 0,
+      });
+
+      if (data.distinctDates && data.distinctDates.length > 0) {
+        setDistinctDates(data.distinctDates);
+      }
+      if (!targetDate && data.selectedDate) {
+        setSelectedDate(data.selectedDate);
+      }
+
+      // Initialize phone, entry, and rate inputs cleanly for this date
+      const initialPhones: Record<string, string> = {};
+      const initialEntries: Record<string, string> = {};
+      const initialRates: Record<string, string> = {};
+      (data.receipts || []).forEach((r: NotificationReceipt) => {
+        if (r.phone) initialPhones[r._id] = r.phone;
+        if (r.warehouseEntry) initialEntries[r._id] = r.warehouseEntry;
+        if (r.rate) initialRates[r._id] = r.rate;
+      });
+      setPhoneInputs((prev) => ({ ...initialPhones, ...prev }));
+      setEntryInputs((prev) => ({ ...initialEntries, ...prev }));
+      setRateInputs((prev) => ({ ...initialRates, ...prev }));
     } catch (err: any) {
       console.error('Failed to fetch notification receipts:', err);
+      setFetchError(err?.message || 'Error loading party notifications for this date');
     } finally {
       setLoading(false);
     }
-  }, [selectedDate]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
+  // Load ONLY initial date once on mount, and load date-wise whenever user explicitly picks a date
   useEffect(() => {
-    fetchReceipts();
-  }, [selectedDate, fetchReceipts]);
+    fetchReceipts(initialDate || '');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleDateChange = (nextDate: string) => {
+    setSelectedDate(nextDate);
+    if (nextDate) {
+      fetchReceipts(nextDate);
+    } else {
+      setReceipts([]);
+      setStats({ total: 0, pending: 0, sent: 0, totalCartons: 0, totalWeight: 0, totalVolume: 0 });
+    }
+  };
 
   // Construct message according to user's choice: Warehouse, Warehouse Entry, or Both
   const generateMessage = (r: NotificationReceipt): string => {
@@ -686,6 +704,23 @@ ${trackingLine}`;
         </div>
       </div>
 
+      {/* ── ERROR BANNER ── */}
+      {fetchError && (
+        <div className="p-3 bg-rose-50 border border-rose-300 text-rose-900 rounded-xl text-xs font-bold flex items-center justify-between gap-2">
+          <div className="flex items-center space-x-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{fetchError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => fetchReceipts(selectedDate, true)}
+            className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* ── ACTION MESSAGE TOAST ── */}
       {actionMessage && (
         <div className="p-3 bg-emerald-50 border border-emerald-300 text-emerald-900 rounded-xl text-xs font-bold flex items-center space-x-2 animate-fadeIn">
@@ -706,7 +741,7 @@ ${trackingLine}`;
             <input
               type="date"
               value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
+              onChange={(e) => handleDateChange(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-2xs font-mono"
             />
           </div>
@@ -718,7 +753,7 @@ ${trackingLine}`;
             </label>
             <select
               value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
+              onChange={(e) => handleDateChange(e.target.value)}
               className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-800 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-2xs"
             >
               <option value="">-- Choose Date with Inward Receipts --</option>

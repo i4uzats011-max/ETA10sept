@@ -350,12 +350,14 @@ ${newsContext ? `   - Live Port / Trade News: "${newsContext}"` : ''}
 3. STRICT LANGUAGE MIRRORING (MANDATORY):
    - Customer wrote in: ${detectedLang}.
    - Reply ONLY in ${detectedLang} (warm natural English for English; polite Devanagari Hindi for Hindi; natural Roman Hinglish for Hinglish).
-4. HUMAN TOUCH & TIMING POLICY:
-   - NEVER use rigid robotic slogans like "45 days standard time".
-   - Sound like a real senior logistics desk coordinator speaking directly to the client, assuring 100% safety of cargo and sharing clear, practical next steps in 2–4 crisp sentences.`;
+4. HUMAN TOUCH & STRICT 5-TO-20 WORD LIMIT (MANDATORY):
+   - NEVER use rigid slogans like "45 days standard time".
+   - STRICTLY FORBIDDEN TO EXPOSE INTERNAL TERMS: NEVER mention "ML model", "active ML plans", "risk %", "FIFO queue", or "AI".
+   - REPLY LENGTH MUST BE STRICTLY BETWEEN 5 AND 20 WORDS TOTAL (1 crisp natural human sentence ONLY — NEVER exceed 20 words!).
+   - Verify Delivered vs In Transit vs In China Warehouse accurately before writing, mentioning the exact container (e.g. USSI-301) or origin warehouse cleanly within those 5–20 words.`;
 
   const userPrompt = `Customer Inquiry: "${customerMessage}"
-Customer Name / Marka: ${customerName || marka || 'Valued Client'}
+Customer Name / Marka: ${customerName || marka || 'Client'}
 Detected Customer Language: ${detectedLang}
 Today's Date: ${todayDate}
 Are All Shipments Already Delivered?: ${allDelivered ? 'YES' : 'NO'}
@@ -363,38 +365,54 @@ Are All Shipments Already Delivered?: ${allDelivered ? 'YES' : 'NO'}
 Live Database + ML Tracking Details:
 ${shipmentsSummaryText}
 
-Please write the human-sounding, ML-informed response strictly in ${detectedLang}.`;
+Write ONE natural human-touch sentence in ${detectedLang} strictly between 5 and 20 words total (max 20 words).`;
 
   const { text } = await executeDualAiCompletion({
     systemPrompt,
     userPrompt,
-    temperature: 0.35,
-    maxTokens: 700,
+    temperature: 0.3,
+    maxTokens: 500,
     actionContext: 'customer_query_reply',
   });
 
-  if (text) return text;
+  const enforceWordWindow = (raw: string): string => {
+    const clean = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return '';
+    const words = clean.split(' ').filter(Boolean);
+    if (words.length <= 20) return clean;
+    // Prefer ending on first complete sentence if within 5..20 words
+    const firstSentence = clean.split(/(?<=[.!?।])\s+/)[0]?.trim() || '';
+    const fsWords = firstSentence.split(' ').filter(Boolean);
+    if (fsWords.length >= 5 && fsWords.length <= 20) return firstSentence;
+    const sliced = words.slice(0, 20).join(' ').replace(/[,;:\-]+$/, '');
+    return /[.!?।]$/.test(sliced) ? sliced : `${sliced}.`;
+  };
 
-  // Verified deterministic fallback if AI is offline
+  if (text) {
+    const bounded = enforceWordWindow(text);
+    if (bounded.split(/\s+/).filter(Boolean).length >= 5) return bounded;
+  }
+
+  // Verified 5-to-20 word deterministic fallback if AI is offline
   if (detectedLang === 'English') {
     if (allDelivered) {
-      return `${greeting} according to verified tracking records, your shipments (${receiptNo}) have been safely delivered to your registered destination. Thank you for choosing US International Logistics!`;
+      return `${greeting} Receipt #${receiptNo} is already delivered cleanly on record. Thank you!`;
     }
-    return `${greeting} regarding receipt #${receiptNo}${marka ? ` (${marka})` : ''}: your cargo is safely in transit. Due to current port terminal sequencing, active delivery planning is underway and expected in the coming days. All goods are 100% safe. Thank you!`;
+    return `${greeting} Receipt #${receiptNo} is safe and moving smoothly on schedule; update follows soon.`;
   }
 
   if (detectedLang === 'Hinglish (Roman Hindi)') {
     if (allDelivered) {
-      return `${greeting} aapke shipments (${receiptNo}) ka status verified records ke mutabik successfully deliver ho chuka hai. Saara maal surakshit deliver ho gaya hai. Dhanyawad!`;
+      return `${greeting} Receipt #${receiptNo} records ke hisaab se pehle hi deliver ho chuki hai. Dhanyawad!`;
     }
-    return `${greeting} aapki receipt #${receiptNo}${marka ? ` (${marka})` : ''} ke sambhandh me: aapka maal bilkul surakshit hai aur in-transit hai. Terminal port sequencing ke kaaran thoda samay lag raha hai, delivery ki planning active hai aur jald pahunch jayega. Dhanyawad!`;
+    return `${greeting} Receipt #${receiptNo} bilkul surakshit hai aur process mein hai, jaldi update milega.`;
   }
 
   if (allDelivered) {
-    return `${greeting} आपके शिपमेंट्स (${receiptNo}) का स्टेटस रिकॉर्ड्स के अनुसार सफलतापूर्वक डिलीवर हो चुका है। सभी कंटेनर्स आपके दिए गए पते पर सुरक्षित पहुंचाए जा चुके हैं। किसी भी अन्य दस्तावेज या सहायता के लिए आप हमसे संपर्क कर सकते हैं। धन्यवाद!`;
+    return `${greeting} रसीद #${receiptNo} रिकॉर्ड्स के अनुसार पहले ही सुरक्षित डिलीवर हो चुकी है। धन्यवाद!`;
   }
 
-  return `${greeting} आपकी रसीद #${receiptNo}${marka ? ` (${marka})` : ''} के संबंध में: वर्तमान में पोर्ट कस्टम्स एवं टर्मिनल कंजेशन की वजह से कंटेनर क्लीयरेंस में थोड़ा अतिरिक्त समय लग रहा है। आपका माल पूरी तरह सुरक्षित है और ऑपरेशन्स टीम प्राथमिकता के आधार पर इसे मॉनिटर कर रही है। अपेक्षित डिलीवरी जल्द ही पूरी कर दी जाएगी। धन्यवाद!`;
+  return `${greeting} रसीद #${receiptNo} का माल पूरी तरह सुरक्षित है और प्रक्रिया में है, जल्द अपडेट मिलेगा।`;
 }
 
 /**

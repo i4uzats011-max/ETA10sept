@@ -141,7 +141,9 @@ export default function ApiTelemetryManager() {
 
   useEffect(() => {
     fetchTelemetry();
-    const interval = setInterval(() => fetchTelemetry(true), 30000);
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') fetchTelemetry(true);
+    }, 120_000);
     return () => clearInterval(interval);
   }, [fetchTelemetry]);
 

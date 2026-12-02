@@ -181,14 +181,16 @@ export default function SalesPortalPage() {
 
   useEffect(() => {
     fetchNotifications();
-    const interval = setInterval(fetchNotifications, 10000);
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') fetchNotifications();
+    }, 45000);
     return () => clearInterval(interval);
   }, []);
 
-  // Fetch live count of discrepancies for Sales Head Exception Report badge
+  // Fetch lightweight summary count of discrepancies for Sales Head Exception Report badge
   const fetchMismatchBadge = async () => {
     try {
-      const res = await fetch('/api/sales/exception-report');
+      const res = await fetch('/api/sales/exception-report?summaryOnly=1');
       if (res.ok) {
         const data = await res.json();
         if (data.success && data.summary) {
@@ -220,9 +222,11 @@ export default function SalesPortalPage() {
     fetchMismatchBadge();
     fetchQueriesBadge();
     const interval = setInterval(() => {
-      fetchMismatchBadge();
-      fetchQueriesBadge();
-    }, 30000);
+      if (document.visibilityState === 'visible') {
+        fetchMismatchBadge();
+        fetchQueriesBadge();
+      }
+    }, 90000);
     return () => clearInterval(interval);
   }, []);
 

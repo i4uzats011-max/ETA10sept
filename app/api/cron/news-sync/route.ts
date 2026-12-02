@@ -5,6 +5,7 @@ import { isAdminAuthenticated } from '@/lib/auth';
 import { fetchAndStoreTradeNews } from '@/lib/tradeNewsService';
 import { recordDailyEtaTrainingSnapshots } from '@/lib/etaPredictionModel';
 import { detectFeatureDriftAndAutoRetrain } from '@/lib/loadingPlanMlEngine';
+import { checkSundayCustomsSchedule } from '@/lib/schedulePolicy';
 import LoadingPlanModelState from '@/models/LoadingPlanModelState';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
 import Shipment from '@/models/Shipment';
@@ -37,6 +38,8 @@ async function handleNewsSync(req: NextRequest) {
     querySecret === cronSecret ||
     isAdminAuthenticated(req);
 
+  const isAdmin = isAdminAuthenticated(req);
+
   if (!isAuthorized) {
     return NextResponse.json({ error: 'Unauthorized cron execution' }, { status: 401 });
   }
@@ -45,11 +48,27 @@ async function handleNewsSync(req: NextRequest) {
   const isFullMigration = req.nextUrl?.searchParams?.get('fullMigration') === '1';
   const migrateBatch = Number(req.nextUrl?.searchParams?.get('migrateBatch') || 0);
   const migrateScope = req.nextUrl?.searchParams?.get('scope') || '';
+  const forceParam = req.nextUrl?.searchParams?.get('force') === '1' || req.nextUrl?.searchParams?.get('customs') === '1';
   const withTimeout = <T,>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
     Promise.race([p, new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms))]);
 
   try {
     await connectToDatabase();
+
+    // Weekly Sunday Warehouse Customs Rules enforcement unless Admin manually overrides/migrates
+    const schedule = await checkSundayCustomsSchedule({
+      bypass: isAdmin && (forceParam || isFullMigration || migrateBatch > 0),
+    });
+    if (!schedule.allowed && !(isAdmin && migrateBatch > 0)) {
+      return NextResponse.json({
+        success: true,
+        skipped: true,
+        reason: schedule.reason,
+        istTime: schedule.clock.istHHMM,
+        schedule: 'Weekly on Sunday IST',
+        durationMs: Date.now() - startedAt,
+      });
+    }
 
     // Fast chunked migration mode (?migrateBatch=600&scope=warehouse|shipments)
     if (migrateBatch > 0) {

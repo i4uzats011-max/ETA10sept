@@ -234,6 +234,7 @@ export async function runChinaWarehouseSync(
             isVerified,
             verifiedAt: isVerified ? new Date() : null,
             lastChinaSyncAt: new Date(),
+            chinaRawDate: item.date || '',
             chinaId: item.id,
             chinaStockState: item.stockState,
             hasMismatch: false,
@@ -521,6 +522,7 @@ export async function runChinaWarehouseSync(
           const updateFields: any = {
             hasMismatch: false,
             lastChinaSyncAt: new Date(),
+            chinaRawDate: item.date || '',
             chinaId: item.id,
             chinaStockState: item.stockState,
           };

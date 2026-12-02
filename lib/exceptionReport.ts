@@ -375,8 +375,8 @@ export function evaluateBalanceException(
   receivedWeight: number | string | undefined,
   loadedWeight: number | string | undefined
 ): IBalanceExceptionEvaluation {
-  const rCtn = Math.max(0, parseInt(String(receivedQty || 0), 10) || 0);
-  const lCtn = Math.max(0, parseInt(String(loadedQty || 0), 10) || 0);
+  const rCtn = Math.max(0, Math.round(parseMetricNumber(receivedQty)));
+  const lCtn = Math.max(0, Math.round(parseMetricNumber(loadedQty)));
   const bCtn = rCtn - lCtn;
 
   const rCbm = Math.max(0, Number(parseMetricNumber(receivedCbm).toFixed(3)));

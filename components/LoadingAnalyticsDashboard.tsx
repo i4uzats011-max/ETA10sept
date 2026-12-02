@@ -74,7 +74,7 @@ export default function LoadingAnalyticsDashboard({
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<any>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<string>('');
-  const [autoSync, setAutoSync] = useState<boolean>(true);
+  const [autoSync, setAutoSync] = useState<boolean>(false);
 
   // Multi-select Warehouse & Container filters
   const [selectedWarehouses, setSelectedWarehouses] = useState<string[]>([]); // empty = ALL
@@ -152,22 +152,26 @@ export default function LoadingAnalyticsDashboard({
     [tuningBusy, fetchAnalytics]
   );
 
-  // Initial fetch + dynamic trigger on refreshSignal + custom events + tab focus
+  // Initial fetch + refreshSignal + custom events (debounced focus refresh so tab switching never lags browser)
   useEffect(() => {
     fetchAnalytics();
   }, [fetchAnalytics, refreshSignal]);
 
   useEffect(() => {
+    let lastFocusRefresh = Date.now();
     const onExternalUpdate = () => fetchAnalytics(true);
     const onFocus = () => {
-      if (document.visibilityState === 'visible') fetchAnalytics(true);
+      if (document.visibilityState === 'visible' && Date.now() - lastFocusRefresh > 180_000) {
+        lastFocusRefresh = Date.now();
+        fetchAnalytics(true);
+      }
     };
     window.addEventListener('loading-analytics-updated', onExternalUpdate);
-    window.addEventListener('focus', onExternalUpdate);
+    window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onFocus);
     return () => {
       window.removeEventListener('loading-analytics-updated', onExternalUpdate);
-      window.removeEventListener('focus', onExternalUpdate);
+      window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onFocus);
     };
   }, [fetchAnalytics]);
@@ -176,7 +180,7 @@ export default function LoadingAnalyticsDashboard({
     if (!autoSync) return;
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') fetchAnalytics(true);
-    }, 20000);
+    }, 300_000);
     return () => clearInterval(timer);
   }, [autoSync, fetchAnalytics]);
 
@@ -660,7 +664,7 @@ export default function LoadingAnalyticsDashboard({
                   : 'bg-white/10 border-white/15 text-slate-300'
               }`}
             >
-              Auto-Update: {autoSync ? 'ON (20s)' : 'PAUSED'}
+              Auto-Update: {autoSync ? 'ON (5m)' : 'PAUSED'}
             </button>
             <button
               type="button"
@@ -2428,10 +2432,10 @@ export default function LoadingAnalyticsDashboard({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h4 className="text-sm font-black text-slate-900">
-                  15-Min ML Training Health, 12 AM Daily Remarks Performance Sheet &amp; Agent Failure Report
+                  Nightly ML Training Health (10 PM–8 AM / 30m), Sunday Customs Sync &amp; Agent Report
                 </h4>
                 <p className="text-[11px] text-slate-500">
-                  Tracks every 15-minute ML drift/training run, 12:00 AM daily warehouse vs one-time container remarks progress (&quot;kitna hua, kitna nahi hua&quot;), AI model failover rates, and exact failure error logs.
+                  Tracks overnight 30-min ML drift/training runs (10:00 PM – 08:00 AM IST), weekly Sunday warehouse customs rules sync, AI model failover rates, and failure error logs.
                 </p>
               </div>
               <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">

@@ -35,6 +35,10 @@ const execFileAsync = promisify(execFile);
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
+// Short-lived analytics cache so dashboard/tab switches don't recompute full TF/DB analytics every call
+let analyticsResponseCache: { payload: any; cachedAt: number } | null = null;
+const ANALYTICS_CACHE_TTL_MS = 120_000;
+
 function sanitizeModelStateForClient(modelState: any) {
   if (!modelState) return null;
   const { nlpModel, rlPolicy, gnnModel, clusteringModel, anomalyDetection, tfModelWeights, featureWeights, ...rest } = modelState;
@@ -280,8 +284,13 @@ export async function GET(req: NextRequest) {
 
     // Dedicated Comprehensive Analytics & Charts Endpoint (?analytics=1)
     if (searchParams.get('analytics') === '1') {
+      const forceAnalyticsRefresh = searchParams.get('refresh') === '1';
+      if (!forceAnalyticsRefresh && analyticsResponseCache && Date.now() - analyticsResponseCache.cachedAt < ANALYTICS_CACHE_TTL_MS) {
+        return NextResponse.json(analyticsResponseCache.payload);
+      }
       const modelState = await getOrInitModelState();
       const analyticsPayload = await buildFullLoadingAnalytics(modelState);
+      analyticsResponseCache = { payload: analyticsPayload, cachedAt: Date.now() };
       return NextResponse.json(analyticsPayload);
     }
 

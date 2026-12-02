@@ -414,7 +414,9 @@ export default function BillerPortalPage() {
   const [currentTime, setCurrentTime] = useState<number>(Date.now());
 
   useEffect(() => {
-    const timer = setInterval(() => setCurrentTime(Date.now()), 3000);
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') setCurrentTime(Date.now());
+    }, 30000);
     return () => clearInterval(timer);
   }, []);
 
@@ -794,7 +796,9 @@ export default function BillerPortalPage() {
 
   useEffect(() => {
     fetchDispatchRequests();
-    const interval = setInterval(fetchDispatchRequests, 8000);
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') fetchDispatchRequests();
+    }, 30000);
     return () => clearInterval(interval);
   }, []);
 

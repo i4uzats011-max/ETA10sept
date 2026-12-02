@@ -86,8 +86,10 @@ export default function SalesWhatsAppChat({
     setLoading(true);
     fetchMessages();
 
-    // Poll every 4 seconds for real-time two-way communication
-    const interval = setInterval(fetchMessages, 4000);
+    // Poll every 15 seconds only while tab is visible to prevent browser lag
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') fetchMessages();
+    }, 15000);
     return () => clearInterval(interval);
   }, [isOpen, receiptNo, partnerUsername]);
 

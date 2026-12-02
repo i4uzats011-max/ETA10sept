@@ -30,8 +30,6 @@ export async function GET(req: NextRequest) {
 
   try {
     await connectToDatabase();
-    // Keep MongoDB automatically synced with China warehouse updates (throttled to max once every 2 minutes)
-    syncRecentChinaUpdatesIfStale(120_000).catch(() => {});
     const { searchParams } = new URL(req.url);
     const mode = searchParams.get('mode') || 'warehouse_date'; // 'warehouse_date' | 'container' | 'marka'
 
@@ -101,22 +99,29 @@ export async function GET(req: NextRequest) {
           { container: { $in: containerRegexes } },
           { containerNumber: { $in: containerRegexes } },
         ],
-      }).lean();
+      })
+        .select('-jsonCargoData -containerRemarks')
+        .lean();
 
       const receiptNumbers = shipments.map((s: any) => s.receipt).filter(Boolean);
-      const whReceipts = await WarehouseReceipt.find({
-        receipt: { $in: receiptNumbers },
-      }).lean();
+      const [whReceipts, containerDocs] = await Promise.all([
+        WarehouseReceipt.find({
+          receipt: { $in: receiptNumbers },
+        })
+          .select('-items -goodsItems -loadedItems')
+          .lean(),
+        Container.find({
+          $or: [
+            { container: { $in: containerRegexes } },
+            { containerNumber: { $in: containerRegexes } },
+          ],
+        })
+          .select('container containerNumber loadingDate destinationDate eta status isDelivered deliveryDate')
+          .lean(),
+      ]);
 
       const whMap = new Map<string, any>();
       whReceipts.forEach((r: any) => whMap.set(r.receipt, r));
-
-      const containerDocs = await Container.find({
-        $or: [
-          { container: { $in: containerRegexes } },
-          { containerNumber: { $in: containerRegexes } },
-        ],
-      }).lean();
 
       const cDocMap = new Map<string, any>();
       containerDocs.forEach((cd: any) => {

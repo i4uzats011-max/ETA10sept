@@ -8,8 +8,28 @@ import { isStaffOrAdminAuthenticated } from '@/lib/auth';
 import { formatGlobalDate } from '@/lib/dateUtils';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
-// GET: Fetch Inward Receipts for Party Arrival Notifications
+// Short-lived in-memory cache for distinct inward dates to avoid repeating full scans on every date switch
+let distinctDatesCache: { dates: string[]; cachedAt: number } | null = null;
+const DATES_CACHE_TTL_MS = 60_000;
+
+async function getSortedDistinctDates(forceRefresh = false): Promise<string[]> {
+  const now = Date.now();
+  if (!forceRefresh && distinctDatesCache && now - distinctDatesCache.cachedAt < DATES_CACHE_TTL_MS) {
+    return distinctDatesCache.dates;
+  }
+  const agg = await WarehouseReceipt.aggregate([
+    { $match: { date: { $type: 'string', $ne: '' } } },
+    { $group: { _id: '$date' } },
+    { $sort: { _id: -1 } },
+  ]);
+  const dates = agg.map((d: any) => String(d?._id || '').trim()).filter(Boolean);
+  distinctDatesCache = { dates, cachedAt: now };
+  return dates;
+}
+
+// GET: Fetch Inward Receipts for Party Arrival Notifications (strictly date-wise unless explicit search/ALL)
 export async function GET(req: NextRequest) {
   if (!isStaffOrAdminAuthenticated(req)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -19,26 +39,32 @@ export async function GET(req: NextRequest) {
     await connectToDatabase();
 
     const { searchParams } = new URL(req.url);
-    const dateParam = searchParams.get('date')?.trim();
-    const searchParam = searchParams.get('search')?.trim();
+    const dateParam = searchParams.get('date')?.trim() || '';
+    const searchParam = searchParams.get('search')?.trim() || '';
     const statusParam = searchParams.get('status')?.trim(); // 'all' | 'pending' | 'sent'
     const warehouseParam = searchParams.get('warehouse')?.trim();
+    const forceDates = searchParams.get('refresh') === '1';
 
-    // 1. Fetch all distinct receipt dates available in the system
-    const rawDistinctDates = await WarehouseReceipt.distinct('date');
-    const validDates = rawDistinctDates
-      .filter((d): d is string => Boolean(d && typeof d === 'string' && d.trim()))
-      .map((d) => d.trim());
+    // 1. Fetch distinct receipt dates via cached aggregation
+    const sortedDistinctDates = await getSortedDistinctDates(forceDates);
 
-    // Sort distinct dates descending
-    const sortedDistinctDates = Array.from(new Set(validDates)).sort((a, b) => b.localeCompare(a));
+    // Date-wise default: load ONLY the latest date on initial open instead of all 2,000+ rows
+    const effectiveDate =
+      dateParam && dateParam !== 'ALL'
+        ? dateParam
+        : !searchParam && dateParam !== 'ALL'
+        ? sortedDistinctDates[0] || ''
+        : '';
 
-    // Determine query filter
     const query: Record<string, any> = {};
 
-    if (dateParam && dateParam !== 'ALL') {
-      const escapedDate = dateParam.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      query.date = new RegExp(`^${escapedDate}`, 'i');
+    if (effectiveDate) {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) {
+        query.date = effectiveDate;
+      } else {
+        const escapedDate = effectiveDate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        query.date = new RegExp(`^${escapedDate}`, 'i');
+      }
     }
 
     if (warehouseParam && warehouseParam !== 'ALL') {
@@ -69,8 +95,11 @@ export async function GET(req: NextRequest) {
     }
 
     const receipts = await WarehouseReceipt.find(query)
+      .select(
+        '_id receipt warehouse warehouseEntry date mainMarka subMarka party english commodity chinese quantity weight volume phone partyPhone rate "Overall / Receipt Freight Rate" salesRate messageSent messageSentAt messageSentDate createdAt'
+      )
       .sort({ date: -1, createdAt: -1 })
-      .limit(2000)
+      .limit(effectiveDate ? 500 : searchParam ? 300 : 500)
       .lean();
 
     // 2. Fetch all MarkaAddress records to auto-populate party mobile numbers for marks missing phone
@@ -108,12 +137,19 @@ export async function GET(req: NextRequest) {
       )
     );
 
-    const trackingDocs = await ReceiptTracking.find({
-      $or: [
-        { 'receipts.receiptNo': { $in: receiptNumbers } },
-        { name: { $in: markNames.map((m) => new RegExp(`^${m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')) } }
-      ]
-    }).select('token name receipts.receiptNo').lean();
+    const trackingDocs =
+      receiptNumbers.length > 0 || markNames.length > 0
+        ? await ReceiptTracking.find({
+            $or: [
+              ...(receiptNumbers.length > 0 ? [{ 'receipts.receiptNo': { $in: receiptNumbers } }] : []),
+              ...(markNames.length > 0
+                ? [{ name: { $in: markNames.slice(0, 120).map((m) => new RegExp(`^${m.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')) } }]
+                : []),
+            ],
+          })
+            .select('token name receipts.receiptNo')
+            .lean()
+        : [];
 
     const receiptToTokenMap = new Map<string, string>();
     const markaToTokenMap = new Map<string, string>();
@@ -186,6 +222,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
+      selectedDate: effectiveDate,
       receipts: formattedReceipts,
       distinctDates: sortedDistinctDates,
       stats: {

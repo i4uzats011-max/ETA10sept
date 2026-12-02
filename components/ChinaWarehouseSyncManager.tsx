@@ -167,7 +167,7 @@ export default function ChinaWarehouseSyncManager() {
           })
           .catch(() => {});
       }
-    }, 120000);
+    }, 3600000);
     return () => clearInterval(interval);
   }, [autoSyncEnabled, selectedWarehouse, syncing, loadData]);
 

@@ -126,6 +126,7 @@ export interface IWarehouseReceipt extends Document {
   isVerified?: boolean;         // Verified in 10 AM / Sunday audit sync
   verifiedAt?: Date;            // Verification timestamp
   lastChinaSyncAt?: Date;       // Timestamp when last checked with China portal
+  chinaRawDate?: string;        // Exact full date+time string from China portal (CST)
   chinaId?: string;             // Internal ID from China warehouse portal
   chinaStockState?: number;     // 0 = In Stock, 1 = Out of Stock / Dispatched
   hasMismatch?: boolean;        // Whether receipt has an unresolved discrepancy with China portal
@@ -158,7 +159,7 @@ const WarehouseReceiptSchema = new Schema<IWarehouseReceipt>(
     party: { type: String, default: '', index: true, trim: true },
     warehouse: { type: String, default: 'China Warehouse', index: true, trim: true },
     warehouseEntry: { type: String, default: '', trim: true },
-    date: { type: String, default: '', required: true },
+    date: { type: String, default: '', required: true, index: true },
     quantity: { type: Number, default: 0 },
     loadedQuantity: { type: Number, default: 0 },
     remainingQuantity: { type: Number, default: 0 },
@@ -250,6 +251,7 @@ const WarehouseReceiptSchema = new Schema<IWarehouseReceipt>(
     unloadRemarks: { type: String, default: '', trim: true },
     unloadedAt: { type: Date, default: null },
     unloadedBy: { type: String, default: '', trim: true },
+    chinaRawDate: { type: String, default: '', trim: true },
   },
   {
     timestamps: true,
@@ -260,7 +262,8 @@ const WarehouseReceiptSchema = new Schema<IWarehouseReceipt>(
 // Enforce that receipt numbers are strictly unique warehouse-wise
 WarehouseReceiptSchema.index({ receipt: 1, warehouse: 1 }, { unique: true });
 
-// Fast search indexes for warehouse stock filtering, FIFO unloaded queries, and party lookups
+// Fast search indexes for warehouse stock filtering, FIFO unloaded queries, date-wise notifications, and party lookups
+WarehouseReceiptSchema.index({ date: -1, createdAt: -1 });
 WarehouseReceiptSchema.index({ warehouse: 1, status: 1 });
 WarehouseReceiptSchema.index({ warehouse: 1, remainingQuantity: 1, date: 1 });
 WarehouseReceiptSchema.index({ party: 1, warehouse: 1 });
