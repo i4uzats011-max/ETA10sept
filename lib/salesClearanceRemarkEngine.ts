@@ -496,14 +496,16 @@ export function buildSimpleEnglishClearanceRemark(
   const etaClean = String(opts.eta || doc.eta || doc.destinationDate || '').trim();
   const delDateClean = parseCleanIsoDate(opts.deliveryDate || doc.deliveryDate || '');
   const isItemDelivered =
-    Boolean(opts.isDelivered ?? doc.isDelivered) ||
-    /^delivered$/i.test(contStatClean) ||
-    /^delivered$/i.test(String(doc.status || '')) ||
-    doc.unloadStatus === 'fully_sent' ||
-    doc.goodsReceivedStatus === 'full';
+    !opts.forceTodayWarehouseEvaluation &&
+    (Boolean(opts.isDelivered ?? doc.isDelivered) ||
+      /^delivered$/i.test(contStatClean) ||
+      /^delivered$/i.test(String(doc.status || '')) ||
+      doc.unloadStatus === 'fully_sent' ||
+      doc.goodsReceivedStatus === 'full');
   const remQtyNum = doc.remainingQuantity !== undefined && doc.remainingQuantity !== null ? Number(doc.remainingQuantity) : null;
   const loadedQtyNum = doc.loadedQuantity !== undefined && doc.loadedQuantity !== null ? Number(doc.loadedQuantity) : 0;
   const isItemInContainer =
+    !opts.forceTodayWarehouseEvaluation &&
     !isItemDelivered &&
     (opts.isLoaded ||
       Boolean(contNameClean) ||
