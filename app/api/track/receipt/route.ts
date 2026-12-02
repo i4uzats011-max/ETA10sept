@@ -8,6 +8,7 @@ import { formatGlobalDate } from '@/lib/dateUtils';
 import { calculateCommittedEta, getContainerForReceiptDate } from '@/lib/committedEtaHelper';
 import { fetchSingleReceiptFromChina } from '@/lib/chinaSyncEngine';
 import { isAnyAuthenticated } from '@/lib/auth';
+import { isMarkaMatch, normalizeWhGroupCode } from '@/lib/liveTrackingResolver';
 
 export const dynamic = 'force-dynamic';
 
@@ -112,25 +113,47 @@ export async function GET(req: NextRequest) {
       };
     }
 
-    // Now query shipments strictly for this specific warehouse / receipt
-    let shipmentQuery: any;
+    // Query shipments using canonical Warehouse Group aliases (e.g. RS-21 === Guangzhou, AS-14 === Yiwu)
+    const receiptExactRegex = new RegExp(`^${receiptQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+    const getWarehouseAliasRegexes = (whName?: string): RegExp[] => {
+      const grp = normalizeWhGroupCode(whName);
+      if (grp === 'RS-21') return [/^RS-?21$/i, /^GZ$/i, /GUANGZHOU/i, /NANSHA/i];
+      if (grp === 'AS-14') return [/^AS-?14$/i, /^YW$/i, /YIWU/i];
+      if (grp === 'YW-55') return [/^YW-?55$/i, /^YW$/i, /YIWU/i];
+      const clean = String(whName || '').trim();
+      return clean ? [new RegExp(`^${clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')] : [];
+    };
+
+    let rawShipments: any[] = [];
     if (whItem) {
-      shipmentQuery = {
+      const whAliases = getWarehouseAliasRegexes(selectedWarehouse || whItem.warehouse);
+      rawShipments = await Shipment.find({
         $or: [
           { receiptId: whItem._id },
-          {
-            receipt: { $regex: new RegExp(`^${receiptQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
-            warehouse: new RegExp(`^${(selectedWarehouse || whItem.warehouse || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'),
-          },
+          ...(whAliases.length > 0
+            ? [{ receipt: { $regex: receiptExactRegex }, warehouse: { $in: whAliases } }]
+            : [{ receipt: { $regex: receiptExactRegex } }]),
         ],
-      };
-    } else {
-      shipmentQuery = {
-        receipt: { $regex: new RegExp(`^${receiptQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
-      };
-    }
+      })
+        .sort({ uploadedAt: -1 })
+        .lean();
 
-    const rawShipments: any[] = await Shipment.find(shipmentQuery).sort({ uploadedAt: -1 }).lean();
+      // Secondary composite match: same receipt + matching Marka if warehouse label differed completely
+      if (rawShipments.length === 0 && whItem.mainMarka) {
+        const candidateSh: any[] = await Shipment.find({ receipt: { $regex: receiptExactRegex } })
+          .sort({ uploadedAt: -1 })
+          .lean();
+        rawShipments = candidateSh.filter(
+          (sh) =>
+            isMarkaMatch(whItem.mainMarka, sh.mainMarka || sh.subMarka || sh.party) ||
+            (whItem.quantity && Number(sh.quantity) === Number(whItem.quantity))
+        );
+      }
+    } else {
+      rawShipments = await Shipment.find({ receipt: { $regex: receiptExactRegex } })
+        .sort({ uploadedAt: -1 })
+        .lean();
+    }
 
     if ((!rawShipments || rawShipments.length === 0) && !whItem) {
       return NextResponse.json(

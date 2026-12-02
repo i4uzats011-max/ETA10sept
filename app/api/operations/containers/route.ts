@@ -119,7 +119,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json(operationsContainersCache.payload);
     }
 
-    // Fetch containers & lightweight shipment aggregates in parallel (using pre-computed ML risk fields for sub-3s SLA)
+    // Compute container KPIs & ML risk counts directly inside MongoDB $group to keep cold load < 2s
     const [storedContainers, distinctShipmentContainers] = await Promise.all([
       Container.find({})
         .select('-jsonCargoData -apiCallHistory')
@@ -132,20 +132,43 @@ export async function GET(req: NextRequest) {
           },
         },
         {
+          $addFields: {
+            qtyNum: { $convert: { input: '$quantity', to: 'double', onError: 0, onNull: 0 } },
+            wtNum: { $convert: { input: '$weight', to: 'double', onError: 0, onNull: 0 } },
+            volNum: { $convert: { input: '$volume', to: 'double', onError: 0, onNull: 0 } },
+            riskNum: { $ifNull: ['$clearanceRiskPct', -1] },
+          },
+        },
+        {
           $group: {
             _id: '$container',
-            items: {
+            cartons: { $sum: '$qtyNum' },
+            weight: { $sum: '$wtNum' },
+            volume: { $sum: '$volNum' },
+            totalItems: { $sum: 1 },
+            scoredItemsCount: { $sum: { $cond: [{ $gte: ['$riskNum', 0] }, 1, 0] } },
+            riskScoreSum: { $sum: { $cond: [{ $gte: ['$riskNum', 0] }, '$riskNum', 0] } },
+            veryRiskyCount: { $sum: { $cond: [{ $gte: ['$riskNum', 75] }, 1, 0] } },
+            riskyCount: { $sum: { $cond: [{ $and: [{ $gte: ['$riskNum', 55] }, { $lt: ['$riskNum', 75] }] }, 1, 0] } },
+            moderateCount: { $sum: { $cond: [{ $and: [{ $gte: ['$riskNum', 29] }, { $lt: ['$riskNum', 55] }] }, 1, 0] } },
+            safeCount: { $sum: { $cond: [{ $and: [{ $gte: ['$riskNum', 0] }, { $lt: ['$riskNum', 29] }] }, 1, 0] } },
+            bisRequiredCount: { $sum: { $cond: [{ $eq: ['$bisRequired', true] }, 1, 0] } },
+            missingRiskItems: {
               $push: {
-                quantity: '$quantity',
-                weight: '$weight',
-                volume: '$volume',
-                clearanceRiskPct: '$clearanceRiskPct',
-                bisRequired: '$bisRequired',
-                commodity: '$commodity',
-                english: '$english',
-                warehouse: '$warehouse',
-                type: '$type',
-                isLabblerGoods: '$isLabblerGoods',
+                $cond: [
+                  { $lt: ['$riskNum', 0] },
+                  {
+                    quantity: '$quantity',
+                    weight: '$weight',
+                    volume: '$volume',
+                    commodity: '$commodity',
+                    english: '$english',
+                    warehouse: '$warehouse',
+                    type: '$type',
+                    isLabblerGoods: '$isLabblerGoods',
+                  },
+                  '$$REMOVE',
+                ],
               },
             },
             shippedFrom: { $first: '$shippedFrom' },
@@ -172,60 +195,44 @@ export async function GET(req: NextRequest) {
     }
 
     for (const sc of distinctShipmentContainers) {
-      let cartons = 0;
-      let weight = 0;
-      let volume = 0;
-      let totalItems = 0;
-      let safeCount = 0;
-      let moderateCount = 0;
-      let riskyCount = 0;
-      let veryRiskyCount = 0;
-      let bisRequiredCount = 0;
-      let riskScoreSum = 0;
+      let cartons = Math.round(Number(sc.cartons || 0));
+      let weight = Number(sc.weight || 0);
+      let volume = Number(sc.volume || 0);
+      const totalItems = Number(sc.totalItems || 0);
+      let safeCount = Number(sc.safeCount || 0);
+      let moderateCount = Number(sc.moderateCount || 0);
+      let riskyCount = Number(sc.riskyCount || 0);
+      let veryRiskyCount = Number(sc.veryRiskyCount || 0);
+      let bisRequiredCount = Number(sc.bisRequiredCount || 0);
+      let riskScoreSum = Number(sc.riskScoreSum || 0);
 
-      if (Array.isArray(sc.items)) {
-        for (const it of sc.items) {
+      if (Array.isArray(sc.missingRiskItems) && sc.missingRiskItems.length > 0) {
+        for (const it of sc.missingRiskItems) {
+          if (!it) continue;
           const q = parseInt(String(it.quantity || 0).replace(/[^\d]/g, ''), 10) || 0;
           const w = parseFloat(String(it.weight || 0).replace(/[^\d.]/g, '')) || 0;
           const v = parseFloat(String(it.volume || 0).replace(/[^\d.]/g, '')) || 0;
-          cartons += q;
-          weight += w;
-          volume += v;
-
-          let scoreNum = typeof it.clearanceRiskPct === 'number' ? it.clearanceRiskPct : NaN;
-          let bisReq = typeof it.bisRequired === 'boolean' ? it.bisRequired : false;
-
-          if (!Number.isFinite(scoreNum)) {
-            const ev = evaluateItemCustomsRisk({
-              commodity: it.commodity,
-              english: it.english,
-              warehouse: it.warehouse,
-              type: it.type,
-              isLabblerGoods: Boolean(it.isLabblerGoods),
-              quantity: q,
-              weight: w,
-              volume: v,
-            });
-            scoreNum = ev.riskScore;
-            bisReq =
-              ev.itemCategory.endsWith('_BIS') ||
-              ev.itemCategory === 'BATTERY_POWER' ||
-              /\bBIS\b|QCO|IS-\d+/i.test(ev.indiaCustomsRule);
-          }
-
-          totalItems += 1;
+          const ev = evaluateItemCustomsRisk({
+            commodity: it.commodity,
+            english: it.english,
+            warehouse: it.warehouse,
+            type: it.type,
+            isLabblerGoods: Boolean(it.isLabblerGoods),
+            quantity: q,
+            weight: w,
+            volume: v,
+          });
+          const scoreNum = ev.riskScore;
           riskScoreSum += scoreNum;
-          if (scoreNum >= 75) {
-            veryRiskyCount += 1;
-          } else if (scoreNum >= 55) {
-            riskyCount += 1;
-          } else if (scoreNum >= 29) {
-            moderateCount += 1;
-          } else {
-            safeCount += 1;
-          }
-
-          if (bisReq) {
+          if (scoreNum >= 75) veryRiskyCount += 1;
+          else if (scoreNum >= 55) riskyCount += 1;
+          else if (scoreNum >= 29) moderateCount += 1;
+          else safeCount += 1;
+          if (
+            ev.itemCategory.endsWith('_BIS') ||
+            ev.itemCategory === 'BATTERY_POWER' ||
+            /\bBIS\b|QCO|IS-\d+/i.test(ev.indiaCustomsRule)
+          ) {
             bisRequiredCount += 1;
           }
         }

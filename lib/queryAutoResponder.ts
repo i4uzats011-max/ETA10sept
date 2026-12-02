@@ -224,14 +224,16 @@ export async function processPendingCustomerQueries(options?: {
         for (const rNo of receiptList.length > 0 ? receiptList : [receiptNo]) {
           const allWh = (whList as any[]).filter((w) => String(w.receipt || '').trim().toUpperCase() === rNo.toUpperCase());
           const allSh = (shList as any[]).filter((s) => String(s.receipt || '').trim().toUpperCase() === rNo.toUpperCase());
-          // Prefer records matching query/link Marka if duplicates exist across parties
+          // Prefer records matching query/link Marka & WarehouseGroup strictly so duplicates NEVER mix across parties
+          const queryWhNorm = normalizeWhGroupCode(String((trackingDoc as any)?.receipts?.find((rx: any) => String(rx.receiptNo || '').trim().toUpperCase() === rNo.toUpperCase())?.warehouse || ''));
           const shMatches = queryMarkaHint
-            ? allSh.filter((s) => isMarkaMatch(queryMarkaHint, s.mainMarka || s.subMarka || s.party))
+            ? allSh.filter((s) => isMarkaMatch(queryMarkaHint, s.mainMarka || s.subMarka || s.party) && (!queryWhNorm || !normalizeWhGroupCode(s.warehouse) || normalizeWhGroupCode(s.warehouse) === queryWhNorm))
             : allSh;
           const whMatches = queryMarkaHint
-            ? allWh.filter((w) => isMarkaMatch(queryMarkaHint, w.mainMarka || w.subMarka || w.party))
+            ? allWh.filter((w) => isMarkaMatch(queryMarkaHint, w.mainMarka || w.subMarka || w.party) && (!queryWhNorm || normalizeWhGroupCode(w.warehouse) === queryWhNorm))
             : allWh;
-          const finalSh = shMatches.length > 0 ? shMatches : allSh;
+          // CRITICAL GUARD: If Marka matched WarehouseReceipt but NO Shipment matches that Marka, DO NOT borrow another customer's Shipment!
+          const finalSh = shMatches.length > 0 ? shMatches : (whMatches.length > 0 ? [] : allSh);
           const finalWh = whMatches.length > 0 ? whMatches : allWh;
           const primaryWh = finalWh[0];
           const commName = primaryWh?.english || primaryWh?.commodity || finalSh[0]?.english || finalSh[0]?.commodity || 'General Cargo';

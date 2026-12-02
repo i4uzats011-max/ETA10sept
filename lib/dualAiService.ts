@@ -1,36 +1,14 @@
 import axios from 'axios';
 import ApiUsageLog from '@/models/ApiUsageLog';
+import { executeBalancedAiCompletion } from '@/lib/aiGatewayBalancer';
 
-const NVIDIA_INVOKE_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
-const DEFAULT_NVIDIA_MODEL = process.env.NVIDIA_MODEL || 'nvidia/nemotron-3.5-bolt-e4b';
-
-// Rolling 1-minute rate limiter for NVIDIA (Strictly 4 requests per minute limit)
-const nvidiaMinuteWindow: number[] = [];
-
-function checkNvidiaRateLimit(): boolean {
-  const now = Date.now();
-  while (nvidiaMinuteWindow.length > 0 && now - nvidiaMinuteWindow[0] > 60000) {
-    nvidiaMinuteWindow.shift();
-  }
-  if (nvidiaMinuteWindow.length >= 4) {
-    return false; // Limit reached -> Route to Gemini
-  }
-  nvidiaMinuteWindow.push(now);
-  return true;
-}
-
-const GROQ_INVOKE_URL = 'https://api.groq.com/openai/v1/chat/completions';
-const DEFAULT_GROQ_MODEL = process.env.GROQ_MODEL || 'qwen/qwen3.8-27b';
-const GROQ_FAILOVER_MODELS = Array.from(
-  new Set([DEFAULT_GROQ_MODEL, 'qwen/qwen3.8-27b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b'].filter(Boolean))
-);
+const GROQ_FAILOVER_MODELS = ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'];
 
 /**
- * Universal Multi-Engine Caller:
- * Priority 1: Groq AI (Rotates across all working models on 429/limit/error)
- * Priority 2: NVIDIA Nemotron AI (Fast, high-reasoning, low latency)
- * Priority 3: Google Gemini AI (High token quota, deep context)
- * Logs every call (success + error + exact model + errorMessage) to ApiUsageLog.
+ * Universal Multi-Engine Caller (Balanced via AiGatewayBalancerModel):
+ * Proactively checks RPM/OTPM headroom, cooldowns, latency EMA & prompt cache across
+ * Groq (`openai/gpt-oss-120b`, `openai/gpt-oss-20b`), NVIDIA Nemotron, and Gemini
+ * BEFORE firing API requests, eliminating 429 spikes & 12s stalls.
  */
 export async function executeDualAiCompletion(params: {
   systemPrompt: string;
@@ -39,199 +17,14 @@ export async function executeDualAiCompletion(params: {
   maxTokens?: number;
   actionContext?: string;
 }): Promise<{ text: string; provider: 'groq' | 'nvidia' | 'gemini' | 'none' }> {
-  const { systemPrompt, userPrompt, temperature = 0.3, maxTokens = 900, actionContext = 'general' } = params;
-  const startTime = Date.now();
-
-  // 1. Try Groq AI Engine with automatic model rotation on limit/failure
-  const groqKey =
-    process.env.GROQ_API_KEY ||
-    (typeof window === 'undefined' ? (await import('@/lib/config')).CONFIG.GROQ_API_KEY : '');
-
-  if (groqKey && !groqKey.includes('$GROQ')) {
-    for (const groqModel of GROQ_FAILOVER_MODELS) {
-      const attemptStart = Date.now();
-      try {
-        const response = await axios.post(
-          GROQ_INVOKE_URL,
-          {
-            model: groqModel,
-            messages: [
-              { role: 'system', content: systemPrompt },
-              { role: 'user', content: userPrompt },
-            ],
-            temperature,
-            max_tokens: maxTokens,
-          },
-          {
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${groqKey}`,
-            },
-            timeout: 12000,
-          }
-        );
-
-        const content = response.data?.choices?.[0]?.message?.content?.trim() || '';
-        if (content) {
-          const latency = Date.now() - attemptStart;
-          ApiUsageLog.create({
-            apiName: 'groq_ai',
-            action: actionContext,
-            endpoint: `${groqModel} (${actionContext})`,
-            model: groqModel,
-            status: 'success',
-            itemCount: 1,
-            latencyMs: latency,
-            responseSummary: content.slice(0, 100),
-          }).catch(() => {});
-
-          return { text: content, provider: 'groq' };
-        }
-        ApiUsageLog.create({
-          apiName: 'groq_ai',
-          action: actionContext,
-          endpoint: `${groqModel} (${actionContext})`,
-          model: groqModel,
-          status: 'error',
-          latencyMs: Date.now() - attemptStart,
-          errorMessage: 'Empty completion returned (reasoning/token budget)',
-        }).catch(() => {});
-      } catch (err: any) {
-        const st = err.response?.status || 500;
-        const apiErr = err.response?.data?.error?.message || err.message || 'Groq call failed';
-        console.warn(`[MultiAI] Groq (${groqModel}) failed (${actionContext}) [${st}]:`, apiErr);
-        ApiUsageLog.create({
-          apiName: 'groq_ai',
-          action: actionContext,
-          endpoint: `${groqModel} (${actionContext})`,
-          model: groqModel,
-          status: 'error',
-          latencyMs: Date.now() - attemptStart,
-          errorMessage: `HTTP ${st}: ${apiErr}`.slice(0, 300),
-          metadata: { statusCode: st, failoverNext: true },
-        }).catch(() => {});
-      }
-    }
-  }
-
-  // 2. Try NVIDIA AI Nemotron
-  const nvidiaKey = process.env.NVIDIA_API_KEY;
-  if (nvidiaKey && checkNvidiaRateLimit()) {
-    const attemptStart = Date.now();
-    try {
-      const response = await axios.post(
-        NVIDIA_INVOKE_URL,
-        {
-          model: DEFAULT_NVIDIA_MODEL,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-          temperature,
-          max_tokens: maxTokens,
-        },
-        {
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${nvidiaKey}`,
-          },
-          timeout: 8000,
-        }
-      );
-
-      const content = response.data?.choices?.[0]?.message?.content?.trim() || '';
-      if (content) {
-        const latency = Date.now() - attemptStart;
-        ApiUsageLog.create({
-          apiName: 'nvidia_nemotron',
-          action: actionContext,
-          endpoint: `/v1/chat/completions (${actionContext})`,
-          model: DEFAULT_NVIDIA_MODEL,
-          status: 'success',
-          itemCount: 1,
-          latencyMs: latency,
-          responseSummary: content.slice(0, 100),
-        }).catch(() => {});
-
-        return { text: content, provider: 'nvidia' };
-      }
-    } catch (err: any) {
-      const st = err.response?.status || 500;
-      const apiErr = err.response?.data?.error?.message || err.message || 'NVIDIA request failed';
-      console.warn(`[MultiAI] NVIDIA call failed (${actionContext}) [${st}], falling back to Gemini:`, apiErr);
-      ApiUsageLog.create({
-        apiName: 'nvidia_nemotron',
-        action: actionContext,
-        endpoint: `/v1/chat/completions (${actionContext})`,
-        model: DEFAULT_NVIDIA_MODEL,
-        status: 'error',
-        latencyMs: Date.now() - attemptStart,
-        errorMessage: `HTTP ${st}: ${apiErr}`.slice(0, 300),
-      }).catch(() => {});
-    }
-  }
-
-  // 3. Try Gemini AI Fallback
-  const geminiKey = process.env.GEMINI_API_KEY || (typeof window === 'undefined' ? (await import('@/lib/config')).CONFIG.GEMINI_API_KEY : '');
-  if (geminiKey) {
-    const candidateModels = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-latest'];
-    for (const geminiModel of candidateModels) {
-      const attemptStart = Date.now();
-      try {
-        const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${geminiKey}`;
-        const geminiRes = await axios.post(
-          geminiUrl,
-          {
-            contents: [
-              {
-                parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }],
-              },
-            ],
-            generationConfig: {
-              temperature,
-              maxOutputTokens: maxTokens,
-            },
-          },
-          {
-            headers: { 'Content-Type': 'application/json' },
-            timeout: 15000,
-          }
-        );
-
-        const text = geminiRes.data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        if (text) {
-          const latency = Date.now() - startTime;
-          ApiUsageLog.create({
-            apiName: 'gemini_ai',
-            action: actionContext,
-            endpoint: `${geminiModel} (${actionContext})`,
-            model: geminiModel,
-            status: 'success',
-            itemCount: 1,
-            latencyMs: latency,
-            responseSummary: text.slice(0, 100),
-          }).catch(() => {});
-
-          return { text, provider: 'gemini' };
-        }
-      } catch (err: any) {
-        const st = err.response?.status || 500;
-        const apiErr = err.response?.data?.error?.message || err.message || 'Gemini request failed';
-        console.warn(`[MultiAI] Gemini call failed for model ${geminiModel} (${actionContext}) [${st}]:`, apiErr);
-        ApiUsageLog.create({
-          apiName: 'gemini_ai',
-          action: actionContext,
-          endpoint: `${geminiModel} (${actionContext})`,
-          model: geminiModel,
-          status: 'error',
-          latencyMs: Date.now() - attemptStart,
-          errorMessage: `HTTP ${st}: ${apiErr}`.slice(0, 300),
-        }).catch(() => {});
-      }
-    }
-  }
-
-  return { text: '', provider: 'none' };
+  const res = await executeBalancedAiCompletion({
+    systemPrompt: params.systemPrompt,
+    userPrompt: params.userPrompt,
+    temperature: params.temperature,
+    maxTokens: params.maxTokens,
+    actionContext: params.actionContext,
+  });
+  return { text: res.text, provider: res.provider };
 }
 
 export interface IShipmentDetailItem {

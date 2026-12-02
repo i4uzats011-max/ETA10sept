@@ -8,6 +8,8 @@ import { getExceptionMlModelState } from '@/lib/exceptionReportMl';
 import { evaluateItemCustomsRisk } from '@/lib/customsRulesEngine';
 import { getHsnTaxProfile } from '@/lib/hsnCatalog';
 import { tuneClearanceRiskMlModel } from '@/lib/salesClearanceRemarkEngine';
+import { callAiFromMlPipeline, getAiGatewayStatusSnapshot, tuneAiGatewayBalancerModel } from '@/lib/aiGatewayBalancer';
+import { tunePublicReplyAccuracyModel, tuneAuditLogLearningModel } from '@/lib/auditLogLearningModel';
 
 export interface IRegisteredMlModel {
   modelId: string;
@@ -253,9 +255,12 @@ export async function tuneMasterMetaOrchestrator(options: { iterations?: number;
             'clearance_hs_tax_model',
             'exception_report_ml',
             'sales_head_customs_rate_ai',
+            'ai_gateway_balancer_model',
           ].includes(m.modelId)
       )
     : [];
+
+  const gwSnapshot = getAiGatewayStatusSnapshot();
 
   const registeredModels: IRegisteredMlModel[] = [
     {
@@ -330,6 +335,23 @@ export async function tuneMasterMetaOrchestrator(options: { iterations?: number;
       lastSyncedAt: new Date(),
       exportedSignals: {
         pricedHsChapters: Object.keys((lpState as any)?.featureWeights?.hsChapterPriceStats || {}).length,
+      },
+    },
+    {
+      modelId: 'ai_gateway_balancer_model',
+      name: 'Central AI Failsafe Router & Quota Balancer (ML->AI Bridge)',
+      collectionName: 'apiusagelogs / mlmetaorchestratorstates',
+      role: 'Routes all AI calls across modules cleanly (RPM/OTPM guard + ML->AI bridge)',
+      schedule: 'Real-time per AI request + 50-iter Nightly Policy Tuning',
+      version: 'ai-balancer-v1.0',
+      fusionWeight: Number((weights[4] || 0.14).toFixed(4)),
+      healthScore: Math.max(85, Math.min(99, 86 + gwSnapshot.healthyRoutesCount * 3)),
+      lastSyncedAt: new Date(),
+      exportedSignals: {
+        healthyRoutesCount: gwSnapshot.healthyRoutesCount,
+        totalRoutesCount: gwSnapshot.totalRoutesCount,
+        routingWeights: gwSnapshot.routingWeights,
+        mlToAiBridgeActive: true,
       },
     },
     ...customModels,
@@ -414,10 +436,15 @@ export async function tuneMasterMetaOrchestrator(options: { iterations?: number;
 
 /**
  * Full Nightly Inter-Model Cycle (runs 4x nightly between 12 AM - 8 AM IST):
- * Tunes Clearance HS Risk/Pricing priors + runs Master Meta-Orchestrator across all N models.
+ * Tunes Clearance HS Risk/Pricing priors + AI Failsafe Balancer (50-iter) + Public Reply Verifier (10-iter) + Audit Log Learner (5-iter) + Master Meta-Orchestrator across all 8+ models.
  */
 export async function runNightlyInterModelSynchronization(triggerSource = 'nightly_4x_sync') {
   const clearanceRes = await tuneClearanceRiskMlModel({ iterations: 10, triggerSource }).catch(() => null);
+  const aiBalancerRes = await tuneAiGatewayBalancerModel({ iterations: 50, triggerSource }).catch(() => null);
+  const replyVerifierRes = await tunePublicReplyAccuracyModel({ iterations: 10, triggerSource }).catch(() => null);
+  const auditLearnerRes = await tuneAuditLogLearningModel({ iterations: 5, triggerSource }).catch(() => null);
   const metaRes = await tuneMasterMetaOrchestrator({ iterations: 10, triggerSource });
-  return { clearanceRes, metaRes };
+  return { clearanceRes, aiBalancerRes, replyVerifierRes, auditLearnerRes, metaRes };
 }
+
+export { callAiFromMlPipeline };

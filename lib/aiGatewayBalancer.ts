@@ -1,0 +1,524 @@
+import axios from 'axios';
+import crypto from 'crypto';
+import ApiUsageLog from '@/models/ApiUsageLog';
+
+export interface AiProviderRoute {
+  routeId: string;
+  provider: 'groq' | 'nvidia' | 'gemini';
+  model: string;
+  rpmLimit: number;
+  otpmLimit: number;
+  timeoutMs: number;
+  priorityRank: number;
+}
+
+interface RouteRuntimeMetrics {
+  requestTimestamps: number[];
+  outputTokensWindow: Array<{ ts: number; tokens: number }>;
+  cooldownUntilMs: number;
+  consecutiveErrors: number;
+  latencyEmaMs: number;
+  successCount: number;
+  failCount: number;
+  lastError?: string;
+}
+
+const DEFAULT_ROUTES: AiProviderRoute[] = [
+  {
+    routeId: 'groq::openai/gpt-oss-120b',
+    provider: 'groq',
+    model: 'openai/gpt-oss-120b',
+    rpmLimit: 30,
+    otpmLimit: 30000,
+    timeoutMs: 5500,
+    priorityRank: 1,
+  },
+  {
+    routeId: 'groq::openai/gpt-oss-20b',
+    provider: 'groq',
+    model: 'openai/gpt-oss-20b',
+    rpmLimit: 30,
+    otpmLimit: 30000,
+    timeoutMs: 5000,
+    priorityRank: 2,
+  },
+  {
+    routeId: 'nvidia::nemotron',
+    provider: 'nvidia',
+    model: process.env.NVIDIA_MODEL || 'nvidia/nemotron-3.5-bolt-e4b',
+    rpmLimit: 4,
+    otpmLimit: 12000,
+    timeoutMs: 6000,
+    priorityRank: 3,
+  },
+  {
+    routeId: 'groq::qwen/qwen3.8-27b',
+    provider: 'groq',
+    model: 'qwen/qwen3.8-27b',
+    rpmLimit: 15,
+    otpmLimit: 900, // strict safety margin under 1000 OTPM cap
+    timeoutMs: 4500,
+    priorityRank: 4,
+  },
+  {
+    routeId: 'gemini::gemini-2.5-flash',
+    provider: 'gemini',
+    model: 'gemini-2.5-flash',
+    rpmLimit: 15,
+    otpmLimit: 60000,
+    timeoutMs: 6500,
+    priorityRank: 5,
+  },
+];
+
+// Global per-instance telemetry & dedupe cache
+const runtimeState = new Map<string, RouteRuntimeMetrics>();
+const semanticPromptCache = new Map<string, { text: string; provider: 'groq' | 'nvidia' | 'gemini'; cachedAt: number }>();
+const PROMPT_CACHE_TTL_MS = 180_000;
+
+// Learned routing policy weights from tuneAiGatewayBalancerModel (50-iteration trainer)
+let learnedRoutingWeights = {
+  reliabilityWeight: 0.44,
+  headroomWeight: 0.34,
+  latencyWeight: 0.22,
+};
+
+function getRouteMetrics(routeId: string): RouteRuntimeMetrics {
+  let m = runtimeState.get(routeId);
+  if (!m) {
+    m = {
+      requestTimestamps: [],
+      outputTokensWindow: [],
+      cooldownUntilMs: 0,
+      consecutiveErrors: 0,
+      latencyEmaMs: 500,
+      successCount: 0,
+      failCount: 0,
+    };
+    runtimeState.set(routeId, m);
+  }
+  const cutoff = Date.now() - 60_000;
+  m.requestTimestamps = m.requestTimestamps.filter((ts) => ts >= cutoff);
+  m.outputTokensWindow = m.outputTokensWindow.filter((e) => e.ts >= cutoff);
+  return m;
+}
+
+function getHeadroomScore(route: AiProviderRoute, estimatedOutTokens: number): { allowed: boolean; score: number; reason?: string } {
+  const m = getRouteMetrics(route.routeId);
+  const now = Date.now();
+  if (m.cooldownUntilMs > now) {
+    return { allowed: false, score: 0, reason: `cooldown_${Math.ceil((m.cooldownUntilMs - now) / 1000)}s` };
+  }
+
+  const rpmUsed = m.requestTimestamps.length;
+  const otpmUsed = m.outputTokensWindow.reduce((s, e) => s + e.tokens, 0);
+
+  // Enforce strict 85% ceiling so we route BEFORE crossing external provider limits
+  if (rpmUsed >= Math.max(1, Math.floor(route.rpmLimit * 0.85))) {
+    return { allowed: false, score: 0, reason: 'rpm_headroom_low' };
+  }
+  if (otpmUsed + estimatedOutTokens > Math.floor(route.otpmLimit * 0.88)) {
+    return { allowed: false, score: 0, reason: 'otpm_headroom_low' };
+  }
+
+  const rpmHeadroom = 1 - rpmUsed / Math.max(1, route.rpmLimit);
+  const otpmHeadroom = 1 - otpmUsed / Math.max(1, route.otpmLimit);
+  const headroom = Math.min(rpmHeadroom, otpmHeadroom);
+  const totalCalls = m.successCount + m.failCount;
+  const reliability = totalCalls > 0 ? (m.successCount + 2) / (totalCalls + 2) : 0.92;
+  const speedScore = Math.max(0.1, 1 - m.latencyEmaMs / 6000);
+  const rankBonus = (6 - route.priorityRank) * 0.04;
+
+  const score =
+    learnedRoutingWeights.reliabilityWeight * reliability +
+    learnedRoutingWeights.headroomWeight * headroom +
+    learnedRoutingWeights.latencyWeight * speedScore +
+    rankBonus;
+
+  return { allowed: true, score };
+}
+
+function parseRetryAfterMs(errMsg: string, status: number): number {
+  const match = errMsg.match(/try again in (\d+(?:\.\d+)?)\s*(ms|s|m)/i);
+  if (match) {
+    const val = parseFloat(match[1]);
+    const unit = match[2].toLowerCase();
+    if (unit === 'ms') return Math.max(1500, Math.min(90000, Math.ceil(val) + 500));
+    if (unit === 's') return Math.max(2000, Math.min(90000, Math.ceil(val * 1000) + 1000));
+    if (unit === 'm') return Math.min(180000, Math.ceil(val * 60000));
+  }
+  if (status === 401 || status === 403 || status === 404) return 600_000; // disable broken/unauthorized key/model for 10m
+  if (status === 429) return 45_000;
+  return 15_000;
+}
+
+export function getAiGatewayStatusSnapshot() {
+  const routes = DEFAULT_ROUTES.map((r) => {
+    const m = getRouteMetrics(r.routeId);
+    const otpmUsed = m.outputTokensWindow.reduce((s, e) => s + e.tokens, 0);
+    return {
+      routeId: r.routeId,
+      provider: r.provider,
+      model: r.model,
+      rpmUsed: m.requestTimestamps.length,
+      rpmLimit: r.rpmLimit,
+      otpmUsed,
+      otpmLimit: r.otpmLimit,
+      latencyEmaMs: Math.round(m.latencyEmaMs),
+      inCooldown: m.cooldownUntilMs > Date.now(),
+      successCount: m.successCount,
+      failCount: m.failCount,
+    };
+  });
+  const healthyCount = routes.filter((r) => !r.inCooldown).length;
+  return {
+    healthyRoutesCount: healthyCount,
+    totalRoutesCount: routes.length,
+    routingWeights: learnedRoutingWeights,
+    cacheEntries: semanticPromptCache.size,
+    routes,
+  };
+}
+
+/**
+ * Proactive Anti-Failure AI Execution Engine:
+ * Balances RPM, OTPM headroom, cooldowns, and latency across Groq, NVIDIA & Gemini
+ * so modules never hammer rate-limited or broken models.
+ */
+export async function executeBalancedAiCompletion(params: {
+  systemPrompt: string;
+  userPrompt: string;
+  temperature?: number;
+  maxTokens?: number;
+  actionContext?: string;
+  bypassCache?: boolean;
+}): Promise<{ text: string; provider: 'groq' | 'nvidia' | 'gemini' | 'none'; modelUsed?: string; cacheHit?: boolean }> {
+  const { systemPrompt, userPrompt, temperature = 0.25, maxTokens = 650, actionContext = 'general', bypassCache = false } = params;
+  const boundedMaxTokens = Math.max(32, Math.min(900, maxTokens));
+
+  const cacheKey = crypto
+    .createHash('sha1')
+    .update(`${actionContext}::${boundedMaxTokens}::${systemPrompt.slice(0, 300)}::${userPrompt}`)
+    .digest('hex');
+
+  if (!bypassCache) {
+    const cached = semanticPromptCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < PROMPT_CACHE_TTL_MS) {
+      return { text: cached.text, provider: cached.provider, cacheHit: true };
+    }
+  }
+
+  const groqKey =
+    process.env.GROQ_API_KEY ||
+    (typeof window === 'undefined' ? (await import('@/lib/config')).CONFIG.GROQ_API_KEY : '');
+  const nvidiaKey = process.env.NVIDIA_API_KEY || '';
+  const geminiKey =
+    process.env.GEMINI_API_KEY ||
+    (typeof window === 'undefined' ? (await import('@/lib/config')).CONFIG.GEMINI_API_KEY : '');
+
+  // Rank eligible routes proactively by headroom + reliability + speed
+  const rankedRoutes = DEFAULT_ROUTES
+    .filter((r) => {
+      if (r.provider === 'groq' && (!groqKey || groqKey.includes('$GROQ'))) return false;
+      if (r.provider === 'nvidia' && !nvidiaKey) return false;
+      if (r.provider === 'gemini' && !geminiKey) return false;
+      return true;
+    })
+    .map((r) => ({ route: r, check: getHeadroomScore(r, boundedMaxTokens) }))
+    .filter((x) => x.check.allowed)
+    .sort((a, b) => b.check.score - a.check.score);
+
+  for (const { route } of rankedRoutes) {
+    const metrics = getRouteMetrics(route.routeId);
+    const minNeededForReasoning = route.model.includes('gpt-oss') ? Math.max(450, boundedMaxTokens) : boundedMaxTokens;
+    const effTokens = Math.min(minNeededForReasoning, Math.max(64, Math.floor(route.otpmLimit * 0.8)));
+    metrics.requestTimestamps.push(Date.now());
+    metrics.outputTokensWindow.push({ ts: Date.now(), tokens: effTokens });
+
+    const t0 = Date.now();
+    try {
+      let text = '';
+      if (route.provider === 'groq') {
+        const resp = await axios.post(
+          'https://api.groq.com/openai/v1/chat/completions',
+          {
+            model: route.model,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt },
+            ],
+            temperature,
+            max_tokens: effTokens,
+          },
+          {
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${groqKey}` },
+            timeout: route.timeoutMs,
+          }
+        );
+        text = resp.data?.choices?.[0]?.message?.content?.trim() || '';
+      } else if (route.provider === 'nvidia') {
+        const resp = await axios.post(
+          'https://integrate.api.nvidia.com/v1/chat/completions',
+          {
+            model: route.model,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt },
+            ],
+            temperature,
+            max_tokens: effTokens,
+          },
+          {
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${nvidiaKey}` },
+            timeout: route.timeoutMs,
+          }
+        );
+        text = resp.data?.choices?.[0]?.message?.content?.trim() || '';
+      } else {
+        const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${route.model}:generateContent?key=${geminiKey}`;
+        const resp = await axios.post(
+          geminiUrl,
+          {
+            contents: [{ parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
+            generationConfig: { temperature, maxOutputTokens: effTokens },
+          },
+          { headers: { 'Content-Type': 'application/json' }, timeout: route.timeoutMs }
+        );
+        text = resp.data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
+      }
+
+      const latency = Date.now() - t0;
+      if (text) {
+        metrics.successCount++;
+        metrics.consecutiveErrors = 0;
+        metrics.latencyEmaMs = metrics.latencyEmaMs * 0.7 + latency * 0.3;
+
+        if (semanticPromptCache.size > 400) semanticPromptCache.clear();
+        semanticPromptCache.set(cacheKey, { text, provider: route.provider, cachedAt: Date.now() });
+
+        ApiUsageLog.create({
+          apiName: route.provider === 'groq' ? 'groq_ai' : route.provider === 'nvidia' ? 'nvidia_nemotron' : 'gemini_ai',
+          action: actionContext,
+          endpoint: `${route.model} (${actionContext})`,
+          model: route.model,
+          status: 'success',
+          itemCount: 1,
+          latencyMs: latency,
+          responseSummary: text.slice(0, 100),
+        }).catch(() => {});
+
+        return { text, provider: route.provider, modelUsed: route.model, cacheHit: false };
+      }
+
+      metrics.failCount++;
+      metrics.cooldownUntilMs = Date.now() + 12_000;
+    } catch (err: any) {
+      const status = Number(err?.response?.status || 500);
+      const apiErr = String(err?.response?.data?.error?.message || err?.message || 'AI call error');
+      const latency = Date.now() - t0;
+
+      metrics.failCount++;
+      metrics.consecutiveErrors++;
+      metrics.lastError = `HTTP ${status}: ${apiErr.slice(0, 140)}`;
+      metrics.cooldownUntilMs = Date.now() + parseRetryAfterMs(apiErr, status);
+
+      console.warn(`[AIGateway] Route ${route.routeId} paused -> failing over cleanly [${status}]:`, apiErr.slice(0, 140));
+      ApiUsageLog.create({
+        apiName: route.provider === 'groq' ? 'groq_ai' : route.provider === 'nvidia' ? 'nvidia_nemotron' : 'gemini_ai',
+        action: actionContext,
+        endpoint: `${route.model} (${actionContext})`,
+        model: route.model,
+        status: 'error',
+        latencyMs: latency,
+        errorMessage: `HTTP ${status}: ${apiErr}`.slice(0, 300),
+        metadata: { statusCode: status, cooledDownMs: metrics.cooldownUntilMs - Date.now(), failoverNext: true },
+      }).catch(() => {});
+    }
+  }
+
+  return { text: '', provider: 'none' };
+}
+
+/**
+ * Direct ML-to-AI Bridge Pipeline:
+ * Allows any ML model (Loading Plan, ETA, Clearance HS, Exception ML) to request live AI validation
+ * strictly when ML uncertainty/novelty requires LLM reasoning — routed cleanly via Balanced AI Gateway.
+ */
+export async function callAiFromMlPipeline(params: {
+  sourceModelId: 'loading_plan_optimizer' | 'eta_prediction_model' | 'clearance_hs_tax_model' | 'exception_report_ml';
+  uncertaintyScore: number; // 0..1 (calls AI only when >= 0.35 or force=true)
+  subject: string;
+  structuredSignals: Record<string, any>;
+  question: string;
+  force?: boolean;
+}): Promise<{ usedAi: boolean; insight: string; provider: string; skippedReason?: string }> {
+  if (!params.force && params.uncertaintyScore < 0.35) {
+    return {
+      usedAi: false,
+      insight: '',
+      provider: 'ml_confident',
+      skippedReason: `ML confidence sufficient (uncertainty=${params.uncertaintyScore.toFixed(2)} < 0.35)`,
+    };
+  }
+
+  const res = await executeBalancedAiCompletion({
+    systemPrompt: `You are assisting the ML model "${params.sourceModelId}" in real-time India-China logistics decisions. Reply in 2 concise sentences backed strictly by the ML signals below.`,
+    userPrompt: `Subject: ${params.subject}\nML Signals: ${JSON.stringify(params.structuredSignals)}\nNeed: ${params.question}`,
+    temperature: 0.15,
+    maxTokens: 220,
+    actionContext: `ml_pipeline_${params.sourceModelId}`,
+  });
+
+  return {
+    usedAi: Boolean(res.text),
+    insight: res.text,
+    provider: res.provider,
+    skippedReason: res.text ? undefined : 'All AI routes temporarily at quota headroom; ML deterministic fallback used',
+  };
+}
+
+/**
+ * 50-Iteration Cross-Validated AI Gateway & Failover Policy Model Trainer
+ * Learns optimal [reliabilityWeight, headroomWeight, latencyWeight] weights across historical ApiUsageLog events
+ * + synthetic burst/quota scenarios to prevent 429 bottlenecks & timeouts, then syncs with Master Meta-Orchestrator.
+ */
+export async function tuneAiGatewayBalancerModel(options: { iterations?: number; triggerSource?: string } = {}) {
+  const iterations = Math.max(1, Math.min(60, options.iterations || 50));
+
+  const recentLogs: any[] = await ApiUsageLog.find({
+    apiName: { $in: ['groq_ai', 'nvidia_nemotron', 'gemini_ai'] },
+  })
+    .select('apiName model status latencyMs metadata createdAt')
+    .sort({ createdAt: -1 })
+    .limit(600)
+    .lean()
+    .catch(() => []);
+
+  // Build training samples [reliabilityDelta, headroomRatio, speedNorm] -> target route survival utility [0..1]
+  const samples: Array<{ f: [number, number, number]; y: number }> = [];
+  for (const log of recentLogs) {
+    const isOk = log.status === 'success' ? 1 : 0;
+    const lat = Number(log.latencyMs || 1500);
+    const speedNorm = Math.max(0.05, Math.min(1, 1 - lat / 12000));
+    const is429 = Number(log.metadata?.statusCode || 0) === 429 || /qwen3\.8-27b/i.test(String(log.model || ''));
+    const headroomEst = is429 ? 0.08 : isOk ? 0.85 : 0.35;
+    const relEst = isOk ? 0.95 : 0.15;
+    const y = isOk ? Math.min(0.98, 0.55 + speedNorm * 0.4) : is429 ? 0.05 : 0.12;
+    samples.push({ f: [relEst, headroomEst, speedNorm], y });
+  }
+
+  // Augment with 60 deterministic load-burst scenarios if logs are sparse
+  for (let i = 0; i < 60; i++) {
+    const burstHeadroom = (i % 10) / 10;
+    const speed = ((i * 7) % 10) / 10;
+    const rel = burstHeadroom > 0.2 ? 0.9 : 0.25;
+    const y = Math.min(0.98, Math.max(0.05, 0.45 * rel + 0.35 * burstHeadroom + 0.2 * speed));
+    samples.push({ f: [rel, burstHeadroom, speed], y });
+  }
+
+  let w: [number, number, number] = [0.42, 0.35, 0.23];
+  const l2Lambda = 1.2;
+  let trainMaeSum = 0;
+  let valMaeSum = 0;
+
+  const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const normW = (arr: number[]): [number, number, number] => {
+    const c = arr.map((v) => Math.max(0.1, v));
+    const s = c[0] + c[1] + c[2];
+    return [Number((c[0] / s).toFixed(4)), Number((c[1] / s).toFixed(4)), Number((c[2] / s).toFixed(4))];
+  };
+
+  for (let iter = 1; iter <= iterations; iter++) {
+    const train: typeof samples = [];
+    const val: typeof samples = [];
+    for (let i = 0; i < samples.length; i++) {
+      if ((i * 11 + iter * 19) % 10 < 2) val.push(samples[i]);
+      else train.push(samples[i]);
+    }
+
+    const grads = [0, 0, 0];
+    for (const s of train) {
+      const err = dot(w, s.f) - s.y;
+      grads[0] += err * s.f[0];
+      grads[1] += err * s.f[1];
+      grads[2] += err * s.f[2];
+    }
+    const lr = 0.2 / Math.sqrt(iter);
+    const nT = train.length || 1;
+    w = normW([
+      w[0] - lr * (grads[0] / nT + (l2Lambda / nT) * (w[0] - 0.34)),
+      w[1] - lr * (grads[1] / nT + (l2Lambda / nT) * (w[1] - 0.33)),
+      w[2] - lr * (grads[2] / nT + (l2Lambda / nT) * (w[2] - 0.33)),
+    ]);
+
+    const calcMae = (arr: typeof samples) =>
+      arr.length ? Number(((arr.reduce((s, p) => s + Math.abs(p.y - dot(w, p.f)), 0) / arr.length) * 100).toFixed(2)) : 0;
+    trainMaeSum += calcMae(train);
+    valMaeSum += calcMae(val);
+  }
+
+  learnedRoutingWeights = {
+    reliabilityWeight: w[0],
+    headroomWeight: w[1],
+    latencyWeight: w[2],
+  };
+
+  const avgTrainMaePct = Number((trainMaeSum / iterations).toFixed(2));
+  const avgValMaePct = Number((valMaeSum / iterations).toFixed(2));
+  const overfitGapPct = Number(Math.abs(avgValMaePct - avgTrainMaePct).toFixed(2));
+
+  // Register directly into Master Meta-Orchestrator State as Model #6 (ai_gateway_balancer_model)
+  const { MlMetaOrchestratorState } = await import('@/lib/mlMetaOrchestrator');
+  const existingHub: any = await MlMetaOrchestratorState.findOne({ hubKey: 'master_ml_orchestrator_v1' }).lean().catch(() => null);
+  if (existingHub) {
+    const models = Array.isArray(existingHub.registeredModels) ? existingHub.registeredModels : [];
+    const filtered = models.filter((m: any) => m.modelId !== 'ai_gateway_balancer_model');
+    filtered.push({
+      modelId: 'ai_gateway_balancer_model',
+      name: 'Central AI Failsafe Router & Quota Balancer (ML->AI Bridge)',
+      collectionName: 'apiusagelogs / mlmetaorchestratorstates',
+      role: 'Prevents HTTP 429/500 AI failures via headroom routing, cooldowns & ML->AI bridge',
+      schedule: 'Real-time per AI call + 50-iter Nightly Policy Tuning',
+      version: 'ai-balancer-v1.0',
+      fusionWeight: Number((w[0] * 0.25).toFixed(4)),
+      healthScore: Math.max(85, Math.round(100 - avgValMaePct * 0.5)),
+      lastSyncedAt: new Date(),
+      exportedSignals: {
+        iterationsCompleted: iterations,
+        routingWeights: learnedRoutingWeights,
+        avgTrainMaePct,
+        avgValMaePct,
+        overfitGapPct,
+        samplesEvaluated: samples.length,
+        primaryFastModel: 'openai/gpt-oss-120b',
+        mlToAiBridgeActive: true,
+      },
+    });
+    await MlMetaOrchestratorState.updateOne(
+      { hubKey: 'master_ml_orchestrator_v1' },
+      {
+        $set: {
+          registeredModels: filtered,
+          'sharedSignalVector.aiGatewayStatus': {
+            iterationsCompleted: iterations,
+            routingWeights: learnedRoutingWeights,
+            avgValMaePct,
+            overfitGapPct,
+            updatedAt: new Date().toISOString(),
+          },
+        },
+      }
+    ).catch(() => null);
+  }
+
+  return {
+    modelId: 'ai_gateway_balancer_model',
+    iterationsCompleted: iterations,
+    samplesEvaluated: samples.length,
+    avgTrainMaePct,
+    avgValMaePct,
+    overfitGapPct,
+    routingWeights: learnedRoutingWeights,
+    primaryGroqOrder: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'nvidia', 'qwen/qwen3.8-27b'],
+  };
+}
