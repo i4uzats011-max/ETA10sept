@@ -43,12 +43,34 @@ async function handleNewsSync(req: NextRequest) {
 
   const startedAt = Date.now();
   const isFullMigration = req.nextUrl?.searchParams?.get('fullMigration') === '1';
+  const migrateBatch = Number(req.nextUrl?.searchParams?.get('migrateBatch') || 0);
+  const migrateScope = req.nextUrl?.searchParams?.get('scope') || '';
   const withTimeout = <T,>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
     Promise.race([p, new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms))]);
 
   try {
     await connectToDatabase();
-    const result = await withTimeout(fetchAndStoreTradeNews().catch(() => null), 10000, null as any);
+
+    // Fast chunked migration mode (?migrateBatch=600&scope=warehouse|shipments)
+    if (migrateBatch > 0) {
+      const targetScope = migrateScope === 'shipments' ? 'shipments' : 'warehouse';
+      const syncRes = await backfillAllSalesClearanceRemarks({
+        forceAll: true,
+        scope: targetScope,
+        batchLimit: migrateBatch,
+        receiptFilter: targetScope === 'warehouse' ? { aiClearanceSummary: { $in: ['', null] } } : undefined,
+        shipmentFilter: targetScope === 'shipments' ? { aiRemarksEvaluatedOnce: { $ne: true } } : undefined,
+      });
+      return NextResponse.json({
+        success: true,
+        mode: 'chunked_migration',
+        targetScope,
+        syncRes,
+        durationMs: Date.now() - startedAt,
+      });
+    }
+
+    const result = await withTimeout(fetchAndStoreTradeNews().catch(() => null), 8000, null as any);
     if (result?.liveRegulationSummary && Object.keys(result.liveRegulationSummary).length > 0) {
       await LoadingPlanModelState.updateOne(
         { modelKey: 'primary_loading_plan_model' },
@@ -56,7 +78,7 @@ async function handleNewsSync(req: NextRequest) {
       ).catch(() => null);
     }
 
-    // 1. Verify any brand-new unknown commodities from active warehouse & new shipments using Multi-AI failover (10s cap)
+    // 1. Verify any brand-new unknown commodities from active warehouse & new shipments using Multi-AI failover (8s cap)
     const [whCommodities, shCommodities] = await Promise.all([
       WarehouseReceipt.distinct('english', { remainingQuantity: { $gt: 0 }, isDelivered: { $ne: true } }).catch(() => []),
       Shipment.distinct('english', { aiRemarksEvaluatedOnce: { $ne: true } }).catch(() => []),
@@ -66,13 +88,13 @@ async function handleNewsSync(req: NextRequest) {
         ...(whCommodities as string[]),
         ...(shCommodities as string[]),
       ]).catch(() => 0),
-      10000,
+      8000,
       0
     );
 
     // 2. Daily 12 AM Recalculation:
     // - Warehouse stock (including remaining cartons of Partly Loaded receipts): updated DAILY with Today Rules
-    // - Container Shipments: evaluated ONE-TIME using Loading Date (only un-evaluated new shipments)
+    // - Container Shipments: evaluated ONE-TIME using Loading Date (only un-evaluated new shipments, capped 600/run)
     const warehouseSync = await backfillAllSalesClearanceRemarks({
       forceAll: true,
       scope: 'warehouse',
@@ -88,6 +110,7 @@ async function handleNewsSync(req: NextRequest) {
     const oneTimeShipmentSync = await backfillAllSalesClearanceRemarks({
       forceAll: false,
       scope: 'shipments',
+      batchLimit: 600,
       shipmentFilter: { aiRemarksEvaluatedOnce: { $ne: true } },
     }).catch((e) => ({ error: e?.message || 'Shipment sync error', warehouseProcessed: 0, warehouseUpdated: 0, shipmentProcessed: 0, shipmentUpdated: 0, skippedAlreadyEvaluated: 0, clearedAutoSalesRemarks: 0, totalProcessed: 0 }));
 

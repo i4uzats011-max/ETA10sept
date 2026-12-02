@@ -796,6 +796,7 @@ export async function backfillAllSalesClearanceRemarks(options?: {
   scope?: 'all' | 'warehouse' | 'shipments';
   receiptFilter?: Record<string, any>;
   shipmentFilter?: Record<string, any>;
+  batchLimit?: number;
 }): Promise<{
   warehouseProcessed: number;
   warehouseUpdated: number;
@@ -842,11 +843,13 @@ export async function backfillAllSalesClearanceRemarks(options?: {
     }
 
     const whQuery: Record<string, any> = options?.receiptFilter ? { ...options.receiptFilter } : {};
-    const whDocs = await WarehouseReceipt.find(whQuery)
-      .select(
-        '_id receipt warehouse date status stockstatus isDelivered deliveryDate unloadStatus goodsReceivedStatus loadedQuantity commodity english chinese notes remarks isLabblerGoods mainMarka subMarka party items goodsItems quantity remainingQuantity weight volume type salesStatus salesRemarks salesRemarksUpdatedBy salesRemarksLockedBySalesHead aiClearanceSummary aiRemarksEvaluatedOnce clearanceRiskPct bisRequired clearanceMovementStatus cargoLocationStatus'
-      )
-      .lean();
+    let whCursor = WarehouseReceipt.find(whQuery).select(
+      '_id receipt warehouse date status stockstatus isDelivered deliveryDate unloadStatus goodsReceivedStatus loadedQuantity commodity english chinese notes remarks isLabblerGoods mainMarka subMarka party items goodsItems quantity remainingQuantity weight volume type salesStatus salesRemarks salesRemarksUpdatedBy salesRemarksLockedBySalesHead aiClearanceSummary aiRemarksEvaluatedOnce clearanceRiskPct bisRequired clearanceMovementStatus cargoLocationStatus'
+    );
+    if (options?.batchLimit && options.batchLimit > 0) {
+      whCursor = whCursor.limit(options.batchLimit);
+    }
+    const whDocs = await whCursor.lean();
     whProcessed = whDocs.length;
 
     const whOps: any[] = [];
@@ -921,21 +924,24 @@ export async function backfillAllSalesClearanceRemarks(options?: {
     }
 
     if (whOps.length > 0) {
-      const whChunks: any[][] = [];
-      for (let i = 0; i < whOps.length; i += 500) whChunks.push(whOps.slice(i, i + 500));
-      const whResults = await Promise.all(whChunks.map((chunk) => WarehouseReceipt.bulkWrite(chunk, { ordered: false })));
-      warehouseUpdated = whResults.reduce((sum, r, idx) => sum + (r.modifiedCount || whChunks[idx].length), 0);
+      for (let i = 0; i < whOps.length; i += 400) {
+        const chunk = whOps.slice(i, i + 400);
+        const r = await WarehouseReceipt.bulkWrite(chunk, { ordered: false });
+        warehouseUpdated += r.modifiedCount || chunk.length;
+      }
     }
   }
 
   // 2. Update Shipments (Loaded / In Container / Delivered -> Container Loading Date ONCE)
   if (doSh) {
     const shQuery: Record<string, any> = options?.shipmentFilter ? { ...options.shipmentFilter } : {};
-    const shDocs = await Shipment.find(shQuery)
-      .select(
-        '_id receipt container warehouse date loadingDate startDate status isDelivered deliveryDate eta destinationDate unloadStatus commodity english chinese notes remarks isLabblerGoods mainMarka subMarka party goodsItems quantity weight volume type salesStatus salesRemarks salesRemarksUpdatedBy salesRemarksLockedBySalesHead aiClearanceSummary aiRemarksEvaluatedOnce clearanceRiskPct bisRequired clearanceMovementStatus cargoLocationStatus'
-      )
-      .lean();
+    let shCursor = Shipment.find(shQuery).select(
+      '_id receipt container warehouse date loadingDate startDate status isDelivered deliveryDate eta destinationDate unloadStatus commodity english chinese notes remarks isLabblerGoods mainMarka subMarka party goodsItems quantity weight volume type salesStatus salesRemarks salesRemarksUpdatedBy salesRemarksLockedBySalesHead aiClearanceSummary aiRemarksEvaluatedOnce clearanceRiskPct bisRequired clearanceMovementStatus cargoLocationStatus'
+    );
+    if (options?.batchLimit && options.batchLimit > 0) {
+      shCursor = shCursor.limit(options.batchLimit);
+    }
+    const shDocs = await shCursor.lean();
     shProcessed = shDocs.length;
 
     const shOps: any[] = [];
@@ -1006,10 +1012,11 @@ export async function backfillAllSalesClearanceRemarks(options?: {
     }
 
     if (shOps.length > 0) {
-      const shChunks: any[][] = [];
-      for (let i = 0; i < shOps.length; i += 500) shChunks.push(shOps.slice(i, i + 500));
-      const shResults = await Promise.all(shChunks.map((chunk) => Shipment.bulkWrite(chunk, { ordered: false })));
-      shipmentUpdated = shResults.reduce((sum, r, idx) => sum + (r.modifiedCount || shChunks[idx].length), 0);
+      for (let i = 0; i < shOps.length; i += 400) {
+        const chunk = shOps.slice(i, i + 400);
+        const r = await Shipment.bulkWrite(chunk, { ordered: false });
+        shipmentUpdated += r.modifiedCount || chunk.length;
+      }
     }
   }
 
