@@ -349,7 +349,14 @@ function assignStackingCluster(
   }
 
   const rawVec =
-    means.length === 3
+    means.length === 4
+      ? [
+          item.densityKgPerCbm >= 412 ? 2 : item.densityKgPerCbm >= 220 ? 1 : 0,
+          item.riskScore >= 55 ? 1 : 0,
+          Math.log1p(Math.max(0, Math.min(5000, item.densityKgPerCbm))),
+          item.riskScore / 100,
+        ]
+      : means.length === 3
       ? [
           Math.log1p(Math.max(0, Math.min(5000, item.densityKgPerCbm))),
           Math.log1p(Math.max(0, Math.min(10, item.cbmPerCtn))),
