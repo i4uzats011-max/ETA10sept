@@ -46,12 +46,12 @@ async function handleTrackingAgentCron(req: NextRequest) {
         reason: schedule.reason,
         runsInWindow: schedule.runsInWindow,
         istTime: schedule.clock.istHHMM,
-        window: '10:00 PM – 10:00 AM IST (max 2 checks)',
+        window: '12:00 AM – 08:00 AM IST (max 2 checks)',
         durationMs: Date.now() - startedAt,
       });
     }
 
-    const summary = await runContainerTrackingAgent({ forceRun: true });
+    const summary = await runContainerTrackingAgent({ forceRun: true, source: 'scheduled_12am_8am_cron' });
     const changedToday = summary.results.filter((r) => r.dailyChange?.changedToday).length;
 
     await ApiUsageLog.create({
@@ -77,7 +77,7 @@ async function handleTrackingAgentCron(req: NextRequest) {
       successful: summary.successful,
       failed: summary.failed,
       changedToday,
-      checkSlot: `${schedule.runsInWindow + 1}/2 (10:00 PM – 10:00 AM IST)`,
+      checkSlot: `${schedule.runsInWindow + 1}/2 (12:00 AM – 08:00 AM IST)`,
     });
   } catch (err: any) {
     console.error('[Cron Tracking Agent] Error:', err);

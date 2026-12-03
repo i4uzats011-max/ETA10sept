@@ -34,7 +34,7 @@ import ApiTelemetryManager from '@/components/ApiTelemetryManager';
 import { getCarrierTrackingUrl, getLdbRailwayTrackingUrl } from '@/lib/trackingUrls';
 import { downloadContainerWiseRateExcel, downloadReceiptWiseRateExcel } from '@/lib/containerRateExport';
 import { ReduxProvider } from '@/store/ReduxProvider';
-import { clearMobileSession } from '@/lib/mobileBridge';
+import { clearMobileSession, verifyOrRestoreAuthSession } from '@/lib/mobileBridge';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -445,18 +445,11 @@ export default function AdminDashboardPage() {
   const [lateContainersLoading, setLateContainersLoading] = useState(false);
   const [showLatePanel, setShowLatePanel] = useState(true);
 
-  // 1. Check Authentication on Mount
+  // 1. Check Authentication on Mount (auto-restores persistent session across browser/tab closes)
   useEffect(() => {
-    fetch('/api/auth/me')
-      .then((res) => {
-        if (!res.ok) {
-          router.push('/admin/login');
-        } else {
-          return res.json();
-        }
-      })
+    verifyOrRestoreAuthSession()
       .then((data) => {
-        if (data) {
+        if (data && data.authenticated) {
           setAuthUserData(data);
           if (data.role === 'staff') {
             router.push('/admin/view');
@@ -477,6 +470,8 @@ export default function AdminDashboardPage() {
             fetchDynamicShippingLines();
             fetchAdminQueriesBadge();
           }
+        } else {
+          router.push('/admin/login');
         }
       })
       .catch(() => {
@@ -1519,11 +1514,105 @@ export default function AdminDashboardPage() {
       </header>
 
       {/* Main Content Layout */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
+
+        {/* ── EXECUTIVE KPI SUMMARY BAR ── */}
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+          <div
+            onClick={() => {
+              setActiveAdminTab('containers');
+              fetchContainerFleet();
+            }}
+            className="bg-white border border-slate-200 hover:border-blue-400 rounded-2xl p-4 shadow-2xs transition cursor-pointer"
+          >
+            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              <span>Fleet Containers</span>
+              <Box className="w-4 h-4 text-blue-600" />
+            </div>
+            <div className="mt-1.5 text-2xl font-black text-slate-900">{containerFleet.length}</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">
+              {containerFleet.filter((c) => !c.isDelivered).length} active in transit/port
+            </div>
+          </div>
+
+          <div
+            onClick={() => setActiveAdminTab('shipments')}
+            className="bg-white border border-slate-200 hover:border-indigo-400 rounded-2xl p-4 shadow-2xs transition cursor-pointer"
+          >
+            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              <span>Cargo Manifest</span>
+              <Table className="w-4 h-4 text-indigo-600" />
+            </div>
+            <div className="mt-1.5 text-2xl font-black text-slate-900">{shipments.length}</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">Loaded receipt records</div>
+          </div>
+
+          <div
+            onClick={() => {
+              setActiveAdminTab('alerts');
+              fetchLateContainers();
+            }}
+            className={`border rounded-2xl p-4 shadow-2xs transition cursor-pointer ${
+              lateContainers.length > 0
+                ? 'bg-red-50/70 border-red-200 hover:border-red-400'
+                : 'bg-white border-slate-200 hover:border-emerald-400'
+            }`}
+          >
+            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-600">
+              <span>Late Alerts (&gt;45d)</span>
+              <AlertTriangle className={`w-4 h-4 ${lateContainers.length > 0 ? 'text-red-600' : 'text-emerald-600'}`} />
+            </div>
+            <div className={`mt-1.5 text-2xl font-black ${lateContainers.length > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+              {lateContainers.length}
+            </div>
+            <div className="text-[11px] text-slate-500 mt-0.5">Undelivered overdue cargo</div>
+          </div>
+
+          <div
+            onClick={() => setActiveAdminTab('customer-queries')}
+            className="bg-white border border-slate-200 hover:border-amber-400 rounded-2xl p-4 shadow-2xs transition cursor-pointer"
+          >
+            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              <span>Pending Queries</span>
+              <HelpCircle className="w-4 h-4 text-amber-600" />
+            </div>
+            <div className="mt-1.5 text-2xl font-black text-amber-700">{pendingCustomerQueriesCount}</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">Customer tracking questions</div>
+          </div>
+
+          <div className="bg-gradient-to-br from-slate-900 to-slate-800 text-white rounded-2xl p-4 shadow-2xs flex flex-col justify-between col-span-2 lg:col-span-1">
+            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-300">
+              <span>Quick Actions</span>
+              <Activity className="w-4 h-4 text-emerald-400" />
+            </div>
+            <div className="flex items-center gap-2 mt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  fetchContainerFleet();
+                  fetchLateContainers();
+                  fetchAdminQueriesBadge();
+                }}
+                className="flex-1 py-1.5 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-bold flex items-center justify-center gap-1 transition cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Refresh</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveAdminTab('edit-logs')}
+                className="flex-1 py-1.5 px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold flex items-center justify-center gap-1 transition cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Logs</span>
+              </button>
+            </div>
+          </div>
+        </div>
 
         {/* ── MODERN ADMIN MENU BAR (Zero Scrollbars - Responsive Grid) ── */}
         <div className="bg-white border border-slate-200 rounded-2xl p-2 shadow-sm">
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-10 gap-2 w-full">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-11 gap-2 w-full">
             <button
               type="button"
               onClick={() => setActiveAdminTab('loader-hub')}
@@ -1709,8 +1798,25 @@ export default function AdminDashboardPage() {
           </div>
         </div>
 
+        {/* ── COMPACT LATE ALERT STRIP ON OTHER TABS, FULL PANEL ON ALERTS TAB ── */}
+        {activeAdminTab !== 'alerts' && lateContainers.length > 0 && (
+          <div className="bg-red-50 border border-red-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-red-800 font-bold">
+              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+              <span>{lateContainers.length} Undelivered Container Item(s) Overdue &gt; 45 Days</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveAdminTab('alerts')}
+              className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold text-[11px] transition cursor-pointer"
+            >
+              Inspect Late Containers →
+            </button>
+          </div>
+        )}
+
         {/* ── LATE CONTAINERS PANEL (UNDELIVERED CARGO ONLY) ── */}
-        {(activeAdminTab === 'alerts' || lateContainers.length > 0) && (
+        {activeAdminTab === 'alerts' && (
           <div className="max-w-5xl mx-auto animate-fadeIn mb-6">
             <div className="bg-white border border-red-200 rounded-2xl shadow-sm overflow-hidden">
               <div

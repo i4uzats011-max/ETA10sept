@@ -6,6 +6,7 @@ import WarehouseReceipt from '@/models/WarehouseReceipt';
 import { fetchSingleReceiptFromChina } from '@/lib/chinaSyncEngine';
 import { calculateRemainDays, isMarkaMatch } from '@/lib/liveTrackingResolver';
 import { notifyWebPushOfNewEntryToToken } from '@/lib/webPushNotifier';
+import { recordEditLog } from '@/lib/auditLog';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -386,6 +387,26 @@ export async function POST(
     trackingDoc.receipts.push(newEntry);
     trackingDoc.updatedAt = new Date();
     await trackingDoc.save();
+
+    await recordEditLog(req, {
+      action: 'CREATE',
+      entityType: 'Public_Link_Receipt',
+      entityId: newEntry.receiptNo,
+      username: trackingDoc.name ? `Public User (${trackingDoc.name})` : 'Public Link User',
+      role: 'public_user',
+      description: `Public user self-added Receipt #${newEntry.receiptNo} (${newEntry.ctn} CTN, ${newEntry.warehouse || 'China'}) to Public Link "${trackingDoc.name || token}"`,
+      details: {
+        token,
+        linkName: trackingDoc.name || '',
+        receiptNo: newEntry.receiptNo,
+        warehouse: newEntry.warehouse,
+        ctn: newEntry.ctn,
+        cbm: newEntry.cbm,
+        weight: newEntry.weight,
+        marka: newEntry.marka,
+        containerNo: newEntry.containerNo,
+      },
+    });
 
     // Trigger instant web push notification to all subscribed devices of this specific tracking link
     notifyWebPushOfNewEntryToToken(token, {

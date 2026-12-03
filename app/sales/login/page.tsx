@@ -4,7 +4,14 @@ import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { Lock, ShieldAlert, Ship, User, Eye, EyeOff, Briefcase, ArrowRight, CheckCircle2, RotateCcw } from 'lucide-react';
-import { saveMobileSession, getSavedMobileSession, clearMobileSession } from '@/lib/mobileBridge';
+import {
+  saveMobileSession,
+  clearMobileSession,
+  verifyOrRestoreAuthSession,
+  saveRememberedUid,
+  getRememberedUid,
+  storeBrowserCredential,
+} from '@/lib/mobileBridge';
 
 export default function SalesLoginPage() {
   const [username, setUsername] = useState('');
@@ -19,6 +26,8 @@ export default function SalesLoginPage() {
   useEffect(() => {
     let isMounted = true;
     if (typeof window !== 'undefined') {
+      const savedUid = getRememberedUid('sales');
+      if (savedUid) setUsername(savedUid);
       const search = new URLSearchParams(window.location.search);
       if (search.get('logged_out') === 'true' || search.get('logout') === 'true') {
         clearMobileSession();
@@ -30,8 +39,8 @@ export default function SalesLoginPage() {
       }
     }
 
-    getSavedMobileSession().then((sess) => {
-      if (isMounted && sess.token && sess.role) {
+    verifyOrRestoreAuthSession().then((sess) => {
+      if (isMounted && sess.authenticated && sess.role) {
         if (sess.role === 'sales_head' || sess.role === 'sales_person' || sess.role === 'developer') {
           router.replace('/sales');
         }
@@ -79,7 +88,9 @@ export default function SalesLoginPage() {
         throw new Error('Super Admin cannot access Sales Portal. Please log in with a Sales Head or Sales Executive account.');
       }
 
-      // Persist session to native mobile device preferences
+      // Persist session & remember UID/credentials for browser password manager
+      saveRememberedUid('sales', cleanUsername);
+      await storeBrowserCredential(cleanUsername, password, data.user?.name || cleanUsername);
       if (data.token) {
         await saveMobileSession(data.token, data.role || 'sales_head', data);
       }
@@ -112,7 +123,7 @@ export default function SalesLoginPage() {
         </div>
 
         {/* Form */}
-        <form onSubmit={handleLogin} className="p-7 space-y-4">
+        <form method="post" autoComplete="on" onSubmit={handleLogin} className="p-7 space-y-4">
           {loggedOutNotice && (
             <div className="p-3.5 rounded-2xl bg-emerald-950/70 border border-emerald-600/60 text-emerald-300 text-xs flex items-center space-x-2.5 animate-in fade-in">
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -129,11 +140,13 @@ export default function SalesLoginPage() {
 
           {/* Username Input */}
           <div className="space-y-1.5">
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-300">
+            <label htmlFor="sales-username" className="block text-xs font-bold uppercase tracking-wider text-slate-300">
               Username <span className="text-emerald-500 font-bold">*</span>
             </label>
             <div className="relative">
               <input
+                id="sales-username"
+                name="username"
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
@@ -150,11 +163,13 @@ export default function SalesLoginPage() {
 
           {/* Password Input */}
           <div className="space-y-1.5">
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-300">
+            <label htmlFor="sales-password" className="block text-xs font-bold uppercase tracking-wider text-slate-300">
               Password <span className="text-emerald-500 font-bold">*</span>
             </label>
             <div className="relative">
               <input
+                id="sales-password"
+                name="password"
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}

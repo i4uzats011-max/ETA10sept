@@ -61,7 +61,7 @@ export async function GET(req: NextRequest) {
           Shipment.find({
             $or: [{ container: { $in: regexes } }, { containerNumber: { $in: regexes } }],
           })
-            .select('receipt container containerNumber date warehouse mainMarka subMarka party english commodity chinese quantity weight volume status')
+            .select('receipt container containerNumber date warehouse mainMarka subMarka party english commodity chinese quantity weight volume status salesRemarks salesRemarksLockedBySalesHead clearanceRiskPct bisRequired clearanceMovementStatus cargoLocationStatus aiClearanceSummary aiClearanceDetails')
             .sort({ date: -1 })
             .lean(),
         ]);
@@ -71,7 +71,7 @@ export async function GET(req: NextRequest) {
         const whReceipts: any[] =
           receiptNos.length > 0
             ? await WarehouseReceipt.find({ receipt: { $in: receiptNos } })
-                .select('receipt date warehouse mainMarka subMarka party english commodity chinese quantity weight volume rate salesPerson salesRemarks remarks status')
+                .select('receipt date warehouse mainMarka subMarka party english commodity chinese quantity weight volume loadedQuantity remainingQuantity rate salesPerson salesRemarks salesRemarksLockedBySalesHead remarks status clearanceRiskPct bisRequired clearanceMovementStatus cargoLocationStatus aiClearanceSummary aiClearanceDetails')
                 .lean()
             : [];
 
@@ -94,11 +94,20 @@ export async function GET(req: NextRequest) {
             party: s.party || wh?.party || '',
             commodity: s.english || s.commodity || wh?.english || wh?.commodity || wh?.chinese || '—',
             quantity: s.quantity || wh?.quantity || 0,
+            loadedQuantity: wh?.loadedQuantity ?? 0,
+            remainingQuantity: wh?.remainingQuantity ?? 0,
             weight: s.weight || wh?.weight || '0',
             volume: s.volume || wh?.volume || '0',
             rate: wh?.rate || '—',
             salesPerson: wh?.salesPerson || '—',
-            salesRemarks: wh?.salesRemarks || wh?.remarks || '—',
+            salesRemarks: s.salesRemarks || wh?.salesRemarks || wh?.remarks || '',
+            salesRemarksLockedBySalesHead: Boolean(s.salesRemarksLockedBySalesHead || wh?.salesRemarksLockedBySalesHead),
+            clearanceRiskPct: s.clearanceRiskPct ?? wh?.clearanceRiskPct,
+            bisRequired: s.bisRequired ?? wh?.bisRequired ?? false,
+            clearanceMovementStatus: s.clearanceMovementStatus || wh?.clearanceMovementStatus || '',
+            cargoLocationStatus: s.cargoLocationStatus || wh?.cargoLocationStatus || '',
+            aiClearanceSummary: s.aiClearanceSummary || wh?.aiClearanceSummary || '',
+            aiClearanceDetails: s.aiClearanceDetails || wh?.aiClearanceDetails || null,
             status: s.status || wh?.status || 'In Transit',
           };
         });

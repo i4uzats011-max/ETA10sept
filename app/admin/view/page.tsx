@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { clearMobileSession } from '@/lib/mobileBridge';
+import { clearMobileSession, verifyOrRestoreAuthSession } from '@/lib/mobileBridge';
 import Link from 'next/link';
 import * as XLSX from 'xlsx';
 import { toJpeg } from 'html-to-image';
@@ -1294,17 +1294,15 @@ export default function InternalEmployeeViewPage() {
   // Auth verification: fast initial boot (summary count + tracking links only; data loads on-demand via Marka/Receipt/Container filters)
   useEffect(() => {
     let active = true;
-    fetch('/api/auth/me')
-      .then((res) => {
-        if (!res.ok) router.push('/admin/login');
-        else return res.json();
-      })
+    verifyOrRestoreAuthSession()
       .then((data) => {
-        if (data && active) {
+        if (data?.authenticated && active) {
           setIsAuthenticated(true);
-          setUserRole(data.role || 'staff');
+          setUserRole((data.role as 'admin' | 'staff' | 'developer') || 'staff');
           fetchInitialSummary();
           fetchTrackingLinks();
+        } else if (active) {
+          router.push('/admin/login');
         }
       })
       .catch(() => router.push('/admin/login'));

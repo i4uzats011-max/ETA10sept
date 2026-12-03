@@ -356,10 +356,8 @@ function parsePortalTimestampIstMins(rawCst: string): number | null {
 
 /**
  * 4. China Warehouse API Sync Schedule (ALL IST):
+ *    - Operating Window: 10:00 AM IST through 08:00 AM IST next morning (paused only 08:00 AM – 10:00 AM IST)
  *    - Frequency: Once every 1 hour (58m jitter tolerance)
- *    - Start time: max(10:00 AM IST, firstReceiptEntryLogIST)
- *    - Stop time:  min(10:00 PM IST, max(7:00 PM IST, lastReceiptEntryLogIST))
- *      (Hard stop: never checks after 10:00 PM IST!)
  */
 export async function computeChinaSyncWindowIst(): Promise<{
   startMinsIST: number;
@@ -369,73 +367,23 @@ export async function computeChinaSyncWindowIst(): Promise<{
   startLabel: string;
   stopLabel: string;
 }> {
-  const FLOOR_START_MINS = 10 * 60; // 10:00 AM IST
-  const CEIL_START_MINS = 12 * 60;  // Safe bootstrap cap if today/recent logs were delayed
-  const FLOOR_STOP_MINS = 19 * 60;  // 07:00 PM IST
-  const HARD_CAP_STOP_MINS = 22 * 60; // 10:00 PM IST
-
-  const lookbackDate = new Date(Date.now() - 14 * 86400 * 1000);
-  const recentReceipts = await WarehouseReceipt.find({
-    chinaId: { $exists: true, $ne: '' },
-    createdAt: { $gte: lookbackDate },
-  })
-    .sort({ createdAt: -1 })
-    .limit(400)
-    .select('createdAt chinaRawDate')
-    .lean();
-
-  const entryMinsList: number[] = [];
-  for (const r of recentReceipts as any[]) {
-    const portalMins = r.chinaRawDate ? parsePortalTimestampIstMins(r.chinaRawDate) : null;
-    if (portalMins !== null && portalMins >= 8 * 60 && portalMins <= 23 * 60 + 59) {
-      entryMinsList.push(portalMins);
-      continue;
-    }
-    if (r.createdAt) {
-      const dIst = new Date(new Date(r.createdAt).getTime() + IST_OFFSET_MS);
-      const mins = dIst.getUTCHours() * 60 + dIst.getUTCMinutes();
-      // Ignore early-morning backfill syncs (< 09:30 IST) when estimating operating start
-      if (mins >= 9 * 60 + 30) {
-        entryMinsList.push(mins);
-      }
-    }
-  }
-
-  let firstEntryLogMinsIST: number | null = null;
-  let lastEntryLogMinsIST: number | null = null;
-  if (entryMinsList.length > 0) {
-    firstEntryLogMinsIST = Math.min(...entryMinsList);
-    lastEntryLogMinsIST = Math.max(...entryMinsList);
-  }
-
-  const rawStart = Math.max(FLOOR_START_MINS, firstEntryLogMinsIST ?? FLOOR_START_MINS);
-  const startMinsIST = Math.min(CEIL_START_MINS, rawStart);
-
-  // Stop = min(10:00 PM IST, max(7:00 PM IST, lastReceiptEntryLogIST))
-  const candidateStop = Math.max(FLOOR_STOP_MINS, lastEntryLogMinsIST ?? FLOOR_STOP_MINS);
-  const stopMinsIST = Math.min(HARD_CAP_STOP_MINS, candidateStop);
+  const startMinsIST = 10 * 60; // 10:00 AM IST
+  const stopMinsIST = 8 * 60;   // 08:00 AM IST (wraps overnight 10:00 AM -> 08:00 AM)
 
   return {
     startMinsIST,
     stopMinsIST,
-    firstEntryLogMinsIST,
-    lastEntryLogMinsIST,
-    startLabel: formatIstMins(startMinsIST),
-    stopLabel: formatIstMins(stopMinsIST),
+    firstEntryLogMinsIST: startMinsIST,
+    lastEntryLogMinsIST: stopMinsIST,
+    startLabel: '10:00 AM IST',
+    stopLabel: '08:00 AM IST',
   };
 }
 
 export async function checkChinaSyncSchedule(options: { bypass?: boolean } = {}) {
   const clock = getIstClock();
   const quota = await checkVercelFree40PctQuota(clock);
-  const windowInfo = await computeChinaSyncWindowIst().catch(() => ({
-    startMinsIST: 10 * 60,
-    stopMinsIST: 19 * 60,
-    firstEntryLogMinsIST: null,
-    lastEntryLogMinsIST: null,
-    startLabel: '10:00 AM IST',
-    stopLabel: '07:00 PM IST',
-  }));
+  const windowInfo = await computeChinaSyncWindowIst();
 
   if (options.bypass) {
     return { allowed: true, reason: 'Manual/Admin override', clock, windowInfo, quota };
@@ -444,10 +392,12 @@ export async function checkChinaSyncSchedule(options: { bypass?: boolean } = {})
     return { allowed: false, reason: quota.reason, clock, windowInfo, quota };
   }
 
-  if (clock.istMinsOfDay < windowInfo.startMinsIST || clock.istMinsOfDay > windowInfo.stopMinsIST) {
+  // Overnight wrap window: 10:00 AM IST (istHour >= 10) through 08:00 AM IST (istHour < 8)
+  const inOperatingWindow = clock.istHour >= 10 || clock.istHour < 8;
+  if (!inOperatingWindow) {
     return {
       allowed: false,
-      reason: `China Warehouse API Sync paused outside operating window (${windowInfo.startLabel} – ${windowInfo.stopLabel}; current: ${formatIstMins(clock.istMinsOfDay)})`,
+      reason: `China Warehouse API Sync paused during 08:00 AM – 10:00 AM IST (active 10:00 AM – 08:00 AM IST; current: ${formatIstMins(clock.istMinsOfDay)})`,
       clock,
       windowInfo,
     };

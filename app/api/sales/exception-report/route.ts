@@ -4,7 +4,7 @@ import Container from '@/models/Container';
 import Shipment from '@/models/Shipment';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
 import { isSalesPersonOrHeadAuthenticated, isAdminAuthenticated } from '@/lib/auth';
-import { evaluateBalanceException, IBalanceExceptionEvaluation } from '@/lib/exceptionReport';
+import { evaluateBalanceException, IBalanceExceptionEvaluation, resolveWarehouseActualMetrics } from '@/lib/exceptionReport';
 import { getExceptionMlModelState, evaluateExceptionWithMl } from '@/lib/exceptionReportMl';
 import { parseMetricNumber } from '@/lib/metricUtils';
 import { toCanonicalWarehouse } from '@/lib/chinaWarehouseClient';
@@ -49,13 +49,20 @@ function normalizeWarehouseLabel(rawWh: string): string {
   return clean;
 }
 
-function sumReceiptItemsMetric(wh: any, field: 'quantity' | 'volume' | 'weight'): number {
-  if (!wh || !Array.isArray(wh.items) || wh.items.length === 0) return 0;
-  let total = 0;
-  for (const it of wh.items) {
-    total += parseMetricNumber(it?.[field]);
+function getWarehouseAliasRegexes(rawWh: string): RegExp[] {
+  const canonical = normalizeWarehouseLabel(rawWh);
+  const upper = canonical.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const aliases = new Set<string>([rawWh.trim(), canonical]);
+  if (upper === 'RS21' || upper === 'GZ' || upper === 'GUANGZHOU') {
+    ['RS-21', 'RS21', 'GZ', 'Guangzhou'].forEach((a) => aliases.add(a));
+  } else if (upper === 'AS14' || upper === 'YW' || upper === 'YIWU') {
+    ['AS-14', 'AS14', 'YW', 'Yiwu'].forEach((a) => aliases.add(a));
+  } else if (upper === 'YW55') {
+    ['YW-55', 'YW55', 'Yiwu-55'].forEach((a) => aliases.add(a));
   }
-  return total;
+  return Array.from(aliases)
+    .filter(Boolean)
+    .map((a) => new RegExp(`^${a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'));
 }
 
 export async function GET(req: NextRequest) {
@@ -92,24 +99,47 @@ export async function GET(req: NextRequest) {
       const shipmentQuery: Record<string, any> = {};
       const whQuery: Record<string, any> = {};
       if (selectedWarehouse !== 'ALL') {
-        const whRegex = new RegExp(`^${selectedWarehouse.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
-        shipmentQuery.warehouse = whRegex;
-        whQuery.warehouse = whRegex;
+        const whAliasRegexes = getWarehouseAliasRegexes(selectedWarehouse);
+        shipmentQuery.warehouse = { $in: whAliasRegexes };
+        whQuery.warehouse = { $in: whAliasRegexes };
       }
 
-      const [containerDocs, shipments, whReceipts, mlModelState] = await Promise.all([
+      const [containerDocs, shipments, whReceiptsRaw, mlModelState] = await Promise.all([
         Container.find({})
           .select('container containerNumber shippingLine loadingDate eta destinationDate status planStatus isFinalized warehouse isDelivered')
           .sort({ loadingDate: -1, container: 1 })
           .lean(),
         Shipment.find(shipmentQuery)
-          .select('receipt receiptId container containerNumber warehouse date loadingDate quantity volume weight party mainMarka subMarka commodity english rate remarks status')
+          .select('receipt receiptNumber receiptId container containerNumber warehouse date loadingDate quantity volume weight party mainMarka subMarka commodity english rate remarks status')
           .lean(),
         WarehouseReceipt.find(whQuery)
-          .select('receipt warehouse date quantity weight volume remainingQuantity remainingWeight remainingVolume status items party mainMarka subMarka commodity english salesPerson salesRate salesRemarks')
+          .select('receipt warehouse date quantity loadedQuantity remainingQuantity weight loadedWeight remainingWeight volume loadedVolume remainingVolume balanceItem loadedItems goodsItems salesDiscrepancy status items party mainMarka subMarka commodity english salesPerson salesRate salesRemarks')
           .lean(),
         getExceptionMlModelState(),
       ]);
+
+      // If warehouse filter is active, ensure any receipt present in filtered shipments whose WH doc has a legacy warehouse string is also fetched
+      let whReceipts: any[] = whReceiptsRaw as any[];
+      if (selectedWarehouse !== 'ALL' && shipments.length > 0) {
+        const fetchedReceiptSet = new Set(
+          whReceipts.map((w: any) => String(w.receipt || '').toUpperCase().trim()).filter(Boolean)
+        );
+        const missingReceiptNames = Array.from(
+          new Set(
+            shipments
+              .map((s: any) => String(s.receipt || s.receiptNumber || '').trim())
+              .filter((r) => r && !fetchedReceiptSet.has(r.toUpperCase()))
+          )
+        );
+        if (missingReceiptNames.length > 0) {
+          const extraWh = await WarehouseReceipt.find({ receipt: { $in: missingReceiptNames } })
+            .select('receipt warehouse date quantity loadedQuantity remainingQuantity weight loadedWeight remainingWeight volume loadedVolume remainingVolume balanceItem loadedItems goodsItems salesDiscrepancy status items party mainMarka subMarka commodity english salesPerson salesRate salesRemarks')
+            .lean();
+          if (extraWh.length > 0) {
+            whReceipts = [...whReceipts, ...extraWh];
+          }
+        }
+      }
 
     const containerMap = new Map<string, any>();
     containerDocs.forEach((c: any) => {
@@ -119,12 +149,26 @@ export async function GET(req: NextRequest) {
     });
 
     const whMap = new Map<string, any>();
+    const hasWhScore = (w: any) => {
+      const m = resolveWarehouseActualMetrics(w);
+      return (m.qty > 0 ? 1 : 0) + (m.cbm > 0 ? 1 : 0) + (m.weight > 0 ? 1 : 0);
+    };
     whReceipts.forEach((wh: any) => {
       const cleanR = (wh.receipt || '').toUpperCase().trim();
       if (!cleanR) return;
-      whMap.set(cleanR, wh);
-      const compoundKey = `${String(wh.warehouse || '').toLowerCase().trim()}___${cleanR}`;
-      whMap.set(compoundKey, wh);
+      const compactR = cleanR.replace(/[\s\-_]/g, '');
+      const canonicalWh = normalizeWarehouseLabel(wh.warehouse || 'RS-21').toLowerCase().trim();
+
+      const existingDirect = whMap.get(cleanR);
+      if (!existingDirect || hasWhScore(wh) >= hasWhScore(existingDirect)) {
+        whMap.set(cleanR, wh);
+      }
+      const existingCompact = whMap.get(`COMPACT___${compactR}`);
+      if (!existingCompact || hasWhScore(wh) >= hasWhScore(existingCompact)) {
+        whMap.set(`COMPACT___${compactR}`, wh);
+      }
+      whMap.set(`${canonicalWh}___${cleanR}`, wh);
+      whMap.set(`${canonicalWh}___COMPACT___${compactR}`, wh);
       if (wh._id) {
         whMap.set(`ID___${String(wh._id)}`, wh);
       }
@@ -166,19 +210,24 @@ export async function GET(req: NextRequest) {
     const groupedMap = new Map<string, IGroupedReceiptLoad>();
 
     for (const s of shipments) {
-      const rNum = (s.receipt || '').trim();
+      const rNum = String(s.receipt || s.receiptNumber || '').trim();
       if (!rNum) continue;
       const cleanR = rNum.toUpperCase();
+      const compactR = cleanR.replace(/[\s\-_]/g, '');
       const cAlias = (s.container || '').toUpperCase().trim() || 'UNASSIGNED';
       const cDoc = containerMap.get(cAlias);
+      const sCanonicalWh = normalizeWarehouseLabel(s.warehouse || cDoc?.warehouse || 'RS-21').toLowerCase().trim();
 
       const whMatch =
         (s.receiptId && whMap.get(`ID___${String(s.receiptId)}`)) ||
-        whMap.get(`${String(s.warehouse || '').toLowerCase().trim()}___${cleanR}`) ||
-        whMap.get(cleanR);
+        whMap.get(`${sCanonicalWh}___${cleanR}`) ||
+        whMap.get(`${sCanonicalWh}___COMPACT___${compactR}`) ||
+        whMap.get(cleanR) ||
+        whMap.get(`COMPACT___${compactR}`);
 
       const effectiveWarehouse = normalizeWarehouseLabel(whMatch?.warehouse || s.warehouse || cDoc?.warehouse || 'RS-21');
-      const groupKey = `${effectiveWarehouse.toLowerCase()}___${cleanR}`;
+      const canonicalCleanR = (whMatch?.receipt || cleanR).toUpperCase().trim();
+      const groupKey = `${effectiveWarehouse.toLowerCase()}___${canonicalCleanR}`;
 
       const sQty = Math.round(parseMetricNumber(s.quantity));
       const sCbm = parseMetricNumber(s.volume);
@@ -229,6 +278,7 @@ export async function GET(req: NextRequest) {
         if (cn && !existing.containerNumbers.includes(cn)) existing.containerNumbers.push(cn);
         const sl = cDoc?.shippingLine || s.shippingLine;
         if (sl && !existing.shippingLines.includes(sl)) existing.shippingLines.push(sl);
+        if (!existing.whDoc && whMatch) existing.whDoc = whMatch;
         if (!existing.party && s.party) existing.party = s.party;
         if (!existing.mainMarka && s.mainMarka) existing.mainMarka = s.mainMarka;
         if (!existing.subMarka && s.subMarka) existing.subMarka = s.subMarka;
@@ -324,12 +374,10 @@ export async function GET(req: NextRequest) {
 
     for (const [groupKey, item] of groupedMap.entries()) {
       const wh = item.whDoc;
-      const topQty = wh ? Math.round(parseMetricNumber(wh.quantity)) : 0;
-      const topCbm = wh ? parseMetricNumber(wh.volume) : 0;
-      const topWt = wh ? parseMetricNumber(wh.weight) : 0;
-      const receivedQty = topQty > 0 ? topQty : Math.round(sumReceiptItemsMetric(wh, 'quantity'));
-      const receivedCbm = topCbm > 0 ? topCbm : sumReceiptItemsMetric(wh, 'volume');
-      const receivedWeight = topWt > 0 ? topWt : sumReceiptItemsMetric(wh, 'weight');
+      const resolvedWh = resolveWarehouseActualMetrics(wh);
+      const receivedQty = resolvedWh.qty;
+      const receivedCbm = resolvedWh.cbm;
+      const receivedWeight = resolvedWh.weight;
 
       const evalResult: IBalanceExceptionEvaluation = evaluateBalanceException(
         receivedQty,
@@ -531,6 +579,11 @@ export async function GET(req: NextRequest) {
         allocations: item.allocations,
         whRemaining,
         accountedTotal,
+        whMetricSources: {
+          ctn: resolvedWh.qtySource,
+          cbm: resolvedWh.cbmSource,
+          weight: resolvedWh.weightSource,
+        },
         mlInsight,
         // CTN (r-ctn - ctn = b ctn)
         rCtn: evalResult.ctn.received,
@@ -808,23 +861,27 @@ export async function GET(req: NextRequest) {
       };
 
       const mlModelMeta = {
-        version: mlModelState?.version || 'ml-exc-v2.1',
+        version: mlModelState?.version || 'ml-exc-v3.0',
         trainedAt: mlModelState?.trainedAt || null,
-        trainedSource: mlModelState?.trainedSource || 'sunday_weekly_cron',
+        trainedSource: mlModelState?.trainedSource || 'nightly_12am_8am_ml',
         sampleCount: mlModelState?.sampleCount || 0,
-        iterationsCompleted: mlModelState?.iterationsCompleted || 10,
-        cumulativeIterations: mlModelState?.cumulativeIterations || 20,
+        iterationsCompleted: mlModelState?.iterationsCompleted || 100,
+        cumulativeIterations: mlModelState?.cumulativeIterations || 100,
         validationMaePct: mlModelState?.validationMaePct || 0,
         baselineGlobalMaePct: mlModelState?.baselineGlobalMaePct || 56,
         learningCurveImprovementPct: mlModelState?.learningCurveImprovementPct || 0,
         modelFitAccuracyPct: mlModelState?.modelFitAccuracyPct || 0,
         overfitGapPct: mlModelState?.overfitGapPct || 0,
-        regularizationShrinkageK: mlModelState?.regularizationShrinkageK || 10,
+        regularizationShrinkageK: mlModelState?.regularizationShrinkageK || 12,
         commodityClusterCount: Object.keys(mlModelState?.commodityBaselines || {}).length,
         markaBaselineCount: Object.keys(mlModelState?.markaBaselines || {}).length,
         globalMedianKgPerCbm: mlModelState?.globalMedianKgPerCbm || 225,
         globalMedianCbmPerCtn: mlModelState?.globalMedianCbmPerCtn || 0.08,
-        tuneSchedule: 'Weekly (Every Sunday IST)',
+        feedbackLearnedCount: mlModelState?.feedbackLearnedCount || 0,
+        lastRunDurationMs: mlModelState?.lastRunDurationMs || 0,
+        lastMemoryMb: mlModelState?.lastMemoryMb || 0,
+        hubConnected: Boolean(mlModelState?.hubConnected ?? true),
+        tuneSchedule: 'Nightly 12:00 AM – 08:00 AM IST + Manual Developer Re-Tune',
       };
 
       const matchedTotal = Math.max(0, groupedMap.size - allEvaluatedItems.length);

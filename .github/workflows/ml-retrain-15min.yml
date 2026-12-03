@@ -1,23 +1,29 @@
-name: ML Continuous Retrain & Live Regulation Sync (15m)
+name: ML & ETA Agent Nightly Window Sync (12 AM - 8 AM IST)
 
 on:
   schedule:
-    # Triggers live India/China customs news sync + drift check + online ML retrain every 15 minutes
-    - cron: '*/15 * * * *'
+    # Triggers live ML models & ETA Tracking Agent inside the 12:00 AM - 08:00 AM IST window (enforced by server schedulePolicy)
+    - cron: '*/30 18-23,0-2 * * *'
   workflow_dispatch:
 
 jobs:
   retrain:
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger 15-Min Live Regulation & ML Retrain on eta-10sept
+      - name: Trigger Nightly ML Retrain & Hub Sync on eta-10sept
         run: |
-          curl -s -f -X POST "https://eta-10sept.vercel.app/api/cron/ml-retrain?force=1" \
+          curl -s -f -X POST "https://eta-10sept.vercel.app/api/cron/ml-retrain" \
             -H "Authorization: Bearer cron_secret_bearer_token_998877" \
             -H "Content-Type: application/json" || echo "eta-10sept retrain finished"
 
-      - name: Trigger 15-Min Live Regulation & ML Retrain on eta-usi
+      - name: Trigger Nightly ETA Tracking Agent on eta-10sept
         run: |
-          curl -s -f -X POST "https://eta-usi.vercel.app/api/cron/ml-retrain?force=1" \
+          curl -s -f -X POST "https://eta-10sept.vercel.app/api/cron/tracking-agent" \
+            -H "Authorization: Bearer cron_secret_bearer_token_998877" \
+            -H "Content-Type: application/json" || echo "eta-10sept tracking agent finished"
+
+      - name: Trigger Nightly ML Retrain & Hub Sync on eta-usi
+        run: |
+          curl -s -f -X POST "https://eta-usi.vercel.app/api/cron/ml-retrain" \
             -H "Authorization: Bearer cron_secret_bearer_token_998877" \
             -H "Content-Type: application/json" || echo "eta-usi retrain finished"

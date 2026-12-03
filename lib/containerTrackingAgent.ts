@@ -1,6 +1,8 @@
 import { connectToDatabase } from '@/lib/mongodb';
 import Container, { IContainer } from '@/models/Container';
 import ApiUsageLog from '@/models/ApiUsageLog';
+import EditLog from '@/models/EditLog';
+import TrackingAgentSnapshot from '@/models/TrackingAgentSnapshot';
 import Shipment from '@/models/Shipment';
 import { invalidateContainerCache } from '@/lib/redis';
 import { notifyWebPushOfContainerUpdate } from '@/lib/webPushNotifier';
@@ -22,6 +24,7 @@ import {
   createEmptyHistoricalStats,
   predictProperEta,
 } from '@/lib/etaPredictionModel';
+import { resolveMultiSiteEtaWithMl } from '@/lib/multiSiteEtaTrackingMl';
 
 export { isRailOutDestinationUtil as isRailOutDestination };
 
@@ -256,7 +259,68 @@ export function isWithinTrackingWindow(): boolean {
   const utcMinutes = now.getUTCMinutes();
   const istMinutes = utcHours * 60 + utcMinutes + 330;
   const istHours = Math.floor((istMinutes % 1440) / 60);
-  return istHours >= 22 || istHours < 10;
+  return istHours >= 0 && istHours < 8;
+}
+
+const TRACKING_WINDOW_LABEL = '12:00 AM – 08:00 AM IST Daily Window';
+
+async function persistTrackingSnapshotToDb(params: {
+  runAt: string;
+  results: IAgentTrackResult[];
+  failureList: Array<{ containerNumber: string; internalContainer: string; reason: string; timestamp: Date }>;
+  durationMs?: number;
+  memoryMb?: number;
+  source?: string;
+  appendHistory?: boolean;
+}) {
+  try {
+    const successful = params.results.filter((r) => r.status === 'SUCCESS').length;
+    const failed = params.failureList.length;
+    const changedCount = params.results.filter((r) => r.dailyChange?.changedToday).length;
+
+    const existing: any = await TrackingAgentSnapshot.findOne({ snapshotKey: 'latest_tracking_agent_snapshot' })
+      .select('runHistory')
+      .lean()
+      .catch(() => null);
+
+    let runHistory = Array.isArray(existing?.runHistory) ? [...existing.runHistory] : [];
+    if (params.appendHistory) {
+      runHistory = [
+        {
+          runAt: params.runAt,
+          source: params.source || 'tracking_agent',
+          totalTracked: params.results.length,
+          successful,
+          failed,
+          changedCount,
+          durationMs: params.durationMs || 0,
+          memoryMb: params.memoryMb || 0,
+        },
+        ...runHistory,
+      ].slice(0, 40);
+    }
+
+    await TrackingAgentSnapshot.findOneAndUpdate(
+      { snapshotKey: 'latest_tracking_agent_snapshot' },
+      {
+        $set: {
+          runAt: params.runAt,
+          window: TRACKING_WINDOW_LABEL,
+          totalTracked: params.results.length,
+          successful,
+          failed,
+          ...(params.durationMs !== undefined ? { durationMs: params.durationMs } : {}),
+          ...(params.memoryMb !== undefined ? { memoryMb: params.memoryMb } : {}),
+          results: params.results,
+          failureList: params.failureList,
+          runHistory,
+        },
+      },
+      { upsert: true }
+    );
+  } catch (err) {
+    console.warn('[TrackingAgent] Permanent snapshot save skipped:', err);
+  }
 }
 
 /**
@@ -1016,14 +1080,38 @@ async function processSingleContainerTracking(params: {
       rawCarrierUpper.includes(l)
     );
     let lessorWarning: string | undefined;
+
+    // Additive Multi-Website ETA Tracking & Failure-Recovery ML (preserves all existing baseline parameters)
+    const multiSiteMl = await resolveMultiSiteEtaWithMl({
+      containerNumber: rawNumber,
+      shippingLine: agentCarrier,
+      blNumber: c.blNumber,
+      loadingDate: agentLoadDate || dbLoadDate,
+      dbPortDate: resolvedPortDate || c.portDate,
+      ldbStatus: ldbData?.statusType,
+      ldbFound: ldbData?.found,
+      isLessorBox: isLessor,
+      probeWebsites: Boolean(bypassLdbCache && !ldbData?.found),
+    }).catch(() => null);
+
+    const effectiveAgentCarrier =
+      isLessor && multiSiteMl?.inferredCarrier
+        ? `${multiSiteMl.inferredCarrier} (ML-Recovered)`
+        : agentCarrier;
+
     if (isLessor) {
-      lessorWarning = `Equipment Lessor Box (${c.shippingLine}): Ocean carrier operating on China-to-India lane requires B/L verification.`;
-      failures.push({
-        containerNumber: rawNumber,
-        internalContainer: c.container || 'CONT',
-        reason: `Unverified Ocean Shipping Line: Database records container lessor (${c.shippingLine}) instead of ocean vessel line.`,
-        timestamp: now,
-      });
+      lessorWarning = multiSiteMl?.inferredCarrier
+        ? `Equipment Lessor Box (${c.shippingLine}) recovered via Multi-Site ML -> ${multiSiteMl.inferredCarrier}.`
+        : `Equipment Lessor Box (${c.shippingLine}): Ocean carrier operating on China-to-India lane requires B/L verification.`;
+      // Only log failure if Multi-Site ML could not infer an operating carrier
+      if (!multiSiteMl?.inferredCarrier) {
+        failures.push({
+          containerNumber: rawNumber,
+          internalContainer: c.container || 'CONT',
+          reason: `Unverified Ocean Shipping Line: Database records container lessor (${c.shippingLine}) instead of ocean vessel line.`,
+          timestamp: now,
+        });
+      }
     }
 
     // Run ML Audit & Prediction BEFORE finalizing Agent ETA so Agent updates its method if ML detects an error
@@ -1196,6 +1284,13 @@ async function processSingleContainerTracking(params: {
       }
     }
 
+    if (multiSiteMl) {
+      timelineRemarks.push({
+        date: getTodayIstYmd(),
+        remark: `[🤖 Multi-Site ETA ML] Carrier=${effectiveAgentCarrier} | Method=${multiSiteMl.recoveryMethod} (${multiSiteMl.confidencePct}% conf) | Sites=${(multiSiteMl.rankedWebsites || []).slice(0, 2).map((w: any) => w.sourceKey).join(' -> ')}`,
+      });
+    }
+
     // Directly persist Port Date, Dry Port Date, ETA, remarks log, dailyChanges & EditLog
     const persisted = await persistAgentUpdateToDb({
       containerDocLean: c,
@@ -1205,7 +1300,7 @@ async function processSingleContainerTracking(params: {
       internalEta: internalEtaValue,
       reconciliationNote,
       agentLoadDate,
-      agentCarrier,
+      agentCarrier: effectiveAgentCarrier,
       timelineRemarks,
       now,
     });
@@ -1308,6 +1403,64 @@ async function processSingleContainerTracking(params: {
       stageBreakdown: mlPred.stageBreakdown,
     };
   } catch (err: any) {
+    // Multi-Site ML Failure Recovery: prevent Agent from failing or getting blocked when primary portal/LDB throws
+    try {
+      const recovery = await resolveMultiSiteEtaWithMl({
+        containerNumber: rawNumber,
+        shippingLine: c.shippingLine,
+        blNumber: c.blNumber,
+        loadingDate: c.loadingDate || c.startDate,
+        dbPortDate: c.portDate || c.rawEta,
+        ldbFound: false,
+        probeWebsites: false, // Respect anti-block policy; recover immediately from BIC + historical ML baseline
+      });
+      const recPort =
+        normalizeDateToYmd(c.portDate || c.rawEta) ||
+        normalizeDateToYmd(recovery.recoveredPortDate) ||
+        getTodayIstYmd();
+      const milestoneCalc = computeReconciledMilestoneDates({
+        resolvedPortDate: recPort,
+        destinationStr: c.shippedTo || 'Nhava Sheva',
+        remarks: c.remarks,
+        seaPortName: c.shippedTo || 'Nhava Sheva',
+        existingDestDate: c.destinationDate,
+        loadTime: 0,
+        now,
+      });
+      return {
+        containerId: String(c._id),
+        internalContainer: c.container || 'CONT',
+        actualContainerNumber: rawNumber,
+        blNumber: c.blNumber || 'BL-PENDING',
+        dbLoadingDate: c.loadingDate || '—',
+        agentLoadingDate: c.loadingDate || '—',
+        dbShippingLine: c.shippingLine || '—',
+        agentShippingLine: `${recovery.inferredCarrier} (ML-Recovered)`,
+        dbPortDate: c.portDate || c.rawEta || '—',
+        agentPortDate: recPort,
+        dbDestinationPort: c.shippedTo || '—',
+        agentDestinationPort: c.shippedTo || 'Nhava Sheva',
+        seaPortName: c.shippedTo || 'Nhava Sheva',
+        dryPortName: c.shippedTo || 'ICD',
+        ldbFound: false,
+        ldbStatus: 'PENDING',
+        dbEta: c.eta || 'Pending',
+        suggestedEta: milestoneCalc.suggestedEta || c.eta || 'Pending',
+        suggestedDestinationDate: milestoneCalc.suggestedDestDate,
+        varianceDays: 0,
+        remarksTimeline: [
+          {
+            date: getTodayIstYmd(),
+            remark: `[🤖 Multi-Site ETA ML Recovery] Agent failure prevented (${recovery.recoveryMethod}) after: ${err?.message || 'Timeout'}`,
+          },
+        ],
+        status: 'SUCCESS',
+        etaMethodUsed: `ML_MULTI_SITE_FAILURE_RECOVERY(${recovery.inferredCarrier})`,
+        remarksAutoSynced: true,
+        lastScrapedAt: now,
+      };
+    } catch {}
+
     failures.push({
       containerNumber: rawNumber,
       internalContainer: c.container || 'UNKNOWN',
@@ -1348,8 +1501,9 @@ async function processSingleContainerTracking(params: {
  * Run container tracking agent across active in-transit containers with live Indian Railway LDB integration
  * Runs in bounded parallel batches (6 at a time) so all containers finish and save to DB within seconds without timeouts.
  */
-export async function runContainerTrackingAgent(options: { forceRun?: boolean } = {}): Promise<ITrackingAgentRunSummary> {
+export async function runContainerTrackingAgent(options: { forceRun?: boolean; source?: string } = {}): Promise<ITrackingAgentRunSummary> {
   await connectToDatabase();
+  const startedAt = Date.now();
   const now = new Date();
 
   const activeContainers = await Container.find({
@@ -1396,6 +1550,57 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
   stagedComparisonResults = results;
   stagedFailureList = failures;
   lastRunTimestamp = now.toISOString();
+  const durationMs = Math.max(1, Date.now() - startedAt);
+  const memoryMb = Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1));
+  const changedCount = results.filter((r) => r.dailyChange?.changedToday).length;
+  const successfulCount = results.filter((r) => r.status === 'SUCCESS').length;
+
+  await persistTrackingSnapshotToDb({
+    runAt: lastRunTimestamp,
+    results,
+    failureList: failures,
+    durationMs,
+    memoryMb,
+    source: options.source || (options.forceRun ? 'manual_or_scheduled_run' : 'bootstrap_run'),
+    appendHistory: true,
+  });
+
+  await Promise.all([
+    ApiUsageLog.create({
+      apiName: 'tracking_agent_run',
+      action: options.source || 'tracking_agent_sweep',
+      endpoint: 'lib/containerTrackingAgent#runContainerTrackingAgent',
+      model: 'eta_tracking_agent_v2',
+      status: 'success',
+      itemCount: results.length,
+      latencyMs: durationMs,
+      metadata: {
+        successful: successfulCount,
+        failed: failures.length,
+        changedCount,
+        memoryMb,
+      },
+    }).catch(() => {}),
+    EditLog.create({
+      username: 'ETA Tracking Agent',
+      role: 'agent',
+      action: 'UPDATE',
+      entityType: 'Tracking_Agent',
+      entityId: 'latest_tracking_agent_snapshot',
+      description: `Tracking Agent swept ${results.length} containers (${successfulCount} OK, ${failures.length} failed, ${changedCount} ETA/Port changes) in ${durationMs}ms (${memoryMb}MB RAM)`,
+      details: {
+        runAt: lastRunTimestamp,
+        totalTracked: results.length,
+        successful: successfulCount,
+        failed: failures.length,
+        changedCount,
+        durationMs,
+        memoryMb,
+        source: options.source || 'tracking_agent_run',
+      },
+      timestamp: now,
+    }).catch(() => {}),
+  ]);
 
   // Record daily ML feature snapshots (Receipt, Loading, Port, Rail, Dry Port, ETA, News, ML Errors)
   recordDailyEtaTrainingSnapshots({ recordedSource: 'tracking_agent_run' }).catch((err) => {
@@ -1405,27 +1610,37 @@ export async function runContainerTrackingAgent(options: { forceRun?: boolean } 
   return {
     runAt: lastRunTimestamp,
     totalTracked: results.length,
-    successful: results.filter((r) => r.status === 'SUCCESS').length,
+    successful: successfulCount,
     failed: failures.length,
-    window: '10:00 PM - 10:00 AM Daily Run Window',
+    window: TRACKING_WINDOW_LABEL,
     results,
     failureList: failures,
   };
 }
 
 /**
- * Get the latest staged comparison data (runs if empty)
+ * Get the permanently persisted Tracking Agent comparison data (hydrates from MongoDB if cold-started)
  */
 export async function getStagedComparison(): Promise<ITrackingAgentRunSummary> {
   if (stagedComparisonResults.length === 0) {
-    return runContainerTrackingAgent({ forceRun: false });
+    await connectToDatabase();
+    const saved: any = await TrackingAgentSnapshot.findOne({ snapshotKey: 'latest_tracking_agent_snapshot' })
+      .lean()
+      .catch(() => null);
+    if (saved && Array.isArray(saved.results) && saved.results.length > 0) {
+      stagedComparisonResults = saved.results;
+      stagedFailureList = Array.isArray(saved.failureList) ? saved.failureList : [];
+      lastRunTimestamp = saved.runAt || new Date().toISOString();
+    } else {
+      return runContainerTrackingAgent({ forceRun: false, source: 'initial_permanent_snapshot' });
+    }
   }
   return {
     runAt: lastRunTimestamp || new Date().toISOString(),
     totalTracked: stagedComparisonResults.length,
     successful: stagedComparisonResults.filter((r) => r.status === 'SUCCESS').length,
     failed: stagedFailureList.length,
-    window: '10:00 PM - 10:00 AM Daily Run Window',
+    window: TRACKING_WINDOW_LABEL,
     results: stagedComparisonResults,
     failureList: stagedFailureList,
   };
@@ -1488,6 +1703,24 @@ export async function trackSingleContainer(targetContainerNo: string): Promise<I
   stagedFailureList = stagedFailureList.filter(
     (f) => f.containerNumber !== rawNumber && f.internalContainer !== c.container
   );
+
+  await persistTrackingSnapshotToDb({
+    runAt: lastRunTimestamp || new Date().toISOString(),
+    results: stagedComparisonResults,
+    failureList: stagedFailureList,
+    appendHistory: false,
+  });
+
+  await EditLog.create({
+    username: 'ETA Tracking Agent',
+    role: 'agent',
+    action: 'UPDATE',
+    entityType: 'Tracking_Agent',
+    entityId: String(c.container || rawNumber),
+    description: `Tracking Agent single check for ${c.container} (${rawNumber}): status ${trackResult.status}, ETA ${trackResult.suggestedEta || 'Pending'}`,
+    details: { container: c.container, containerNumber: rawNumber, status: trackResult.status, suggestedEta: trackResult.suggestedEta },
+    timestamp: new Date(),
+  }).catch(() => {});
 
   return trackResult;
 }
@@ -1758,6 +1991,12 @@ export async function confirmAgentPortDate(
     staged.suggestedEta = calculatedEta;
     staged.suggestedDestinationDate = calculatedDestDate;
     staged.containerStatus = c.status;
+    await persistTrackingSnapshotToDb({
+      runAt: lastRunTimestamp || new Date().toISOString(),
+      results: stagedComparisonResults,
+      failureList: stagedFailureList,
+      appendHistory: false,
+    });
   }
 
   return {

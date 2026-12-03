@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { clearMobileSession, getSavedMobileSession } from '@/lib/mobileBridge';
+import { clearMobileSession, getSavedMobileSession, verifyOrRestoreAuthSession } from '@/lib/mobileBridge';
 import Link from 'next/link';
 import EWayCancelTimerModal from '@/components/EWayCancelTimerModal';
 import * as XLSX from 'xlsx';
@@ -773,16 +773,8 @@ export default function BillerPortalPage() {
     let isMounted = true;
     async function verifyAuth() {
       try {
-        const res = await fetch('/api/auth/me');
-        if (res.ok) {
-          const data = await res.json();
-          if (!data.authenticated) {
-            const saved = await getSavedMobileSession();
-            if (!saved?.token && isMounted) {
-              window.location.href = '/biller/login';
-            }
-          }
-        } else if (res.status === 401) {
+        const data = await verifyOrRestoreAuthSession();
+        if (!data.authenticated) {
           const saved = await getSavedMobileSession();
           if (!saved?.token && isMounted) {
             window.location.href = '/biller/login';

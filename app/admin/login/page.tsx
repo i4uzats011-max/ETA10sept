@@ -4,7 +4,14 @@ import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { Lock, ShieldAlert, Ship, User, Eye, EyeOff } from 'lucide-react';
-import { saveMobileSession, getSavedMobileSession, clearMobileSession } from '@/lib/mobileBridge';
+import {
+  saveMobileSession,
+  clearMobileSession,
+  verifyOrRestoreAuthSession,
+  saveRememberedUid,
+  getRememberedUid,
+  storeBrowserCredential,
+} from '@/lib/mobileBridge';
 
 export default function AdminLoginPage() {
   const [username, setUsername] = useState('');
@@ -14,10 +21,12 @@ export default function AdminLoginPage() {
   const [error, setError] = useState<string | null>(null);
   const router = useRouter();
 
-  // Auto-restore persistent mobile session
+  // Auto-restore persistent session & prefill remembered UID
   useEffect(() => {
     let isMounted = true;
     if (typeof window !== 'undefined') {
+      const savedUid = getRememberedUid('admin');
+      if (savedUid) setUsername(savedUid);
       const search = new URLSearchParams(window.location.search);
       if (search.get('logged_out') === 'true' || search.get('logout') === 'true') {
         clearMobileSession();
@@ -28,8 +37,8 @@ export default function AdminLoginPage() {
       }
     }
 
-    getSavedMobileSession().then((sess) => {
-      if (isMounted && sess.token && sess.role) {
+    verifyOrRestoreAuthSession().then((sess) => {
+      if (isMounted && sess.authenticated && sess.role) {
         if (sess.role === 'sales_head' || sess.role === 'sales_person') {
           router.replace('/sales');
         } else if (sess.role === 'operations_head') {
@@ -77,7 +86,9 @@ export default function AdminLoginPage() {
         throw new Error(data.error || 'Authentication failed');
       }
 
-      // Persist session to native mobile device preferences
+      // Persist session & remember UID/credentials for browser password manager
+      saveRememberedUid('admin', username.trim());
+      await storeBrowserCredential(username.trim(), password, data.user?.name || username.trim());
       if (data.token) {
         await saveMobileSession(data.token, data.role || 'staff', data);
       }
@@ -109,7 +120,7 @@ export default function AdminLoginPage() {
         </div>
 
         {/* Form */}
-        <form onSubmit={handleLogin} className="p-8 space-y-5">
+        <form method="post" autoComplete="on" onSubmit={handleLogin} className="p-8 space-y-5">
           {error && (
             <div className="p-4 rounded-2xl bg-red-950/60 border border-red-800 text-red-300 text-sm flex items-start space-x-3 animate-in fade-in">
               <ShieldAlert className="w-5 h-5 text-red-400 flex-shrink-0 mt-0.5" />
@@ -119,11 +130,13 @@ export default function AdminLoginPage() {
 
           {/* Username Input */}
           <div className="space-y-1.5">
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-300">
+            <label htmlFor="admin-username" className="block text-xs font-bold uppercase tracking-wider text-slate-300">
               Username <span className="text-red-500 font-bold">*</span>
             </label>
             <div className="relative">
               <input
+                id="admin-username"
+                name="username"
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
@@ -140,11 +153,13 @@ export default function AdminLoginPage() {
 
           {/* Password Input */}
           <div className="space-y-1.5">
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-300">
+            <label htmlFor="admin-password" className="block text-xs font-bold uppercase tracking-wider text-slate-300">
               Password <span className="text-red-500 font-bold">*</span>
             </label>
             <div className="relative">
               <input
+                id="admin-password"
+                name="password"
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}

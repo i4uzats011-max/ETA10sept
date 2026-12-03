@@ -32,7 +32,7 @@ export function signAdminToken(
   } else {
     payload.adminAccessGranted = false;
   }
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: '7d' });
+  return jwt.sign(payload, JWT_SECRET, { expiresIn: '30d' });
 }
 
 export function verifyAdminToken(token: string): AdminPayload | null {

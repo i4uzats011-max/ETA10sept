@@ -22,6 +22,7 @@ export async function GET(req: NextRequest) {
     const country = (searchParams.get('country') || '').trim();
     const period = searchParams.get('period') || 'all';
     const filterIp = (searchParams.get('ip') || '').trim();
+    const streamType = searchParams.get('streamType') || 'all'; // 'all' | 'public_link' | 'other'
 
     const filter: any = {};
 
@@ -76,19 +77,34 @@ export async function GET(req: NextRequest) {
     }
 
     const skip = (page - 1) * limit;
+    const publicLinkRegex = /^\/track(\/|$)/i;
 
-    const [logs, total] = await Promise.all([
-      VisitorLog.find(filter)
+    const queryFilter: any = { ...filter };
+    if (streamType === 'public_link') {
+      queryFilter.path = { $regex: publicLinkRegex };
+    } else if (streamType === 'other') {
+      queryFilter.path = { $not: publicLinkRegex };
+    }
+
+    const [logs, total, publicLinkCount, otherCount] = await Promise.all([
+      VisitorLog.find(queryFilter)
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)
         .lean(),
-      VisitorLog.countDocuments(filter),
+      VisitorLog.countDocuments(queryFilter),
+      VisitorLog.countDocuments({ ...filter, path: { $regex: publicLinkRegex } }),
+      VisitorLog.countDocuments({ ...filter, path: { $not: publicLinkRegex } }),
     ]);
 
     return NextResponse.json({
       success: true,
       logs,
+      streamCounts: {
+        all: publicLinkCount + otherCount,
+        publicLink: publicLinkCount,
+        other: otherCount,
+      },
       pagination: {
         page,
         limit,

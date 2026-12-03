@@ -4,7 +4,14 @@ import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { Lock, ShieldAlert, Boxes, User, Eye, EyeOff, ArrowRight } from 'lucide-react';
-import { saveMobileSession, getSavedMobileSession, clearMobileSession } from '@/lib/mobileBridge';
+import {
+  saveMobileSession,
+  clearMobileSession,
+  verifyOrRestoreAuthSession,
+  saveRememberedUid,
+  getRememberedUid,
+  storeBrowserCredential,
+} from '@/lib/mobileBridge';
 
 export default function OperationsLoginPage() {
   const [username, setUsername] = useState('');
@@ -17,15 +24,20 @@ export default function OperationsLoginPage() {
   useEffect(() => {
     let isMounted = true;
     if (typeof window !== 'undefined') {
+      const savedUid = getRememberedUid('operations');
+      if (savedUid) setUsername(savedUid);
       const search = new URLSearchParams(window.location.search);
       if (search.get('logged_out') === 'true' || search.get('logout') === 'true') {
         clearMobileSession();
         return;
       }
+      if (sessionStorage.getItem('user_logged_out') === 'true') {
+        return;
+      }
     }
 
-    getSavedMobileSession().then((sess) => {
-      if (isMounted && sess.token && sess.role) {
+    verifyOrRestoreAuthSession().then((sess) => {
+      if (isMounted && sess.authenticated && sess.role) {
         if (sess.role === 'operations_head' || sess.role === 'developer') {
           router.replace('/operations');
         }
@@ -66,6 +78,8 @@ export default function OperationsLoginPage() {
 
       const data = await res.json();
       if (res.ok && data.success) {
+        saveRememberedUid('operations', cleanUsername);
+        await storeBrowserCredential(cleanUsername, password, data.user?.name || cleanUsername);
         await saveMobileSession(data.token, data.role || 'operations_head', data);
         router.push(data.redirectTo || '/operations');
       } else {
@@ -100,16 +114,19 @@ export default function OperationsLoginPage() {
           </div>
         )}
 
-        <form className="mt-8 space-y-4" onSubmit={handleLogin}>
+        <form method="post" autoComplete="on" className="mt-8 space-y-4" onSubmit={handleLogin}>
           <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1">
+            <label htmlFor="ops-username" className="block text-xs font-semibold text-slate-300 mb-1">
               Username <span className="text-rose-400">*</span>
             </label>
             <div className="relative">
               <User className="w-4 h-4 text-slate-500 absolute left-3.5 top-3.5" />
               <input
+                id="ops-username"
+                name="username"
                 type="text"
                 required
+                autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 placeholder="e.g. operationshead"
@@ -119,14 +136,17 @@ export default function OperationsLoginPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1">
+            <label htmlFor="ops-password" className="block text-xs font-semibold text-slate-300 mb-1">
               Password <span className="text-rose-400">*</span>
             </label>
             <div className="relative">
               <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-3.5" />
               <input
+                id="ops-password"
+                name="password"
                 type={showPassword ? 'text' : 'password'}
                 required
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"

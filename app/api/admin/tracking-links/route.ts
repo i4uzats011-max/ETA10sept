@@ -6,6 +6,7 @@ import Shipment from '@/models/Shipment';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
 import { resolveLiveReceiptsForTrackingDoc, calculateRemainDays, isMarkaMatch } from '@/lib/liveTrackingResolver';
 import { isStaffOrAdminAuthenticated, isAdminAuthenticated, isOperationsHeadAuthenticated } from '@/lib/auth';
+import { recordEditLog } from '@/lib/auditLog';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -151,6 +152,18 @@ export async function POST(req: NextRequest) {
         token: generatedToken,
         name: linkName,
         receipts: []
+      });
+      await recordEditLog(req, {
+        action: 'CREATE',
+        entityType: 'TrackingLink',
+        entityId: newDoc.token,
+        description: `Created new Public Tracking Link "${linkName}" (${newDoc.token})`,
+        details: {
+          token: newDoc.token,
+          name: linkName,
+          mode: 'generate_link',
+          receiptCount: 0,
+        },
       });
       return NextResponse.json({
         success: true,
@@ -386,6 +399,17 @@ export async function POST(req: NextRequest) {
       }
       trackingDoc.updatedAt = new Date();
       await trackingDoc.save();
+      await recordEditLog(req, {
+        action: 'UPDATE',
+        entityType: 'TrackingLink',
+        entityId: token,
+        description: `Added ${entriesToAdd.length} receipt(s) to Public Tracking Link "${trackingDoc.name || token}": ${entriesToAdd.map((e) => e.receiptNo).join(', ')}`,
+        details: {
+          token,
+          name: trackingDoc.name || '',
+          addedReceipts: entriesToAdd.map((e) => ({ receiptNo: e.receiptNo, warehouse: e.warehouse, ctn: e.ctn })),
+        },
+      });
     } else {
       // Create new tracking doc
       const cleanName = (trackingName || '').trim();
@@ -406,6 +430,18 @@ export async function POST(req: NextRequest) {
         token,
         name: cleanName,
         receipts: entriesToAdd
+      });
+      await recordEditLog(req, {
+        action: 'CREATE',
+        entityType: 'TrackingLink',
+        entityId: token,
+        description: `Created new Public Tracking Link "${cleanName || token}" with ${entriesToAdd.length} receipt(s): ${entriesToAdd.map((e) => e.receiptNo).join(', ')}`,
+        details: {
+          token,
+          name: cleanName,
+          receiptCount: entriesToAdd.length,
+          addedReceipts: entriesToAdd.map((e) => ({ receiptNo: e.receiptNo, warehouse: e.warehouse, ctn: e.ctn })),
+        },
       });
     }
 

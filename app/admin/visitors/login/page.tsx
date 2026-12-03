@@ -1,9 +1,17 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { Terminal, Shield, Lock, ArrowRight, Eye, EyeOff } from 'lucide-react';
 import Link from 'next/link';
+import {
+  saveMobileSession,
+  clearMobileSession,
+  verifyOrRestoreAuthSession,
+  saveRememberedUid,
+  getRememberedUid,
+  storeBrowserCredential,
+} from '@/lib/mobileBridge';
 
 export default function DeveloperAdminLoginPage() {
   const [username, setUsername] = useState('developer');
@@ -12,6 +20,29 @@ export default function DeveloperAdminLoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const router = useRouter();
+
+  useEffect(() => {
+    let isMounted = true;
+    if (typeof window !== 'undefined') {
+      const savedUid = getRememberedUid('developer');
+      if (savedUid) setUsername(savedUid);
+      const search = new URLSearchParams(window.location.search);
+      if (search.get('logged_out') === 'true' || search.get('logout') === 'true') {
+        clearMobileSession();
+        return;
+      }
+      if (sessionStorage.getItem('user_logged_out') === 'true') {
+        return;
+      }
+    }
+
+    verifyOrRestoreAuthSession().then((sess) => {
+      if (isMounted && sess.authenticated && sess.role === 'developer') {
+        router.replace('/admin/visitors');
+      }
+    });
+    return () => { isMounted = false; };
+  }, [router]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,6 +73,12 @@ export default function DeveloperAdminLoginPage() {
 
       if (data.role !== 'developer') {
         throw new Error('Access denied. Developer Console and Visitor details are strictly restricted to Developer login only.');
+      }
+
+      saveRememberedUid('developer', username.trim());
+      await storeBrowserCredential(username.trim(), password, data.user?.name || username.trim());
+      if (data.token) {
+        await saveMobileSession(data.token, 'developer', data);
       }
 
       router.push('/admin/visitors');
@@ -100,13 +137,15 @@ export default function DeveloperAdminLoginPage() {
         )}
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form method="post" autoComplete="on" onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-mono uppercase tracking-wider text-slate-400 mb-1.5">
+            <label htmlFor="dev-username" className="block text-xs font-mono uppercase tracking-wider text-slate-400 mb-1.5">
               Developer Username <span className="text-cyan-400 font-bold">*</span>
             </label>
             <div className="relative">
               <input
+                id="dev-username"
+                name="username"
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
@@ -119,7 +158,7 @@ export default function DeveloperAdminLoginPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-mono uppercase tracking-wider text-slate-400 mb-1.5">
+            <label htmlFor="dev-password" className="block text-xs font-mono uppercase tracking-wider text-slate-400 mb-1.5">
               Developer Password <span className="text-cyan-400 font-bold">*</span>
             </label>
             <div className="relative">
@@ -127,12 +166,15 @@ export default function DeveloperAdminLoginPage() {
                 <Lock className="w-4 h-4 text-cyan-400" />
               </div>
               <input
+                id="dev-password"
+                name="password"
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter developer password..."
                 className="w-full pl-11 pr-11 py-3 bg-slate-950 border border-slate-800 rounded-2xl text-white font-mono text-sm placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500 transition"
                 required
+                autoComplete="current-password"
                 autoFocus
               />
               <button

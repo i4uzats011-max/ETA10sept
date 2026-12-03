@@ -8,6 +8,8 @@ import { connectToDatabase } from '@/lib/mongodb';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
 import ChinaSyncMismatch, { MismatchType } from '@/models/ChinaSyncMismatch';
 import ApiUsageLog from '@/models/ApiUsageLog';
+import EditLog from '@/models/EditLog';
+import { validateChinaFetchBatchWithMl } from '@/lib/chinaSyncMlModel';
 import {
   ChinaWarehouseClient,
   ChinaWarehouseRecord,
@@ -142,6 +144,17 @@ export async function runChinaWarehouseSync(
       if (portalRecords.length === 0) {
         overall.details.push(`Warehouse ${wh}: 0 records returned for range ${dateRange.startDate} to ${dateRange.endDate}`);
         continue;
+      }
+
+      // ML Process Verification during China Warehouse Data Fetching
+      const mlFetchAudit = await validateChinaFetchBatchWithMl({
+        warehouse: toCanonicalWarehouse(wh),
+        records: portalRecords,
+      }).catch(() => null);
+      if (mlFetchAudit) {
+        overall.details.push(
+          `Warehouse ${wh} ML Fetch Audit: Process ${mlFetchAudit.isProcessHealthy ? 'HEALTHY' : 'ALERT'} (${mlFetchAudit.processCorrectnessPct}% valid, zeroMetricAlerts=${mlFetchAudit.zeroMetricAlerts}, densityAlerts=${mlFetchAudit.densityAlerts})`
+        );
       }
 
       const whUpdateOps: any[] = [];
@@ -527,6 +540,23 @@ export async function runChinaWarehouseSync(
             chinaStockState: item.stockState,
           };
 
+          // Backfill missing/zero warehouse metrics from China Portal when DB had 0/empty
+          if (dbQty <= 0 && totalPortalQty > 0) {
+            updateFields.quantity = totalPortalQty;
+            updateFields.loadedQuantity = dispatchedQty;
+            updateFields.remainingQuantity = inStockQty;
+          }
+          if (dbWeight <= 0 && totalPortalWeight > 0) {
+            updateFields.weight = String(Math.round(totalPortalWeight * 100) / 100);
+            updateFields.loadedWeight = Math.round(dispatchedWeight * 100) / 100;
+            updateFields.remainingWeight = Math.round(inStockWeight * 100) / 100;
+          }
+          if (dbVolume <= 0 && totalPortalVolume > 0) {
+            updateFields.volume = String(Math.round(totalPortalVolume * 1000) / 1000);
+            updateFields.loadedVolume = Math.round(dispatchedVolume * 1000) / 1000;
+            updateFields.remainingVolume = Math.round(inStockVolume * 1000) / 1000;
+          }
+
           if (mode === 'verify_24h' || mode === 'audit_sunday') {
             updateFields.isVerified = true;
             updateFields.verifiedAt = new Date();
@@ -569,21 +599,41 @@ export async function runChinaWarehouseSync(
   }
 
   const durationMs = Date.now() - startTime;
-  await ApiUsageLog.create({
-    apiName: 'china_warehouse',
-    action: mode === 'sync' ? 'delta_sync' : mode,
-    endpoint: '/api/warehouse/china-sync',
-    model: targetWh,
-    status: 'success',
-    itemCount: overall.totalChecked,
-    latencyMs: durationMs,
-    metadata: {
-      insertedCount: overall.insertedCount,
-      matchedCount: overall.matchedCount,
-      mismatchCount: overall.mismatchCount,
-      warehouses: overall.warehouses,
-    },
-  }).catch(() => {});
+  const memoryMb = Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1));
+  await Promise.all([
+    ApiUsageLog.create({
+      apiName: 'china_warehouse',
+      action: mode === 'sync' ? 'delta_sync' : mode,
+      endpoint: '/api/warehouse/china-sync',
+      model: targetWh,
+      status: 'success',
+      itemCount: overall.totalChecked,
+      latencyMs: durationMs,
+      metadata: {
+        insertedCount: overall.insertedCount,
+        matchedCount: overall.matchedCount,
+        mismatchCount: overall.mismatchCount,
+        memoryMb,
+        warehouses: overall.warehouses,
+      },
+    }).catch(() => {}),
+    EditLog.create({
+      username: 'China Warehouse Agent',
+      role: 'agent',
+      action: 'UPDATE',
+      entityType: 'Warehouse_Sync_Agent',
+      entityId: targetWh,
+      description: `China Sync (${mode}) checked ${overall.totalChecked} records: inserted ${overall.insertedCount}, matched ${overall.matchedCount}, mismatches ${overall.mismatchCount} (${durationMs}ms, ${memoryMb}MB)`,
+      details: {
+        mode,
+        targetWh,
+        durationMs,
+        memoryMb,
+        ...overall,
+      },
+      timestamp: new Date(),
+    }).catch(() => {}),
+  ]);
 
   return {
     success: true,

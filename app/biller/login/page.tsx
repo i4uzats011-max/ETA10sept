@@ -4,7 +4,14 @@ import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { FileSpreadsheet, Lock, User, Eye, EyeOff, ArrowRight, ShieldAlert, CheckCircle2 } from 'lucide-react';
-import { saveMobileSession, getSavedMobileSession, clearMobileSession } from '@/lib/mobileBridge';
+import {
+  saveMobileSession,
+  clearMobileSession,
+  verifyOrRestoreAuthSession,
+  saveRememberedUid,
+  getRememberedUid,
+  storeBrowserCredential,
+} from '@/lib/mobileBridge';
 
 export default function BillerLoginPage() {
   const [username, setUsername] = useState('');
@@ -19,6 +26,8 @@ export default function BillerLoginPage() {
   useEffect(() => {
     let isMounted = true;
     if (typeof window !== 'undefined') {
+      const savedUid = getRememberedUid('biller');
+      if (savedUid) setUsername(savedUid);
       const search = new URLSearchParams(window.location.search);
       if (search.get('logged_out') === 'true' || search.get('logout') === 'true') {
         clearMobileSession();
@@ -30,8 +39,8 @@ export default function BillerLoginPage() {
       }
     }
 
-    getSavedMobileSession().then((sess) => {
-      if (isMounted && sess.token && sess.role) {
+    verifyOrRestoreAuthSession().then((sess) => {
+      if (isMounted && sess.authenticated && sess.role) {
         if (sess.role === 'biller' || sess.role === 'developer' || sess.role === 'admin') {
           window.location.href = '/biller';
         }
@@ -76,7 +85,9 @@ export default function BillerLoginPage() {
         return;
       }
 
-      // Save persistent mobile session for Android / mobile browsers
+      // Save persistent session & remember UID/credentials for browser password manager
+      saveRememberedUid('biller', cleanUsername);
+      await storeBrowserCredential(cleanUsername, password, data.user?.name || cleanUsername);
       try {
         await saveMobileSession(data.token, data.role || 'biller', cleanUsername);
       } catch (err) {
@@ -134,7 +145,7 @@ export default function BillerLoginPage() {
             </div>
           )}
 
-          <form onSubmit={handleLogin} className="space-y-4">
+          <form method="post" autoComplete="on" onSubmit={handleLogin} className="space-y-4">
             {/* Username Input */}
             <div>
               <label htmlFor="biller-username" className="text-xs font-bold text-slate-300 block mb-1.5">

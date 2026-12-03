@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
-import { clearMobileSession } from '@/lib/mobileBridge';
+import { clearMobileSession, verifyOrRestoreAuthSession } from '@/lib/mobileBridge';
 import Link from 'next/link';
 import {
   Smartphone,
@@ -42,6 +42,7 @@ import {
 import ChangePasswordModal from '@/components/ChangePasswordModal';
 import UserManager from '@/components/UserManager';
 import ApiTelemetryManager from '@/components/ApiTelemetryManager';
+import DeveloperMlPerformancePanel from '@/components/DeveloperMlPerformancePanel';
 
 interface VisitorLogItem {
   _id: string;
@@ -124,7 +125,13 @@ export default function VisitorLogsPage() {
   const [error, setError] = useState<string | null>(null);
 
   // Filters & Pagination
-  const [activeTab, setActiveTab] = useState<'stream' | 'ips' | 'analytics' | 'users' | 'api-telemetry'>('stream');
+  const [activeTab, setActiveTab] = useState<'stream' | 'ips' | 'analytics' | 'users' | 'api-telemetry' | 'ml-models'>('stream');
+  const [streamType, setStreamType] = useState<'all' | 'public_link' | 'other'>('public_link');
+  const [streamCounts, setStreamCounts] = useState<{ all: number; publicLink: number; other: number }>({
+    all: 0,
+    publicLink: 0,
+    other: 0,
+  });
   const [search, setSearch] = useState('');
   const [deviceFilter, setDeviceFilter] = useState<'all' | 'mobile' | 'desktop' | 'tablet'>('all');
   const [period, setPeriod] = useState<'all' | 'today' | '24h' | '7d' | '30d'>('all');
@@ -180,6 +187,7 @@ export default function VisitorLogsPage() {
         limit: '50',
         period,
         device: deviceFilter,
+        streamType,
       });
       if (search) params.append('search', search);
       if (filterIp) params.append('ip', filterIp);
@@ -196,6 +204,9 @@ export default function VisitorLogsPage() {
       }
 
       setLogs(data.logs || []);
+      if (data.streamCounts) {
+        setStreamCounts(data.streamCounts);
+      }
       setTotalPages(data.pagination?.totalPages || 1);
       setTotalCount(data.pagination?.total || 0);
     } catch (err: any) {
@@ -204,7 +215,7 @@ export default function VisitorLogsPage() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [page, period, deviceFilter, search, filterIp, router]);
+  }, [page, period, deviceFilter, streamType, search, filterIp, router]);
 
   // Developer Authorization State
   const [isAuthorizedDeveloper, setIsAuthorizedDeveloper] = useState(false);
@@ -215,12 +226,7 @@ export default function VisitorLogsPage() {
     let active = true;
     async function verifyDeveloperAuth() {
       try {
-        const res = await fetch('/api/auth/me');
-        if (!res.ok) {
-          router.push('/admin/visitors/login');
-          return;
-        }
-        const data = await res.json();
+        const data = await verifyOrRestoreAuthSession();
         if (active) {
           if (data.authenticated && data.role === 'developer') {
             setIsAuthorizedDeveloper(true);
@@ -706,10 +712,22 @@ export default function VisitorLogsPage() {
                 <Cpu className="w-3.5 h-3.5" />
                 <span>🔌 API Quota & Telemetry</span>
               </button>
+
+              <button
+                onClick={() => setActiveTab('ml-models')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold transition flex items-center space-x-1.5 ${
+                  activeTab === 'ml-models'
+                    ? 'bg-purple-500 text-white shadow-md font-bold'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <BarChart3 className="w-3.5 h-3.5" />
+                <span>🧠 ML Models &amp; Agents</span>
+              </button>
             </div>
 
             {/* Time Period Filter */}
-            {activeTab !== 'users' && activeTab !== 'api-telemetry' && (
+            {activeTab !== 'users' && activeTab !== 'api-telemetry' && activeTab !== 'ml-models' && (
               <div className="flex items-center space-x-2 text-xs font-mono">
                 <span className="text-slate-400 hidden sm:inline">Period:</span>
                 <select
@@ -731,7 +749,7 @@ export default function VisitorLogsPage() {
           </div>
 
           {/* Search & Device Quick-Filters */}
-          {activeTab !== 'users' && (
+          {activeTab !== 'users' && activeTab !== 'api-telemetry' && activeTab !== 'ml-models' && (
             <div className="flex flex-wrap items-center justify-between gap-3">
               {/* Search Input */}
               <div className="relative flex-1 min-w-[240px]">
@@ -832,6 +850,85 @@ export default function VisitorLogsPage() {
 
         {/* TAB 1: Live Visitor Stream (Detailed Log Table) */}
         {activeTab === 'stream' && (
+          <div className="space-y-3">
+            {/* Sub-Tabs: Public Link Visitors vs Other Visitors */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStreamType('public_link');
+                    setPage(1);
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold transition flex items-center gap-2 border cursor-pointer ${
+                    streamType === 'public_link'
+                      ? 'bg-emerald-500 text-black border-emerald-400 shadow-md'
+                      : 'bg-slate-950 text-emerald-300 border-emerald-800/60 hover:bg-emerald-950/40'
+                  }`}
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Public Link Visitors</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-black ${
+                      streamType === 'public_link'
+                        ? 'bg-black/20 text-black'
+                        : 'bg-emerald-500/20 text-emerald-300'
+                    }`}
+                  >
+                    {streamCounts.publicLink} clicks
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStreamType('other');
+                    setPage(1);
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold transition flex items-center gap-2 border cursor-pointer ${
+                    streamType === 'other'
+                      ? 'bg-cyan-500 text-black border-cyan-400 shadow-md'
+                      : 'bg-slate-950 text-cyan-300 border-cyan-800/60 hover:bg-cyan-950/40'
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  <span>Other Visitors</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-black ${
+                      streamType === 'other'
+                        ? 'bg-black/20 text-black'
+                        : 'bg-cyan-500/20 text-cyan-300'
+                    }`}
+                  >
+                    {streamCounts.other}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStreamType('all');
+                    setPage(1);
+                  }}
+                  className={`px-3 py-2 rounded-xl text-xs font-mono font-semibold transition border cursor-pointer ${
+                    streamType === 'all'
+                      ? 'bg-slate-700 text-white border-slate-500'
+                      : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
+                  }`}
+                >
+                  All ({streamCounts.all})
+                </button>
+              </div>
+
+              <div className="text-[11px] font-mono text-slate-400">
+                {streamType === 'public_link'
+                  ? `Showing ${streamCounts.publicLink} Public Tracking Link (/track/...) clicks`
+                  : streamType === 'other'
+                  ? `Showing ${streamCounts.other} non-tracking portal/site visits`
+                  : `Showing all ${streamCounts.all} visitor impressions`}
+              </div>
+            </div>
+
           <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -1027,6 +1124,7 @@ export default function VisitorLogsPage() {
                 </button>
               </div>
             </div>
+          </div>
           </div>
         )}
 
@@ -1248,6 +1346,13 @@ export default function VisitorLogsPage() {
         {activeTab === 'api-telemetry' && (
           <div className="pt-2">
             <ApiTelemetryManager />
+          </div>
+        )}
+
+        {/* TAB 6: ML Models, Graphs, Resource Usage & Manual Re-Tuning (Developer Only) */}
+        {activeTab === 'ml-models' && (
+          <div className="pt-2">
+            <DeveloperMlPerformancePanel />
           </div>
         )}
       </main>

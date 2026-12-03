@@ -4,7 +4,9 @@ import Shipment from '@/models/Shipment';
 import Container from '@/models/Container';
 import LoadingPlanModelState from '@/models/LoadingPlanModelState';
 import { TradeNewsModel } from '@/lib/tradeNewsService';
-import { getExceptionMlModelState } from '@/lib/exceptionReportMl';
+import { getExceptionMlModelState, tuneExceptionReportMlModel } from '@/lib/exceptionReportMl';
+import { tuneChinaSyncProcessMlModel } from '@/lib/chinaSyncMlModel';
+import { tuneMultiSiteEtaTrackingMlModel } from '@/lib/multiSiteEtaTrackingMl';
 import { evaluateItemCustomsRisk } from '@/lib/customsRulesEngine';
 import { getHsnTaxProfile } from '@/lib/hsnCatalog';
 import { tuneClearanceRiskMlModel } from '@/lib/salesClearanceRemarkEngine';
@@ -443,6 +445,9 @@ export async function tuneMasterMetaOrchestrator(options: { iterations?: number;
 export async function runNightlyInterModelSynchronization(triggerSource = 'nightly_4x_sync') {
   const statusGuardReconcile = await reconcileContainerStatusesAndFutureEtas({ triggeredBy: 'nightly_meta_sync' }).catch(() => null);
   const replyRepairRes = await auditAndRepairPublicTrackingReplies().catch(() => null);
+  const exceptionMlRes = await tuneExceptionReportMlModel({ iterations: 25, trainedSource: triggerSource, triggeredBy: 'Master ML Hub' }).catch(() => null);
+  const chinaSyncMlRes = await tuneChinaSyncProcessMlModel({ iterations: 10, trainedSource: triggerSource, triggeredBy: 'Master ML Hub' }).catch(() => null);
+  const multiSiteEtaMlRes = await tuneMultiSiteEtaTrackingMlModel({ iterations: 15, trainedSource: triggerSource, triggeredBy: 'Master ML Hub' }).catch(() => null);
   const clearanceRes = await tuneClearanceRiskMlModel({ iterations: 10, triggerSource }).catch(() => null);
   const aiBalancerRes = await tuneAiGatewayBalancerModel({ iterations: 50, triggerSource }).catch(() => null);
   const statusGuardRes = await tuneContainerStatusGuardModel({ iterations: 10, triggerSource }).catch(() => null);
@@ -452,6 +457,9 @@ export async function runNightlyInterModelSynchronization(triggerSource = 'night
   return {
     statusGuardReconcile,
     replyRepairRes,
+    exceptionMlRes,
+    chinaSyncMlRes,
+    multiSiteEtaMlRes,
     clearanceRes,
     aiBalancerRes,
     statusGuardRes,

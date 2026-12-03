@@ -45,7 +45,7 @@ import SearchableContainerSelect from '@/components/SearchableContainerSelect';
 import SalesExceptionReport from '@/components/SalesExceptionReport';
 import CustomerQueriesManager from '@/components/CustomerQueriesManager';
 import { parseMetricNumber } from '@/lib/metricUtils';
-import { clearMobileSession } from '@/lib/mobileBridge';
+import { clearMobileSession, verifyOrRestoreAuthSession } from '@/lib/mobileBridge';
 
 export default function SalesPortalPage() {
   const router = useRouter();
@@ -170,26 +170,20 @@ export default function SalesPortalPage() {
   useEffect(() => {
     async function checkAuth() {
       try {
-        const res = await fetch('/api/auth/me');
-        if (res.ok) {
-          const data = await res.json();
-          if (data.authenticated) {
-            // STRICT POLICY: Sales Head can ONLY be accessed by Developer Admin or Sales Head/Executive!
-            // Super Admin ('admin') CANNOT access Sales Head!
-            if (data.role === 'admin' || (!['developer', 'sales_head', 'sales_person'].includes(data.role))) {
-              setAccessDenied(true);
-              setAuthChecking(false);
-              return;
-            }
-            setCurrentUser({
-              username: data.username || 'sales_user',
-              role: data.role || 'sales_head',
-              name: data.name || data.username || 'Sales Head',
-            });
-          } else {
-            router.push('/sales/login');
+        const data = await verifyOrRestoreAuthSession();
+        if (data.authenticated) {
+          // STRICT POLICY: Sales Head can ONLY be accessed by Developer Admin or Sales Head/Executive!
+          // Super Admin ('admin') CANNOT access Sales Head!
+          if (data.role === 'admin' || (!['developer', 'sales_head', 'sales_person'].includes(data.role || ''))) {
+            setAccessDenied(true);
+            setAuthChecking(false);
             return;
           }
+          setCurrentUser({
+            username: data.username || 'sales_user',
+            role: data.role || 'sales_head',
+            name: data.name || data.username || 'Sales Head',
+          });
         } else {
           router.push('/sales/login');
           return;
@@ -609,8 +603,6 @@ export default function SalesPortalPage() {
     }
     if (typeof window !== 'undefined') {
       try {
-        localStorage.clear();
-        sessionStorage.clear();
         sessionStorage.setItem('user_logged_out', 'true');
         const past = 'Thu, 01 Jan 1970 00:00:00 GMT';
         document.cookie = `admin_token=; path=/; expires=${past}; max-age=0; SameSite=Lax`;

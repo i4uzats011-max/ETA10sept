@@ -45,6 +45,7 @@ export default function EditLogViewer() {
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [selectedAction, setSelectedAction] = useState<string>('ALL');
   const [selectedEntity, setSelectedEntity] = useState<string>('ALL');
+  const [sourceFilter, setSourceFilter] = useState<'ALL' | 'ML' | 'AGENT' | 'USER'>('ALL');
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
 
   const fetchLogs = useCallback(async () => {
@@ -91,17 +92,36 @@ export default function EditLogViewer() {
     return Array.from(set).sort();
   }, [logs]);
 
-  // Counts
+  // Counts & source filtering
+  const filteredLogs = useMemo(() => {
+    if (sourceFilter === 'ALL') return logs;
+    return logs.filter((l) => {
+      const r = (l.role || '').toLowerCase();
+      const et = (l.entityType || '').toLowerCase();
+      const isMl = r === 'ml_model' || et.includes('ml_model');
+      const isAgent = r === 'agent' || et.includes('agent');
+      if (sourceFilter === 'ML') return isMl;
+      if (sourceFilter === 'AGENT') return isAgent;
+      return !isMl && !isAgent;
+    });
+  }, [logs, sourceFilter]);
+
   const counts = useMemo(() => {
     let creates = 0;
     let updates = 0;
     let deletes = 0;
+    let mlRuns = 0;
+    let agentRuns = 0;
     logs.forEach((l) => {
       if (l.action === 'CREATE') creates++;
       else if (l.action === 'UPDATE') updates++;
       else if (l.action === 'DELETE') deletes++;
+      const r = (l.role || '').toLowerCase();
+      const et = (l.entityType || '').toLowerCase();
+      if (r === 'ml_model' || et.includes('ml_model')) mlRuns++;
+      if (r === 'agent' || et.includes('agent')) agentRuns++;
     });
-    return { total: logs.length, creates, updates, deletes };
+    return { total: logs.length, creates, updates, deletes, mlRuns, agentRuns };
   }, [logs]);
 
   const getActionBadge = (action: string) => {
@@ -144,6 +164,9 @@ export default function EditLogViewer() {
     else if (r === 'staff') bg = 'bg-cyan-100 text-cyan-800 border-cyan-200';
     else if (r === 'biller') bg = 'bg-amber-100 text-amber-800 border-amber-200';
     else if (r === 'dispatcher') bg = 'bg-emerald-100 text-emerald-800 border-emerald-200';
+    else if (r === 'ml_model') bg = 'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-200';
+    else if (r === 'agent') bg = 'bg-orange-100 text-orange-800 border-orange-200';
+    else if (r === 'public_user') bg = 'bg-teal-100 text-teal-800 border-teal-200';
 
     return (
       <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold uppercase tracking-wider border ${bg}`}>
@@ -207,9 +230,9 @@ export default function EditLogViewer() {
       </div>
 
       {/* ── METRIC TILES ── */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 bg-slate-50/70 border-b border-slate-200">
+      <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 p-4 bg-slate-50/70 border-b border-slate-200">
         <div className="bg-white p-3 rounded-xl border border-slate-200/80 shadow-2xs">
-          <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Total Recorded Logs</div>
+          <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Total Logs</div>
           <div className="text-xl font-extrabold text-slate-900 mt-1">{counts.total}</div>
         </div>
         <div className="bg-white p-3 rounded-xl border border-emerald-200/80 shadow-2xs">
@@ -224,10 +247,42 @@ export default function EditLogViewer() {
           <div className="text-[11px] font-bold text-rose-700 uppercase tracking-wider">Deletions (D)</div>
           <div className="text-xl font-extrabold text-rose-700 mt-1">{counts.deletes}</div>
         </div>
+        <div
+          onClick={() => setSourceFilter(sourceFilter === 'ML' ? 'ALL' : 'ML')}
+          className={`p-3 rounded-xl border shadow-2xs cursor-pointer transition ${
+            sourceFilter === 'ML' ? 'bg-fuchsia-50 border-fuchsia-400 ring-2 ring-fuchsia-200' : 'bg-white border-fuchsia-200/80 hover:bg-fuchsia-50/40'
+          }`}
+        >
+          <div className="text-[11px] font-bold text-fuchsia-700 uppercase tracking-wider">ML Model Runs</div>
+          <div className="text-xl font-extrabold text-fuchsia-700 mt-1">{counts.mlRuns}</div>
+        </div>
+        <div
+          onClick={() => setSourceFilter(sourceFilter === 'AGENT' ? 'ALL' : 'AGENT')}
+          className={`p-3 rounded-xl border shadow-2xs cursor-pointer transition ${
+            sourceFilter === 'AGENT' ? 'bg-orange-50 border-orange-400 ring-2 ring-orange-200' : 'bg-white border-orange-200/80 hover:bg-orange-50/40'
+          }`}
+        >
+          <div className="text-[11px] font-bold text-orange-700 uppercase tracking-wider">Agent Runs</div>
+          <div className="text-xl font-extrabold text-orange-700 mt-1">{counts.agentRuns}</div>
+        </div>
       </div>
 
       {/* ── FILTER CONTROLS ── */}
-      <div className="p-4 border-b border-slate-200 bg-white flex flex-col md:flex-row md:items-center gap-3">
+      <div className="p-4 border-b border-slate-200 bg-white flex flex-col md:flex-row md:items-center gap-3 flex-wrap">
+        <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+          {(['ALL', 'ML', 'AGENT', 'USER'] as const).map((f) => (
+            <button
+              key={f}
+              type="button"
+              onClick={() => setSourceFilter(f)}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                sourceFilter === f ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {f === 'ALL' ? 'All' : f === 'ML' ? 'ML Models' : f === 'AGENT' ? 'Agents' : 'Users'}
+            </button>
+          ))}
+        </div>
         {/* Search */}
         <div className="relative flex-1">
           <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -264,6 +319,11 @@ export default function EditLogViewer() {
             className="px-2.5 py-2 text-xs rounded-xl border border-slate-300 bg-white text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
           >
             <option value="ALL">All Entities</option>
+            <option value="Public_Link_Receipt">Public_Link_Receipt</option>
+            <option value="TrackingLink">TrackingLink</option>
+            <option value="ML_Model">ML_Model</option>
+            <option value="Tracking_Agent">Tracking_Agent</option>
+            <option value="Warehouse_Sync_Agent">Warehouse_Sync_Agent</option>
             <option value="Container">Container</option>
             <option value="Shipment">Shipment</option>
             <option value="Bill">Bill</option>
@@ -278,6 +338,11 @@ export default function EditLogViewer() {
               .filter(
                 (et) =>
                   ![
+                    'Public_Link_Receipt',
+                    'TrackingLink',
+                    'ML_Model',
+                    'Tracking_Agent',
+                    'Warehouse_Sync_Agent',
                     'Container',
                     'Shipment',
                     'Bill',
@@ -314,14 +379,14 @@ export default function EditLogViewer() {
             <RefreshCw className="w-6 h-6 animate-spin text-indigo-600 mx-auto mb-2" />
             <p className="text-xs text-slate-500 font-medium">Loading edit logs from database...</p>
           </div>
-        ) : logs.length === 0 ? (
+        ) : filteredLogs.length === 0 ? (
           <div className="p-12 text-center">
             <Database className="w-8 h-8 text-slate-300 mx-auto mb-2" />
             <p className="text-sm font-bold text-slate-700">No edit logs found</p>
             <p className="text-xs text-slate-400 mt-1">
-              {searchTerm || selectedAction !== 'ALL' || selectedEntity !== 'ALL'
+              {searchTerm || selectedAction !== 'ALL' || selectedEntity !== 'ALL' || sourceFilter !== 'ALL'
                 ? 'Try clearing your search filters to view recorded logs.'
-                : 'Future Create, Update, or Delete operations made by users will appear here automatically.'}
+                : 'Future Create, Update, or Delete operations made by users, ML models, or Agents will appear here automatically.'}
             </p>
           </div>
         ) : (
@@ -329,18 +394,20 @@ export default function EditLogViewer() {
             <thead>
               <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[11px]">
                 <th className="py-3 px-4">Timestamp (IST)</th>
-                <th className="py-3 px-4">User & Role</th>
+                <th className="py-3 px-4">User / Model / Agent</th>
                 <th className="py-3 px-4">Action</th>
                 <th className="py-3 px-4">Entity</th>
                 <th className="py-3 px-4">Entity ID</th>
-                <th className="py-3 px-4">Change Description</th>
+                <th className="py-3 px-4">Change / Execution & Timing</th>
                 <th className="py-3 px-4 text-right">Details</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {logs.map((log) => {
+              {filteredLogs.map((log) => {
                 const isExpanded = expandedLogId === log._id;
                 const hasDetails = log.details && Object.keys(log.details).length > 0;
+                const durationMs = log.details?.durationMs ?? log.details?.latencyMs;
+                const memoryMb = log.details?.memoryMb;
 
                 return (
                   <React.Fragment key={log._id}>
@@ -385,8 +452,22 @@ export default function EditLogViewer() {
                         {log.entityId || 'N/A'}
                       </td>
 
-                      <td className="py-3 px-4 text-slate-700 font-medium max-w-[320px] truncate" title={log.description}>
-                        {log.description}
+                      <td className="py-3 px-4 text-slate-700 font-medium max-w-[360px]" title={log.description}>
+                        <div className="truncate">{log.description}</div>
+                        {(durationMs !== undefined || memoryMb !== undefined) && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                            {durationMs !== undefined && (
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold">
+                                ⏱ {durationMs} ms
+                              </span>
+                            )}
+                            {memoryMb !== undefined && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-bold">
+                                💾 {memoryMb} MB RAM
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-3 px-4 text-right whitespace-nowrap">
@@ -454,7 +535,7 @@ export default function EditLogViewer() {
       {/* ── FOOTER ── */}
       <div className="p-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs text-slate-500">
         <div>
-          Showing <span className="font-bold text-slate-700">{logs.length}</span> audit trail records
+          Showing <span className="font-bold text-slate-700">{filteredLogs.length}</span> of {logs.length} audit trail records
         </div>
         <div className="text-[11px] text-slate-400 font-medium">
           Zero-API Mode • Database Audit Log Trail Active

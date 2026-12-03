@@ -10,6 +10,7 @@ import { checkMlAutoTuneSchedule } from '@/lib/schedulePolicy';
 import { runNightlyInterModelSynchronization } from '@/lib/mlMetaOrchestrator';
 import LoadingPlanModelState from '@/models/LoadingPlanModelState';
 import ApiUsageLog from '@/models/ApiUsageLog';
+import EditLog from '@/models/EditLog';
 import { processPendingCustomerQueriesIfDue } from '@/lib/queryAutoResponder';
 
 const execFileAsync = promisify(execFile);
@@ -100,24 +101,44 @@ async function handleMlDriftAndRetrain(req: NextRequest) {
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
     ]);
     const durationMs = Date.now() - startedAt;
-    await ApiUsageLog.create({
-      apiName: 'ml_cron_15m',
-      action: forceParam ? 'ml_15m_forced_retrain' : 'ml_15m_drift_check',
-      endpoint: '/api/cron/ml-retrain',
-      model: String(state?.modelVersion || 'loading_plan_v1'),
-      status: 'success',
-      itemCount: Number(state?.historicalContainersAnalyzed || 0),
-      latencyMs: durationMs,
-      errorMessage: pythonTrainError ? `TS retrained OK; Python note: ${pythonTrainError.slice(0, 180)}` : '',
-      metadata: {
-        autoRetrainTriggered: Boolean(driftStatus?.autoRetrainTriggered),
-        driftScore: Number((driftStatus as any)?.driftScore || 0),
-        pythonTrained,
-        selectionAccuracyPct: Math.round(Number(state?.metrics?.selectionAccuracy || 0) * 1000) / 10,
-        selectionRocAucPct: Math.round(Number(state?.metrics?.selectionRocAuc || 0) * 1000) / 10,
-        silhouettePct: Math.round(Number(state?.metrics?.clusteringSilhouette || 0) * 1000) / 10,
-      },
-    }).catch(() => {});
+    const memoryMb = Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1));
+    await Promise.all([
+      ApiUsageLog.create({
+        apiName: 'ml_cron_15m',
+        action: forceParam ? 'ml_15m_forced_retrain' : 'ml_15m_drift_check',
+        endpoint: '/api/cron/ml-retrain',
+        model: String(state?.modelVersion || 'loading_plan_v1'),
+        status: 'success',
+        itemCount: Number(state?.historicalContainersAnalyzed || 0),
+        latencyMs: durationMs,
+        errorMessage: pythonTrainError ? `TS retrained OK; Python note: ${pythonTrainError.slice(0, 180)}` : '',
+        metadata: {
+          autoRetrainTriggered: Boolean(driftStatus?.autoRetrainTriggered),
+          driftScore: Number((driftStatus as any)?.driftScore || 0),
+          pythonTrained,
+          memoryMb,
+          selectionAccuracyPct: Math.round(Number(state?.metrics?.selectionAccuracy || 0) * 1000) / 10,
+          selectionRocAucPct: Math.round(Number(state?.metrics?.selectionRocAuc || 0) * 1000) / 10,
+          silhouettePct: Math.round(Number(state?.metrics?.clusteringSilhouette || 0) * 1000) / 10,
+        },
+      }).catch(() => {}),
+      EditLog.create({
+        username: 'ML Master Hub Cron',
+        role: 'ml_model',
+        action: 'UPDATE',
+        entityType: 'ML_Model',
+        entityId: 'master_ml_orchestrator_v1',
+        description: `Nightly ML Retrain & Inter-Model Hub Sync completed in ${durationMs}ms (${memoryMb}MB RAM, driftTriggered=${Boolean(driftStatus?.autoRetrainTriggered)})`,
+        details: {
+          durationMs,
+          memoryMb,
+          autoRetrainTriggered: Boolean(driftStatus?.autoRetrainTriggered),
+          modelVersion: state?.modelVersion,
+          modelsCoordinated: (metaSyncRes as any)?.metaRes?.modelsCoordinated || 0,
+        },
+        timestamp: new Date(),
+      }).catch(() => {}),
+    ]);
 
     return NextResponse.json({
       success: true,

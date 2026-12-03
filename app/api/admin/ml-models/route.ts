@@ -1,0 +1,257 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { connectToDatabase } from '@/lib/mongodb';
+import { isDeveloperAuthenticated, getAuthenticatedUser } from '@/lib/auth';
+import LoadingPlanModelState from '@/models/LoadingPlanModelState';
+import TrackingAgentSnapshot from '@/models/TrackingAgentSnapshot';
+import ApiUsageLog from '@/models/ApiUsageLog';
+import EditLog from '@/models/EditLog';
+import { getExceptionMlModelState, tuneExceptionReportMlModel } from '@/lib/exceptionReportMl';
+import { getChinaSyncMlState, tuneChinaSyncProcessMlModel } from '@/lib/chinaSyncMlModel';
+import { getMultiSiteEtaTrackingMlState, tuneMultiSiteEtaTrackingMlModel } from '@/lib/multiSiteEtaTrackingMl';
+import {
+  MlMetaOrchestratorState,
+  tuneMasterMetaOrchestrator,
+  runNightlyInterModelSynchronization,
+} from '@/lib/mlMetaOrchestrator';
+import { detectFeatureDriftAndAutoRetrain } from '@/lib/loadingPlanMlEngine';
+import { tuneClearanceRiskMlModel } from '@/lib/salesClearanceRemarkEngine';
+import { tuneAiGatewayBalancerModel } from '@/lib/aiGatewayBalancer';
+import { tuneContainerStatusGuardModel } from '@/lib/containerStatusMlModel';
+import { tunePublicReplyAccuracyModel, tuneAuditLogLearningModel } from '@/lib/auditLogLearningModel';
+import { runContainerTrackingAgent } from '@/lib/containerTrackingAgent';
+import { runChinaWarehouseSync } from '@/lib/chinaSyncEngine';
+import { checkVercelFree40PctQuota, getIstClock } from '@/lib/schedulePolicy';
+
+export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
+
+export async function GET(req: NextRequest) {
+  if (!isDeveloperAuthenticated(req)) {
+    return NextResponse.json(
+      { error: 'Forbidden: ML Model Performance & Re-Tuning is strictly restricted to Developer Console.' },
+      { status: 403 }
+    );
+  }
+
+  try {
+    await connectToDatabase();
+    const clock = getIstClock();
+
+    const [
+      excState,
+      chinaMlState,
+      multiSiteEtaState,
+      lpState,
+      hubState,
+      trackingSnap,
+      recentMlLogs,
+      recentAgentLogs,
+      recentEditTraces,
+      quota,
+    ] = await Promise.all([
+      getExceptionMlModelState().catch(() => null),
+      getChinaSyncMlState().catch(() => null),
+      getMultiSiteEtaTrackingMlState().catch(() => null),
+      LoadingPlanModelState.findOne({ modelKey: 'primary_loading_plan_model' }).lean().catch(() => null),
+      MlMetaOrchestratorState.findOne({ hubKey: 'master_ml_orchestrator_v1' }).lean().catch(() => null),
+      TrackingAgentSnapshot.findOne({ snapshotKey: 'latest_tracking_agent_snapshot' })
+        .select('-results -failureList')
+        .lean()
+        .catch(() => null),
+      ApiUsageLog.find({
+        apiName: {
+          $in: [
+            'ml_cron_15m',
+            'ml_exception_report',
+            'ml_china_sync_process',
+            'ml_multisite_eta_tracker',
+            'cron_12am_routine',
+          ],
+        },
+      })
+        .sort({ createdAt: -1 })
+        .limit(40)
+        .lean()
+        .catch(() => []),
+      ApiUsageLog.find({
+        apiName: { $in: ['tracking_agent_cron', 'tracking_agent_run', 'china_warehouse', 'china_cron_1h'] },
+      })
+        .sort({ createdAt: -1 })
+        .limit(40)
+        .lean()
+        .catch(() => []),
+      EditLog.find({
+        $or: [
+          { role: { $in: ['ml_model', 'agent'] } },
+          { entityType: { $in: ['ML_Model', 'Tracking_Agent', 'Warehouse_Sync_Agent'] } },
+        ],
+      })
+        .sort({ timestamp: -1 })
+        .limit(50)
+        .lean()
+        .catch(() => []),
+      checkVercelFree40PctQuota(clock).catch(() => null),
+    ]);
+
+    return NextResponse.json({
+      success: true,
+      istClock: {
+        istYmd: clock.istYmd,
+        istHHMM: clock.istHHMM,
+        inNightlyMlWindow: clock.istHour >= 0 && clock.istHour < 8,
+        inChinaApiWindow: clock.istHour >= 10 || clock.istHour < 8,
+      },
+      schedules: {
+        mlModels: '12:00 AM – 08:00 AM IST (All ML Models & Inter-Model Hub)',
+        etaTrackingAgent: '12:00 AM – 08:00 AM IST (Permanent DB Snapshot + ETA Training)',
+        chinaWarehouseApi: '10:00 AM – 08:00 AM IST (Hourly Sync + Fetch Process ML Verification)',
+      },
+      quota,
+      models: {
+        exceptionReportMl: excState,
+        chinaSyncMl: chinaMlState,
+        multiSiteEtaMl: multiSiteEtaState,
+        loadingPlanOptimizer: lpState,
+        masterHub: hubState,
+        trackingAgent: trackingSnap,
+      },
+      recentMlLogs,
+      recentAgentLogs,
+      recentEditTraces,
+    });
+  } catch (err: any) {
+    console.error('[ML Models GET Error]:', err);
+    return NextResponse.json({ error: err?.message || 'Failed to load ML model performance' }, { status: 500 });
+  }
+}
+
+export async function POST(req: NextRequest) {
+  if (!isDeveloperAuthenticated(req)) {
+    return NextResponse.json(
+      { error: 'Forbidden: Only Developer accounts can manually re-tune ML models or agents.' },
+      { status: 403 }
+    );
+  }
+
+  const user = getAuthenticatedUser(req);
+  const startedAt = Date.now();
+
+  try {
+    await connectToDatabase();
+    const body = await req.json().catch(() => ({}));
+    const target = String(body?.target || 'ALL');
+    const customIters = body?.iterations ? Number(body.iterations) : undefined;
+    const triggeredBy = `Developer (${user.username})`;
+
+    let result: any = null;
+
+    if (target === 'exception_report_ml') {
+      const iters = Math.max(1, Math.min(200, customIters || 100));
+      result = await tuneExceptionReportMlModel({
+        iterations: iters,
+        trainedSource: `developer_manual_${iters}x`,
+        triggeredBy,
+      });
+    } else if (target === 'china_sync_process_ml') {
+      const iters = Math.max(1, Math.min(150, customIters || 10));
+      result = await tuneChinaSyncProcessMlModel({
+        iterations: iters,
+        trainedSource: `developer_manual_${iters}x`,
+        triggeredBy,
+      });
+    } else if (target === 'multi_site_eta_tracking_ml') {
+      const iters = Math.max(1, Math.min(100, customIters || 15));
+      result = await tuneMultiSiteEtaTrackingMlModel({
+        iterations: iters,
+        trainedSource: `developer_manual_${iters}x`,
+        triggeredBy,
+      });
+    } else if (target === 'loading_plan_optimizer') {
+      result = await detectFeatureDriftAndAutoRetrain({
+        autoRetrainIfNeeded: true,
+        forceRetrain: true,
+        triggerSource: 'developer_manual_retune',
+      });
+    } else if (target === 'clearance_hs_tax_model') {
+      result = await tuneClearanceRiskMlModel({
+        iterations: Math.max(1, Math.min(50, customIters || 10)),
+        triggerSource: 'developer_manual_retune',
+      });
+    } else if (target === 'ai_gateway_balancer_model') {
+      result = await tuneAiGatewayBalancerModel({
+        iterations: Math.max(1, Math.min(100, customIters || 50)),
+        triggerSource: 'developer_manual_retune',
+      });
+    } else if (target === 'container_status_guard') {
+      result = await tuneContainerStatusGuardModel({
+        iterations: Math.max(1, Math.min(50, customIters || 10)),
+        triggerSource: 'developer_manual_retune',
+      });
+    } else if (target === 'public_reply_verifier') {
+      result = await tunePublicReplyAccuracyModel({
+        iterations: Math.max(1, Math.min(50, customIters || 10)),
+        triggerSource: 'developer_manual_retune',
+      });
+    } else if (target === 'audit_log_learner') {
+      result = await tuneAuditLogLearningModel({
+        iterations: Math.max(1, Math.min(50, customIters || 5)),
+        triggerSource: 'developer_manual_retune',
+      });
+    } else if (target === 'eta_tracking_agent') {
+      result = await runContainerTrackingAgent({
+        forceRun: true,
+        source: 'developer_manual_run',
+      });
+    } else if (target === 'china_warehouse_sync') {
+      result = await runChinaWarehouseSync({
+        mode: 'sync',
+        warehouse: 'ALL',
+        daysBack: 3,
+      });
+    } else if (target === 'master_ml_hub') {
+      result = await tuneMasterMetaOrchestrator({
+        iterations: Math.max(1, Math.min(50, customIters || 10)),
+        triggerSource: 'developer_manual_hub_sync',
+      });
+    } else if (target === 'ALL') {
+      result = await runNightlyInterModelSynchronization('developer_manual_full_retune');
+    } else {
+      return NextResponse.json({ error: `Unknown target model/agent: ${target}` }, { status: 400 });
+    }
+
+    const durationMs = Math.max(1, Date.now() - startedAt);
+    const memoryMb = Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1));
+
+    await EditLog.create({
+      username: triggeredBy,
+      role: 'ml_model',
+      action: 'UPDATE',
+      entityType: target.includes('agent') || target.includes('sync') ? 'Tracking_Agent' : 'ML_Model',
+      entityId: target,
+      description: `Developer manually triggered & re-tuned [${target}] in ${durationMs}ms (${memoryMb}MB RAM)`,
+      details: {
+        target,
+        iterations: customIters,
+        durationMs,
+        memoryMb,
+        triggeredBy,
+      },
+      timestamp: new Date(),
+    }).catch(() => {});
+
+    return NextResponse.json({
+      success: true,
+      target,
+      durationMs,
+      memoryMb,
+      message: `${target} re-tuned successfully in ${durationMs}ms`,
+      result,
+    });
+  } catch (err: any) {
+    console.error('[ML Models POST Re-Tune Error]:', err);
+    return NextResponse.json(
+      { error: err?.message || 'Failed to re-tune model/agent' },
+      { status: 500 }
+    );
+  }
+}

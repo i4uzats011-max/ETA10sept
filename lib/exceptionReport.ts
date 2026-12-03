@@ -507,3 +507,136 @@ export function evaluateBalanceException(
     summary: `Balance Cartons (b ctn) and Balance Weight (b weight) are both 0, but Balance CBM (${bCbm}) is still remaining.`,
   };
 }
+
+export interface IResolvedWarehouseMetrics {
+  qty: number;
+  cbm: number;
+  weight: number;
+  qtySource: string;
+  cbmSource: string;
+  weightSource: string;
+}
+
+/**
+ * Resolves the true actual Warehouse metrics (CTN, CBM, Weight) by checking every valid
+ * warehouse storage field in priority order instead of prematurely defaulting to 0:
+ *   1. Approved salesDiscrepancy actual values
+ *   2. Top-level wh.quantity / wh.volume / wh.weight
+ *   3. Sum of wh.items[] line items
+ *   4. loadedQuantity + remainingQuantity (and loadedVolume+remainingVolume, loadedWeight+remainingWeight)
+ *   5. Sum of wh.loadedItems[] + wh.balanceItem
+ *   6. Sum of wh.goodsItems[]
+ */
+export function resolveWarehouseActualMetrics(wh: any): IResolvedWarehouseMetrics {
+  if (!wh) {
+    return {
+      qty: 0,
+      cbm: 0,
+      weight: 0,
+      qtySource: 'missing_wh_doc',
+      cbmSource: 'missing_wh_doc',
+      weightSource: 'missing_wh_doc',
+    };
+  }
+
+  const sumArrField = (arr: any, keys: string[]): number => {
+    if (!Array.isArray(arr) || arr.length === 0) return 0;
+    let total = 0;
+    for (const entry of arr) {
+      for (const k of keys) {
+        const val = parseMetricNumber(entry?.[k]);
+        if (val > 0) {
+          total += val;
+          break;
+        }
+      }
+    }
+    return total;
+  };
+
+  // 1. Approved Discrepancy overrides
+  const discApproved = wh.salesDiscrepancy?.status === 'Approved';
+  const discQty = discApproved ? Math.round(parseMetricNumber(wh.salesDiscrepancy?.actualCtn)) : 0;
+  const discCbm = discApproved ? parseMetricNumber(wh.salesDiscrepancy?.actualCbm) : 0;
+  const discWt = discApproved ? parseMetricNumber(wh.salesDiscrepancy?.actualWeight) : 0;
+
+  // 2. Top-level warehouse fields
+  const topQty = Math.round(parseMetricNumber(wh.quantity));
+  const topCbm = parseMetricNumber(wh.volume);
+  const topWt = parseMetricNumber(wh.weight);
+
+  // 3. Receipt items[] sum (supports total or per-unit multiplication if unit field exists)
+  const itemsQty = Math.round(sumArrField(wh.items, ['quantity', 'ctn', 'qty']));
+  const itemsCbm = sumArrField(wh.items, ['volume', 'cbm']);
+  const itemsWt = sumArrField(wh.items, ['weight', 'grossWeight']);
+
+  // 4. Cumulative loaded + remaining stored on WarehouseReceipt
+  const loadedPlusRemQty = Math.round(
+    Math.max(0, parseMetricNumber(wh.loadedQuantity)) + Math.max(0, parseMetricNumber(wh.remainingQuantity))
+  );
+  const loadedPlusRemCbm =
+    Math.max(0, parseMetricNumber(wh.loadedVolume)) + Math.max(0, parseMetricNumber(wh.remainingVolume));
+  const loadedPlusRemWt =
+    Math.max(0, parseMetricNumber(wh.loadedWeight)) + Math.max(0, parseMetricNumber(wh.remainingWeight));
+
+  // 5. loadedItems[] + balanceItem
+  const loadedItemsQty = Math.round(
+    sumArrField(wh.loadedItems, ['ctn', 'quantity', 'qty']) + Math.max(0, parseMetricNumber(wh.balanceItem?.ctn ?? wh.balanceItem?.quantity))
+  );
+  const loadedItemsCbm =
+    sumArrField(wh.loadedItems, ['cbm', 'volume']) + Math.max(0, parseMetricNumber(wh.balanceItem?.cbm ?? wh.balanceItem?.volume));
+  const loadedItemsWt =
+    sumArrField(wh.loadedItems, ['weight']) + Math.max(0, parseMetricNumber(wh.balanceItem?.weight));
+
+  // 6. goodsItems[]
+  const goodsQty = Math.round(sumArrField(wh.goodsItems, ['ctn', 'quantity', 'qty']));
+  const goodsCbm = sumArrField(wh.goodsItems, ['cbm', 'volume']);
+  const goodsWt = sumArrField(wh.goodsItems, ['weight']);
+
+  const pickVal = (candidates: Array<[number, string]>, isInt = false): { val: number; src: string } => {
+    for (const [raw, src] of candidates) {
+      const n = isInt ? Math.round(raw) : Number(raw.toFixed(3));
+      if (n > 0) return { val: n, src };
+    }
+    return { val: 0, src: 'zero_in_wh' };
+  };
+
+  const qtyRes = pickVal(
+    [
+      [discQty, 'discrepancy_approved'],
+      [topQty, 'wh_direct'],
+      [itemsQty, 'wh_items'],
+      [loadedPlusRemQty, 'wh_loaded_plus_remaining'],
+      [loadedItemsQty, 'wh_loaded_items'],
+      [goodsQty, 'wh_goods_items'],
+    ],
+    true
+  );
+
+  const cbmRes = pickVal([
+    [discCbm, 'discrepancy_approved'],
+    [topCbm, 'wh_direct'],
+    [itemsCbm, 'wh_items'],
+    [loadedPlusRemCbm, 'wh_loaded_plus_remaining'],
+    [loadedItemsCbm, 'wh_loaded_items'],
+    [goodsCbm, 'wh_goods_items'],
+  ]);
+
+  const wtRes = pickVal([
+    [discWt, 'discrepancy_approved'],
+    [topWt, 'wh_direct'],
+    [itemsWt, 'wh_items'],
+    [loadedPlusRemWt, 'wh_loaded_plus_remaining'],
+    [loadedItemsWt, 'wh_loaded_items'],
+    [goodsWt, 'wh_goods_items'],
+  ]);
+
+  return {
+    qty: qtyRes.val,
+    cbm: cbmRes.val,
+    weight: Number(wtRes.val.toFixed(2)),
+    qtySource: qtyRes.src,
+    cbmSource: cbmRes.src,
+    weightSource: wtRes.src,
+  };
+}

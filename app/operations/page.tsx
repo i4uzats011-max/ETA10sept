@@ -45,7 +45,7 @@ import SearchableContainerSelect from '@/components/SearchableContainerSelect';
 import CustomerQueriesManager from '@/components/CustomerQueriesManager';
 import OperationsEtaChatBot from '@/components/OperationsEtaChatBot';
 import { parseMetricNumber } from '@/lib/metricUtils';
-import { clearMobileSession } from '@/lib/mobileBridge';
+import { clearMobileSession, verifyOrRestoreAuthSession } from '@/lib/mobileBridge';
 
 export default function OperationsPortalPage() {
   const router = useRouter();
@@ -124,6 +124,114 @@ export default function OperationsPortalPage() {
   const [drilldownLoading, setDrilldownLoading] = useState(false);
   const [drilldownData, setDrilldownData] = useState<any | null>(null);
 
+  // Read-only Sales Head Flag & AI Clearance Compliance Inspection Modal
+  const [activeFlagInfo, setActiveFlagInfo] = useState<{ row: any; tab: string } | null>(null);
+
+  const renderReadOnlySalesTags = (row: any) => {
+    const hasRisk = row.clearanceRiskPct !== undefined && row.clearanceRiskPct !== null;
+    const hasHsn = Boolean(row.aiClearanceDetails?.hsnCode);
+    const hasCnExportTax = Boolean(
+      row.aiClearanceDetails?.chinaExportTaxFlag ||
+        /CN\s*EXPORT\s*TAX|EXPORT\s*TAX/i.test(row.aiClearanceSummary || '')
+    );
+
+    return (
+      <div className="space-y-1">
+        <div className="flex flex-wrap items-center gap-1 text-[10px]">
+          {hasRisk && (
+            <button
+              type="button"
+              onClick={() => setActiveFlagInfo({ row, tab: 'risk' })}
+              title={(row.aiClearanceDetails?.riskReasons || []).join(' | ') || 'Click for Risk reasons (View-Only)'}
+              className={`px-1.5 py-0.5 rounded font-mono font-black cursor-pointer hover:opacity-90 ${
+                Number(row.clearanceRiskPct ?? 0) >= 70
+                  ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                  : Number(row.clearanceRiskPct ?? 0) >= 35
+                  ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                  : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+              }`}
+            >
+              Risk {row.clearanceRiskPct}%
+            </button>
+          )}
+          {hasHsn && (
+            <button
+              type="button"
+              onClick={() => setActiveFlagInfo({ row, tab: 'all' })}
+              title={`HSN ${row.aiClearanceDetails.hsnCode} (${row.aiClearanceDetails.gstRate || 18}% GST)`}
+              className="px-1.5 py-0.5 rounded font-mono font-bold border bg-slate-100 text-slate-800 border-slate-300 cursor-pointer hover:bg-slate-200"
+            >
+              HSN {row.aiClearanceDetails.hsnCode}
+            </button>
+          )}
+          {(row.bisRequired !== undefined || row.aiClearanceDetails?.bisStandard) && (
+            <button
+              type="button"
+              onClick={() => setActiveFlagInfo({ row, tab: 'bis' })}
+              title={
+                row.aiClearanceDetails
+                  ? `${row.aiClearanceDetails.bisStandard || ''} • From: ${row.aiClearanceDetails.bisFrom || ''} • Until: ${row.aiClearanceDetails.bisUntil || ''}`
+                  : 'BIS Requirement Status (View-Only)'
+              }
+              className={`px-1.5 py-0.5 rounded font-bold border cursor-pointer hover:opacity-90 ${
+                row.bisRequired
+                  ? 'bg-amber-100 text-amber-900 border-amber-300'
+                  : 'bg-emerald-100 text-emerald-900 border-emerald-300'
+              }`}
+            >
+              {row.bisRequired
+                ? `BIS Req${row.aiClearanceDetails?.bisFrom && /^\d{4}/.test(row.aiClearanceDetails.bisFrom) ? ` (${row.aiClearanceDetails.bisFrom.slice(0, 7)})` : ''}`
+                : 'No BIS'}
+            </button>
+          )}
+          {hasCnExportTax && (
+            <button
+              type="button"
+              onClick={() => setActiveFlagInfo({ row, tab: 'risk' })}
+              title={row.aiClearanceDetails?.chinaExportTaxReason || 'China Export Tax / VAT Rebate Alert'}
+              className="px-1.5 py-0.5 rounded font-black border bg-rose-100 text-rose-800 border-rose-300 cursor-pointer hover:bg-rose-200"
+            >
+              CN Export Tax{row.aiClearanceDetails?.chinaExportTaxSince ? ` (${row.aiClearanceDetails.chinaExportTaxSince.slice(0, 7)})` : ''}
+            </button>
+          )}
+          {row.clearanceMovementStatus && (
+            <button
+              type="button"
+              onClick={() => setActiveFlagInfo({ row, tab: 'movement' })}
+              className={`px-1.5 py-0.5 rounded font-bold border cursor-pointer hover:opacity-90 ${
+                row.clearanceMovementStatus === 'Movement Not Allowed'
+                  ? 'bg-rose-600 text-white border-rose-700'
+                  : row.clearanceMovementStatus === 'Movement Restricted'
+                  ? 'bg-orange-100 text-orange-900 border-orange-300'
+                  : 'bg-emerald-600 text-white border-emerald-700'
+              }`}
+            >
+              {row.clearanceMovementStatus}
+            </button>
+          )}
+          {row.salesRemarksLockedBySalesHead && (
+            <span className="px-1.5 py-0.5 rounded font-bold bg-slate-800 text-white">
+              🔒 Sales Head
+            </span>
+          )}
+          {(row.aiClearanceSummary || row.aiClearanceDetails) && (
+            <button
+              type="button"
+              onClick={() => setActiveFlagInfo({ row, tab: 'all' })}
+              title={row.aiClearanceSummary || 'View Sales Head Compliance Details (Read-Only)'}
+              className="w-4 h-4 inline-flex items-center justify-center rounded-full bg-indigo-600 text-white font-black text-[10px] hover:bg-indigo-700 cursor-pointer"
+            >
+              ?
+            </button>
+          )}
+        </div>
+        <div className="text-[11px] text-slate-700 leading-snug">
+          {row.salesRemarks || row.remarks || '—'}
+        </div>
+      </div>
+    );
+  };
+
   // Copy toast feedback
   const [copiedToast, setCopiedToast] = useState<string | null>(null);
   const showToast = (text: string) => {
@@ -137,28 +245,22 @@ export default function OperationsPortalPage() {
   useEffect(() => {
     async function checkAuth() {
       try {
-        const res = await fetch('/api/auth/me');
-        if (res.ok) {
-          const data = await res.json();
-          if (data.authenticated) {
-            // Accessible by operations_head, developer, admin, or staff
-            const allowed = ['operations_head', 'developer', 'admin', 'staff'];
-            if (!allowed.includes(data.role)) {
-              setAccessDenied(true);
-              setAuthChecking(false);
-              return;
-            }
-            setCurrentUser({
-              username: data.username || 'operations_user',
-              role: data.role || 'operations_head',
-              name: data.name || data.username || 'Operations Head',
-            });
-          } else {
-            router.push('/admin/login');
+        const data = await verifyOrRestoreAuthSession();
+        if (data.authenticated) {
+          // Accessible by operations_head, developer, admin, or staff
+          const allowed = ['operations_head', 'developer', 'admin', 'staff'];
+          if (!allowed.includes(data.role || '')) {
+            setAccessDenied(true);
+            setAuthChecking(false);
             return;
           }
+          setCurrentUser({
+            username: data.username || 'operations_user',
+            role: data.role || 'operations_head',
+            name: data.name || data.username || 'Operations Head',
+          });
         } else {
-          router.push('/admin/login');
+          router.push('/operations/login');
           return;
         }
       } catch (e) {
@@ -589,6 +691,10 @@ export default function OperationsPortalPage() {
       Rate: r.rate || '—',
       'Sales Person': r.salesPerson || '—',
       Status: r.salesStatus || r.status || '—',
+      'Clearance Risk %': r.clearanceRiskPct !== undefined ? `${r.clearanceRiskPct}%` : '—',
+      'BIS Status': r.bisRequired ? 'BIS Required' : 'No BIS',
+      'HSN Code': r.aiClearanceDetails?.hsnCode || '—',
+      'CN Export Tax': r.aiClearanceDetails?.chinaExportTaxFlag ? 'Yes' : 'No',
       Remarks: r.salesRemarks || r.remarks || '—',
     }));
 
@@ -2457,9 +2563,9 @@ export default function OperationsPortalPage() {
                                 {row.salesStatus || row.status || 'Pending'}
                               </span>
                             </td>
-                            {/* Remarks */}
-                            <td className="py-2 px-3 text-slate-600 text-xs min-w-[140px] bg-slate-50/50">
-                              {row.salesRemarks || row.remarks || '—'}
+                            {/* Remarks & Sales Head Compliance Tags (View-Only) */}
+                            <td className="py-2 px-3 text-slate-600 text-xs min-w-[240px] bg-slate-50/50">
+                              {renderReadOnlySalesTags(row)}
                             </td>
                           </tr>
                         );
@@ -2861,8 +2967,8 @@ export default function OperationsPortalPage() {
                               {row.salesStatus || row.status || 'Pending'}
                             </span>
                           </td>
-                          <td className="py-2 px-3 text-slate-600 text-xs min-w-[140px] bg-slate-50/50">
-                            {row.salesRemarks || row.remarks || '—'}
+                          <td className="py-2 px-3 text-slate-600 text-xs min-w-[240px] bg-slate-50/50">
+                            {renderReadOnlySalesTags(row)}
                           </td>
                         </tr>
                       ))}
@@ -3097,8 +3203,8 @@ export default function OperationsPortalPage() {
                               {row.salesStatus || row.status || 'Pending'}
                             </span>
                           </td>
-                          <td className="py-2 px-3 text-slate-600 text-xs min-w-[140px] bg-slate-50/50">
-                            {row.salesRemarks || row.remarks || '—'}
+                          <td className="py-2 px-3 text-slate-600 text-xs min-w-[240px] bg-slate-50/50">
+                            {renderReadOnlySalesTags(row)}
                           </td>
                         </tr>
                       ))}
@@ -3658,7 +3764,10 @@ export default function OperationsPortalPage() {
                           <th className="py-2.5 px-3 border-r border-emerald-800 bg-[#0d452b] text-slate-300 whitespace-nowrap">
                             Rate (🔒)
                           </th>
-                          <th className="py-2.5 px-3 text-center whitespace-nowrap">Status</th>
+                          <th className="py-2.5 px-3 border-r border-emerald-800 text-center whitespace-nowrap">Status</th>
+                          <th className="py-2.5 px-3 bg-[#0d452b] text-slate-300 whitespace-nowrap min-w-[230px]">
+                            Sales Head Tags &amp; Remarks (🔒)
+                          </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200">
@@ -3699,10 +3808,13 @@ export default function OperationsPortalPage() {
                             <td className="py-2 px-3 border-r border-slate-200 font-mono font-bold text-slate-600 whitespace-nowrap bg-slate-50/50">
                               {it.rate ? `₹${it.rate}` : '—'}
                             </td>
-                            <td className="py-2 px-3 text-center whitespace-nowrap">
+                            <td className="py-2 px-3 border-r border-slate-200 text-center whitespace-nowrap">
                               <span className="inline-flex px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-800">
                                 {it.status}
                               </span>
+                            </td>
+                            <td className="py-2 px-3 text-xs min-w-[230px] bg-slate-50/50">
+                              {renderReadOnlySalesTags(it)}
                             </td>
                           </tr>
                         ))}
@@ -3751,6 +3863,99 @@ export default function OperationsPortalPage() {
                 className="px-4 py-2 bg-red-600 hover:bg-red-500 text-white rounded-xl text-xs font-bold transition shadow-md"
               >
                 Logout Now
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL 4: READ-ONLY SALES HEAD COMPLIANCE & REMARK TAG DETAILS             */}
+      {/* ========================================================================= */}
+      {activeFlagInfo && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
+          <div className="bg-white rounded-2xl border border-slate-300 shadow-2xl max-w-lg w-full overflow-hidden text-xs">
+            <div className="bg-slate-900 text-white px-4 py-3 flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-sm flex items-center gap-2">
+                  <span>Sales Head Compliance &amp; Remark Tags</span>
+                  <span className="text-[10px] bg-slate-800 text-amber-300 font-mono px-2 py-0.5 rounded">View-Only 🔒</span>
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Receipt #{activeFlagInfo.row.receipt} • {activeFlagInfo.row.commodity || 'General Goods'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveFlagInfo(null)}
+                className="text-slate-400 hover:text-white p-1"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 max-h-[70vh] overflow-y-auto">
+              <div className="flex flex-wrap gap-1.5">
+                {activeFlagInfo.row.clearanceRiskPct !== undefined && (
+                  <span className="px-2 py-1 rounded font-mono font-bold bg-rose-50 text-rose-800 border border-rose-200">
+                    Risk: {activeFlagInfo.row.clearanceRiskPct}%
+                  </span>
+                )}
+                {activeFlagInfo.row.aiClearanceDetails?.hsnCode && (
+                  <span className="px-2 py-1 rounded font-mono font-bold bg-slate-100 text-slate-800 border border-slate-300">
+                    HSN: {activeFlagInfo.row.aiClearanceDetails.hsnCode} ({activeFlagInfo.row.aiClearanceDetails.gstRate || 18}% GST)
+                  </span>
+                )}
+                <span className={`px-2 py-1 rounded font-bold border ${activeFlagInfo.row.bisRequired ? 'bg-amber-50 text-amber-900 border-amber-300' : 'bg-emerald-50 text-emerald-900 border-emerald-300'}`}>
+                  {activeFlagInfo.row.bisRequired ? 'BIS Required' : 'No BIS'}
+                </span>
+                {(activeFlagInfo.row.aiClearanceDetails?.chinaExportTaxFlag || /EXPORT\s*TAX/i.test(activeFlagInfo.row.aiClearanceSummary || '')) && (
+                  <span className="px-2 py-1 rounded font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                    CN Export Tax Alert
+                  </span>
+                )}
+              </div>
+
+              {activeFlagInfo.row.salesRemarks && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200">
+                  <div className="font-bold text-amber-900 mb-1">Sales Head Manual Remark (Read-Only):</div>
+                  <p className="text-slate-800 leading-relaxed">{activeFlagInfo.row.salesRemarks}</p>
+                </div>
+              )}
+
+              {activeFlagInfo.row.aiClearanceDetails && (
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                  {activeFlagInfo.row.aiClearanceDetails.bisStandard && (
+                    <div><strong>BIS Standard:</strong> {activeFlagInfo.row.aiClearanceDetails.bisStandard}</div>
+                  )}
+                  {(activeFlagInfo.row.aiClearanceDetails.bisFrom || activeFlagInfo.row.aiClearanceDetails.bisUntil) && (
+                    <div><strong>BIS Dates:</strong> {activeFlagInfo.row.aiClearanceDetails.bisFrom || '—'} to {activeFlagInfo.row.aiClearanceDetails.bisUntil || '—'}</div>
+                  )}
+                  {activeFlagInfo.row.aiClearanceDetails.indiaRule && (
+                    <div><strong>India Rule:</strong> {activeFlagInfo.row.aiClearanceDetails.indiaRule}</div>
+                  )}
+                  {activeFlagInfo.row.aiClearanceDetails.chinaRule && (
+                    <div><strong>China Rule:</strong> {activeFlagInfo.row.aiClearanceDetails.chinaRule}</div>
+                  )}
+                  {Array.isArray(activeFlagInfo.row.aiClearanceDetails.riskReasons) && activeFlagInfo.row.aiClearanceDetails.riskReasons.length > 0 && (
+                    <div><strong>Risk Reasons:</strong> {activeFlagInfo.row.aiClearanceDetails.riskReasons.join(' | ')}</div>
+                  )}
+                </div>
+              )}
+
+              {activeFlagInfo.row.aiClearanceSummary && (
+                <div className="p-3 rounded-xl bg-indigo-50/60 border border-indigo-200 whitespace-pre-wrap text-slate-800 leading-relaxed">
+                  {activeFlagInfo.row.aiClearanceSummary}
+                </div>
+              )}
+            </div>
+            <div className="bg-slate-100 px-4 py-2.5 border-t border-slate-200 flex justify-between items-center">
+              <span className="text-[10px] text-slate-500">Only Sales Head / Developer can edit remarks.</span>
+              <button
+                type="button"
+                onClick={() => setActiveFlagInfo(null)}
+                className="px-4 py-1.5 bg-slate-900 text-white rounded-lg font-bold"
+              >
+                Close
               </button>
             </div>
           </div>
