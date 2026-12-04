@@ -35,7 +35,7 @@ const InventoryExceptionLogSchema = new Schema<IInventoryExceptionLog>(
     loaded: { type: Schema.Types.Mixed, default: {} },
     availableToLoad: { type: Schema.Types.Mixed, default: {} },
     variance: { type: Schema.Types.Mixed, default: {} },
-    containerBreakdown: { type: [Schema.Types.Mixed], default: [] },
+    containerBreakdown: { type: Schema.Types.Mixed, default: [] },
     status: { type: String, enum: ['UNRESOLVED', 'RESOLVED'], default: 'UNRESOLVED', index: true },
     firstDetectedAt: { type: Date, default: Date.now },
     lastDetectedAt: { type: Date, default: Date.now },
