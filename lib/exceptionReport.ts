@@ -30,7 +30,8 @@ export type ExceptionCategory =
   | 'WEIGHT_MATCH_CARTON_CBM_MISMATCH'     // Weight matches, both Cartons & CBM mismatch
   | 'EXCESS_LOADED_CARTONS'                // Cartons loaded > received (CBM & Weight match)
   | 'SHORTAGE_LOADED_CARTONS'              // Cartons loaded < received (CBM & Weight match)
-  | 'ALL_METRICS_MISMATCH';                // All 3 (Carton, CBM, Weight) differ
+  | 'ALL_METRICS_MISMATCH'                 // All 3 (Carton, CBM, Weight) differ
+  | 'OVERLOADED';
 
 export interface IExceptionMetricComparison {
   received: number;
@@ -331,9 +332,10 @@ export function evaluateMetricsMismatch(
 }
 
 export interface IBalanceMetric {
-  received: number; // r-cbm / r-ctn / r-weight
-  loaded: number;   // lcbm  / ctn   / weight
-  balance: number;  // b cbm / b ctn / b weight  (= received - loaded)
+  received: number;
+  loaded: number;
+  remaining: number;
+  balance: number;
   isZero: boolean;
 }
 
@@ -342,6 +344,8 @@ export interface IBalanceExceptionEvaluation {
   cbm: IBalanceMetric;
   weight: IBalanceMetric;
   hasException: boolean;
+  hasZeroException: boolean;
+  hasOverloadException: boolean;
   isFullyBalanced: boolean;
   category: ExceptionCategory | 'FULLY_BALANCED' | 'ALL_NON_ZERO_BALANCE';
   categoryLabel: string;
@@ -349,162 +353,88 @@ export interface IBalanceExceptionEvaluation {
   summary: string;
 }
 
-/**
- * Evaluates Balance-Based Exception Report Rules:
- *   r-cbm    - lcbm   = b cbm
- *   r-ctn    - ctn    = b ctn
- *   r-weight - weight = b weight
- *
- * Exception Filter (6 permutations where 1 or 2 balances are zero while remaining are non-zero):
- *   1. b ctn = 0,          b cbm != 0 & b weight != 0 -> ZERO_CTN_EXCEPTION
- *   2. b weight = 0,       b cbm != 0 & b ctn != 0    -> ZERO_WEIGHT_EXCEPTION
- *   3. b cbm = 0,          b weight != 0 & b ctn != 0 -> ZERO_CBM_EXCEPTION
- *   4. b cbm & b weight=0, b ctn != 0                 -> ZERO_CBM_WEIGHT_EXCEPTION
- *   5. b cbm & b ctn = 0,  b weight != 0              -> ZERO_CTN_CBM_EXCEPTION
- *   6. b ctn & b weight=0, b cbm != 0                 -> ZERO_CTN_WEIGHT_EXCEPTION
- *
- * Non-exceptions:
- *   - All 3 balances are 0 (0, 0, 0)        -> Fully balanced
- *   - All 3 balances are non-zero (!=0)     -> Normal balance remaining
- */
 export function evaluateBalanceException(
-  receivedQty: number | string | undefined,
-  loadedQty: number | string | undefined,
-  receivedCbm: number | string | undefined,
-  loadedCbm: number | string | undefined,
-  receivedWeight: number | string | undefined,
-  loadedWeight: number | string | undefined
+  received: { ctn: number | string | undefined; cbm: number | string | undefined; weight: number | string | undefined },
+  loaded: { ctn: number | string | undefined; cbm: number | string | undefined; weight: number | string | undefined },
+  remaining: { ctn: number | string | undefined; cbm: number | string | undefined; weight: number | string | undefined }
 ): IBalanceExceptionEvaluation {
-  const rCtn = Math.max(0, Math.round(parseMetricNumber(receivedQty)));
-  const lCtn = Math.max(0, Math.round(parseMetricNumber(loadedQty)));
-  const bCtn = rCtn - lCtn;
+  const ctnReceived = parseMetricNumber(received.ctn);
+  const cbmReceived = parseMetricNumber(received.cbm);
+  const weightReceived = parseMetricNumber(received.weight);
+  const ctnLoaded = parseMetricNumber(loaded.ctn);
+  const cbmLoaded = parseMetricNumber(loaded.cbm);
+  const weightLoaded = parseMetricNumber(loaded.weight);
+  const ctnRemaining = parseMetricNumber(remaining.ctn);
+  const cbmRemaining = parseMetricNumber(remaining.cbm);
+  const weightRemaining = parseMetricNumber(remaining.weight);
 
-  const rCbm = Math.max(0, Number(parseMetricNumber(receivedCbm).toFixed(3)));
-  const lCbm = Math.max(0, Number(parseMetricNumber(loadedCbm).toFixed(3)));
-  const bCbm = Number((rCbm - lCbm).toFixed(3));
+  const ctnDiff = ctnReceived - ctnLoaded - ctnRemaining;
+  const cbmDiff = cbmReceived - cbmLoaded - cbmRemaining;
+  const weightDiff = weightReceived - weightLoaded - weightRemaining;
+  const isZero = (value: number) => Math.abs(value) < 0.001;
+  const isNegative = (value: number) => value < -0.001;
 
-  const rWeight = Math.max(0, Number(parseMetricNumber(receivedWeight).toFixed(2)));
-  const lWeight = Math.max(0, Number(parseMetricNumber(loadedWeight).toFixed(2)));
-  const bWeight = Number((rWeight - lWeight).toFixed(2));
+  const ctnIsZero = isZero(ctnDiff);
+  const cbmIsZero = isZero(cbmDiff);
+  const weightIsZero = isZero(weightDiff);
+  const allZero = ctnIsZero && cbmIsZero && weightIsZero;
+  const anyZero = ctnIsZero || cbmIsZero || weightIsZero;
+  const hasZeroException = anyZero && !allZero;
+  const hasOverloadException = isNegative(ctnDiff) || isNegative(cbmDiff) || isNegative(weightDiff);
+  const hasException = hasOverloadException || hasZeroException;
 
-  const isBCtnZero = bCtn === 0;
-  const isBCbmZero = Math.abs(bCbm) <= 0.001;
-  const isBWeightZero = Math.abs(bWeight) <= 0.01;
+  const metric = (receivedValue: number, loadedValue: number, remainingValue: number, diff: number, zero: boolean): IBalanceMetric => ({
+    received: receivedValue,
+    loaded: loadedValue,
+    remaining: remainingValue,
+    balance: diff,
+    isZero: zero,
+  });
+  const ctnMetric = metric(ctnReceived, ctnLoaded, ctnRemaining, ctnDiff, ctnIsZero);
+  const cbmMetric = metric(cbmReceived, cbmLoaded, cbmRemaining, cbmDiff, cbmIsZero);
+  const weightMetric = metric(weightReceived, weightLoaded, weightRemaining, weightDiff, weightIsZero);
 
-  const zeroCount = (isBCtnZero ? 1 : 0) + (isBCbmZero ? 1 : 0) + (isBWeightZero ? 1 : 0);
+  const category = hasOverloadException
+    ? 'OVERLOADED'
+    : hasZeroException
+    ? 'ZERO_METRIC_EXCEPTION'
+    : allZero
+    ? 'FULLY_BALANCED'
+    : 'ALL_NON_ZERO_BALANCE';
+  const categoryLabel = hasOverloadException
+    ? 'Overloaded'
+    : hasZeroException
+    ? 'Zero Mismatch'
+    : allZero
+    ? 'Balanced (0, 0, 0)'
+    : 'Pending Balance (All Non-Zero)';
+  const categoryGroup = hasOverloadException
+    ? 'Overloaded'
+    : hasZeroException
+    ? 'Zero Mismatch'
+    : allZero
+    ? 'Matched'
+    : 'Balanced Partial';
+  const summary = hasOverloadException
+    ? `Overloaded: discrepancy CTN=${ctnDiff}, CBM=${cbmDiff}, Weight=${weightDiff}.`
+    : hasZeroException
+    ? `Zero Mismatch: discrepancy CTN=${ctnDiff}, CBM=${cbmDiff}, Weight=${weightDiff}.`
+    : allZero
+    ? 'Received, loaded, and remaining values reconcile to zero discrepancy for all three metrics.'
+    : `Non-zero discrepancy across all metrics: CTN=${ctnDiff}, CBM=${cbmDiff}, Weight=${weightDiff}.`;
 
-  const ctnMetric: IBalanceMetric = { received: rCtn, loaded: lCtn, balance: bCtn, isZero: isBCtnZero };
-  const cbmMetric: IBalanceMetric = { received: rCbm, loaded: lCbm, balance: bCbm, isZero: isBCbmZero };
-  const weightMetric: IBalanceMetric = { received: rWeight, loaded: lWeight, balance: bWeight, isZero: isBWeightZero };
-
-  if (zeroCount === 3) {
-    return {
-      ctn: ctnMetric,
-      cbm: cbmMetric,
-      weight: weightMetric,
-      hasException: false,
-      isFullyBalanced: true,
-      category: 'FULLY_BALANCED',
-      categoryLabel: 'Balanced (0, 0, 0)',
-      categoryGroup: 'Matched',
-      summary: 'b ctn = 0, b cbm = 0, b weight = 0 (Fully Balanced).',
-    };
-  }
-
-  if (zeroCount === 0) {
-    return {
-      ctn: ctnMetric,
-      cbm: cbmMetric,
-      weight: weightMetric,
-      hasException: false,
-      isFullyBalanced: false,
-      category: 'ALL_NON_ZERO_BALANCE',
-      categoryLabel: 'Pending Balance (All Non-Zero)',
-      categoryGroup: 'Balanced Partial',
-      summary: `Remaining balance across all 3: b ctn=${bCtn}, b cbm=${bCbm}, b weight=${bWeight}.`,
-    };
-  }
-
-  // Exactly 1 zero, 2 non-zero
-  if (zeroCount === 1) {
-    if (isBCtnZero) {
-      return {
-        ctn: ctnMetric,
-        cbm: cbmMetric,
-        weight: weightMetric,
-        hasException: true,
-        isFullyBalanced: false,
-        category: 'ZERO_CTN_EXCEPTION',
-        categoryLabel: 'b ctn is 0, while b cbm & b weight remain',
-        categoryGroup: 'Balance Zero Discrepancy',
-        summary: `All cartons are loaded (b ctn = 0), but Balance CBM (${bCbm}) and Balance Weight (${bWeight} kg) are still remaining.`,
-      };
-    }
-    if (isBWeightZero) {
-      return {
-        ctn: ctnMetric,
-        cbm: cbmMetric,
-        weight: weightMetric,
-        hasException: true,
-        isFullyBalanced: false,
-        category: 'ZERO_WEIGHT_EXCEPTION',
-        categoryLabel: 'b weight is 0, while b cbm & b ctn remain',
-        categoryGroup: 'Balance Zero Discrepancy',
-        summary: `All weight is loaded (b weight = 0), but Balance CBM (${bCbm}) and Balance Cartons (${bCtn}) are still remaining.`,
-      };
-    }
-    // isBCbmZero
-    return {
-      ctn: ctnMetric,
-      cbm: cbmMetric,
-      weight: weightMetric,
-      hasException: true,
-      isFullyBalanced: false,
-      category: 'ZERO_CBM_EXCEPTION',
-      categoryLabel: 'b cbm is 0, while b weight & b ctn remain',
-      categoryGroup: 'Balance Zero Discrepancy',
-      summary: `All CBM is loaded (b cbm = 0), but Balance Weight (${bWeight} kg) and Balance Cartons (${bCtn}) are still remaining.`,
-    };
-  }
-
-  // Exactly 2 zeros, 1 non-zero
-  if (!isBCtnZero) {
-    return {
-      ctn: ctnMetric,
-      cbm: cbmMetric,
-      weight: weightMetric,
-      hasException: true,
-      isFullyBalanced: false,
-      category: 'ZERO_CBM_WEIGHT_EXCEPTION',
-      categoryLabel: 'b cbm & b weight are 0, only b ctn remains',
-      categoryGroup: 'Balance Zero Discrepancy',
-      summary: `Balance CBM (b cbm) and Balance Weight (b weight) are both 0, but Balance Cartons (${bCtn}) is still remaining.`,
-    };
-  }
-  if (!isBWeightZero) {
-    return {
-      ctn: ctnMetric,
-      cbm: cbmMetric,
-      weight: weightMetric,
-      hasException: true,
-      isFullyBalanced: false,
-      category: 'ZERO_CTN_CBM_EXCEPTION',
-      categoryLabel: 'b cbm & b ctn are 0, only b weight remains',
-      categoryGroup: 'Balance Zero Discrepancy',
-      summary: `Balance CBM (b cbm) and Balance Cartons (b ctn) are both 0, but Balance Weight (${bWeight} kg) is still remaining.`,
-    };
-  }
-  // !isBCbmZero
   return {
     ctn: ctnMetric,
     cbm: cbmMetric,
     weight: weightMetric,
-    hasException: true,
-    isFullyBalanced: false,
-    category: 'ZERO_CTN_WEIGHT_EXCEPTION',
-    categoryLabel: 'b ctn & b weight are 0, only b cbm remains',
-    categoryGroup: 'Balance Zero Discrepancy',
-    summary: `Balance Cartons (b ctn) and Balance Weight (b weight) are both 0, but Balance CBM (${bCbm}) is still remaining.`,
+    hasException,
+    hasZeroException,
+    hasOverloadException,
+    isFullyBalanced: allZero,
+    category,
+    categoryLabel,
+    categoryGroup,
+    summary,
   };
 }
 

@@ -372,21 +372,19 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
         'Sub Marka': item.subMarka || '—',
         'Warehouse': item.warehouse,
         'Commodity': item.commodity,
-        // CTN: r-ctn - ctn = b ctn
+        // Discrepancy: received - loaded - remaining
         'r-ctn (Receive CTN)': item.rCtn ?? item.receivedCartons,
         'ctn (Load CTN)': item.lCtn ?? item.loadedCartons,
-        'b ctn (Balance CTN)': item.bCtn ?? item.cartonDiff,
-        // CBM: r-cbm - lcbm = b cbm
+        'Remaining CTN': item.whRemaining?.qty ?? 0,
+        'CTN Discrepancy': item.bCtn ?? item.cartonDiff,
         'r-cbm (Receive CBM)': item.rCbm ?? item.receivedCbm,
         'lcbm (Load CBM)': item.lCbm ?? item.loadedCbm,
-        'b cbm (Balance CBM)': item.bCbm ?? item.cbmDiff,
-        // Weight: r-weight - weight = b weight
+        'Remaining CBM': item.whRemaining?.cbm ?? 0,
+        'CBM Discrepancy': item.bCbm ?? item.cbmDiff,
         'r-weight (Receive Weight)': item.rWeight ?? item.receivedWeight,
         'weight (Load Weight)': item.lWeight ?? item.loadedWeight,
-        'b weight (Balance Weight)': item.bWeight ?? item.weightDiff,
-        'WH Remaining CTN': item.whRemaining?.qty ?? 0,
-        'WH Remaining CBM': item.whRemaining?.cbm ?? 0,
-        'WH Remaining Weight': item.whRemaining?.weight ?? 0,
+        'Remaining Weight': item.whRemaining?.weight ?? 0,
+        'Weight Discrepancy': item.bWeight ?? item.weightDiff,
         'ML Priority': item.mlInsight?.mlPriority || '—',
         'ML Score': item.mlInsight?.mlSeverityScore || 0,
         'ML Diagnosis': item.mlInsight?.mlProbableCause || '—',
@@ -468,9 +466,9 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
     }
   };
 
-  // Helper for balance badge (Receive - Load = Balance)
+  // Helper for the received - loaded - remaining discrepancy badge
   const renderBalanceBadge = (label: string, balance: number, unit: string, decimals: number = 0) => {
-    const isZero = decimals === 0 ? balance === 0 : Math.abs(balance) <= (decimals >= 2 ? 0.001 : 0.01);
+    const isZero = Math.abs(balance) < 0.001;
     if (isZero) {
       return (
         <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
@@ -1175,15 +1173,15 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                   <th className="py-2.5 px-3">Warehouse & Date</th>
                   <th className="py-2.5 px-3">
                     <span className="text-indigo-900 block font-bold">Cartons (CTN)</span>
-                    <span className="text-[10px] text-slate-500 font-normal">r-ctn (Rec) − ctn (Load) = b ctn</span>
+                    <span className="text-[10px] text-slate-500 font-normal">Received − Loaded − Remaining = Discrepancy</span>
                   </th>
                   <th className="py-2.5 px-3">
                     <span className="text-purple-900 block font-bold">Volume (CBM)</span>
-                    <span className="text-[10px] text-slate-500 font-normal">r-cbm (Rec) − lcbm (Load) = b cbm</span>
+                    <span className="text-[10px] text-slate-500 font-normal">Received − Loaded − Remaining = Discrepancy</span>
                   </th>
                   <th className="py-2.5 px-3">
                     <span className="text-teal-900 block font-bold">Weight (KG)</span>
-                    <span className="text-[10px] text-slate-500 font-normal">r-weight (Rec) − weight (Load) = b weight</span>
+                    <span className="text-[10px] text-slate-500 font-normal">Received − Loaded − Remaining = Discrepancy</span>
                   </th>
                   <th className="py-2.5 px-3">Category</th>
                   <th className="py-2.5 px-3">Discrepancy Summary</th>
@@ -1252,39 +1250,42 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                       <div className="text-[10px] text-slate-400 font-mono">{item.loadingDate || '—'}</div>
                     </td>
 
-                    {/* CTN: r-ctn - ctn = b ctn */}
+                    {/* CTN received, loaded, remaining, and discrepancy */}
                     <td className="py-2.5 px-3 font-mono">
                       <div className="text-slate-800 text-[11px]">
                         <span className="text-slate-500">r-ctn:</span> <strong className="text-slate-900">{item.rCtn ?? item.receivedCartons}</strong>
                         <span className="mx-1 text-slate-300">|</span>
                         <span className="text-indigo-600">ctn:</span> <strong className="text-indigo-900">{item.lCtn ?? item.loadedCartons}</strong>
                       </div>
+                      <div className="text-[10px] text-emerald-700">Remaining: {item.whRemaining?.qty ?? 0}</div>
                       <div className="mt-0.5">
-                        {renderBalanceBadge('b ctn', item.bCtn ?? item.cartonDiff, '', 0)}
+                        {renderBalanceBadge('Diff CTN', item.bCtn ?? item.cartonDiff, '', 0)}
                       </div>
                     </td>
 
-                    {/* CBM: r-cbm - lcbm = b cbm */}
+                    {/* CBM received, loaded, remaining, and discrepancy */}
                     <td className="py-2.5 px-3 font-mono">
                       <div className="text-slate-800 text-[11px]">
                         <span className="text-slate-500">r-cbm:</span> <strong className="text-slate-900">{Number((item.rCbm ?? item.receivedCbm).toFixed(2))}</strong>
                         <span className="mx-1 text-slate-300">|</span>
                         <span className="text-purple-600">lcbm:</span> <strong className="text-purple-900">{Number((item.lCbm ?? item.loadedCbm).toFixed(2))}</strong>
                       </div>
+                      <div className="text-[10px] text-emerald-700">Remaining: {Number(item.whRemaining?.cbm ?? 0).toFixed(3)}</div>
                       <div className="mt-0.5">
-                        {renderBalanceBadge('b cbm', item.bCbm ?? item.cbmDiff, '', 2)}
+                        {renderBalanceBadge('Diff CBM', item.bCbm ?? item.cbmDiff, '', 3)}
                       </div>
                     </td>
 
-                    {/* Weight: r-weight - weight = b weight */}
+                    {/* Weight received, loaded, remaining, and discrepancy */}
                     <td className="py-2.5 px-3 font-mono">
                       <div className="text-slate-800 text-[11px]">
                         <span className="text-slate-500">r-weight:</span> <strong className="text-slate-900">{Number((item.rWeight ?? item.receivedWeight).toFixed(1))}</strong>
                         <span className="mx-1 text-slate-300">|</span>
                         <span className="text-teal-600">weight:</span> <strong className="text-teal-900">{Number((item.lWeight ?? item.loadedWeight).toFixed(1))}</strong>
                       </div>
+                      <div className="text-[10px] text-emerald-700">Remaining: {Number(item.whRemaining?.weight ?? 0).toFixed(2)}</div>
                       <div className="mt-0.5">
-                        {renderBalanceBadge('b weight', item.bWeight ?? item.weightDiff, 'kg', 1)}
+                        {renderBalanceBadge('Diff WT', item.bWeight ?? item.weightDiff, 'kg', 2)}
                       </div>
                     </td>
 
@@ -1292,9 +1293,9 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                     <td className="py-2.5 px-3">
                       <div>
                         {renderCategoryBadge(item.categoryGroup, item.categoryLabel)}
-                        {item.hasZeroException && (
-                          <div className="mt-1 inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
-                            <span>⚡ Zero Exception</span>
+                        {(item.hasZeroException || item.hasOverloadException) && (
+                          <div className={`mt-1 inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[10px] font-bold border ${item.hasOverloadException ? 'bg-rose-100 text-rose-900 border-rose-300' : 'bg-amber-100 text-amber-900 border-amber-300'}`}>
+                            <span>{item.hasOverloadException ? 'Overloaded' : 'Zero Mismatch'}</span>
                           </div>
                         )}
                       </div>
@@ -1834,7 +1835,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
             </div>
 
             <div className="p-5 space-y-4 max-h-[80vh] overflow-y-auto text-xs">
-              {/* Top 3 cards: Warehouse Original | Total Loaded | Warehouse Remaining */}
+              {/* Actual received, loaded, and remaining values plus calculated discrepancy */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                   <div className="text-[10px] font-bold uppercase text-slate-500">1. Warehouse Entry (r)</div>
@@ -1853,11 +1854,11 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                   </div>
                 </div>
                 <div className="p-3 rounded-xl bg-amber-50 border border-amber-200">
-                  <div className="text-[10px] font-bold uppercase text-amber-800">3. Remaining Balance (b = r − l)</div>
+                  <div className="text-[10px] font-bold uppercase text-amber-800">3. Remaining &amp; Discrepancy</div>
                   <div className="mt-1 font-mono space-y-0.5 text-amber-950">
-                    <div>b ctn: <strong>{breakdownItem.bCtn}</strong> <span className="text-[10px] font-sans">({breakdownItem.whRemaining?.qty ?? 0} WH Rem)</span></div>
-                    <div>b cbm: <strong>{Number(breakdownItem.bCbm).toFixed(3)} m³</strong></div>
-                    <div>b wt: <strong>{Number(breakdownItem.bWeight).toFixed(2)} kg</strong></div>
+                    <div>CTN: <strong>{breakdownItem.whRemaining?.qty ?? 0}</strong> remaining / {breakdownItem.bCtn} diff</div>
+                    <div>CBM: <strong>{Number(breakdownItem.whRemaining?.cbm ?? 0).toFixed(3)} m³</strong> remaining / {Number(breakdownItem.bCbm).toFixed(3)} diff</div>
+                    <div>Weight: <strong>{Number(breakdownItem.whRemaining?.weight ?? 0).toFixed(2)} kg</strong> remaining / {Number(breakdownItem.bWeight).toFixed(2)} diff</div>
                   </div>
                 </div>
               </div>

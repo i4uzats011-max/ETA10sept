@@ -320,10 +320,7 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // 5. Evaluate Balance Exceptions:
-    //    r-cbm - lcbm = b cbm
-    //    r-ctn - ctn = b ctn
-    //    r-weight - weight = b weight
+    // 5. Evaluate discrepancies from actual received, loaded, and remaining metrics.
     const allEvaluatedItems: any[] = [];
     const allMlItems: any[] = [];
     const markaStatsMap = new Map<string, {
@@ -379,13 +376,15 @@ export async function GET(req: NextRequest) {
       const receivedCbm = resolvedWh.cbm;
       const receivedWeight = resolvedWh.weight;
 
+      const remaining = {
+        ctn: parseMetricNumber(wh?.remainingQuantity),
+        cbm: parseMetricNumber(wh?.remainingVolume),
+        weight: parseMetricNumber(wh?.remainingWeight),
+      };
       const evalResult: IBalanceExceptionEvaluation = evaluateBalanceException(
-        receivedQty,
-        item.loadedQty,
-        receivedCbm,
-        item.loadedCbm,
-        receivedWeight,
-        item.loadedWeight
+        { ctn: receivedQty, cbm: receivedCbm, weight: receivedWeight },
+        { ctn: item.loadedQty, cbm: item.loadedCbm, weight: item.loadedWeight },
+        remaining
       );
 
       // Determine containers associated with this receipt
@@ -447,21 +446,9 @@ export async function GET(req: NextRequest) {
       overallLoadedWeight = Number((overallLoadedWeight + evalResult.weight.loaded).toFixed(2));
       overallBalanceWeight = Number((overallBalanceWeight + evalResult.weight.balance).toFixed(2));
 
-      const whRemQty = wh
-        ? (wh.remainingQuantity !== undefined && wh.remainingQuantity !== null && wh.remainingQuantity !== ''
-            ? Math.max(0, Math.round(parseMetricNumber(wh.remainingQuantity)))
-            : Math.max(0, evalResult.ctn.balance))
-        : 0;
-      const whRemCbm = wh
-        ? (wh.remainingVolume !== undefined && wh.remainingVolume !== null && wh.remainingVolume !== ''
-            ? Math.max(0, Number(parseMetricNumber(wh.remainingVolume).toFixed(3)))
-            : Math.max(0, evalResult.cbm.balance))
-        : 0;
-      const whRemWeight = wh
-        ? (wh.remainingWeight !== undefined && wh.remainingWeight !== null && wh.remainingWeight !== ''
-            ? Math.max(0, Number(parseMetricNumber(wh.remainingWeight).toFixed(2)))
-            : Math.max(0, evalResult.weight.balance))
-        : 0;
+      const whRemQty = remaining.ctn;
+      const whRemCbm = remaining.cbm;
+      const whRemWeight = remaining.weight;
 
       const isFullyLoaded =
         item.loadedQty > 0 &&
@@ -525,7 +512,7 @@ export async function GET(req: NextRequest) {
 
       if (evalResult.hasException || mlInsight.mlInjectedAnomaly) {
         mStat.exceptionCount += 1;
-        if (evalResult.hasException) mStat.zeroExceptionCount += 1;
+        if (evalResult.hasZeroException) mStat.zeroExceptionCount += 1;
         if (mlInsight.mlTraceType === 'SUPPLIER_OVERCLAIM_SUSPECT') mStat.overclaimCount += 1;
         if (mlInsight.mlTraceType === 'DENSITY_RATIO_ANOMALY') mStat.densityAnomalyCount += 1;
         if (mlInsight.mlPriority === 'CRITICAL') mStat.criticalCount += 1;
@@ -585,7 +572,7 @@ export async function GET(req: NextRequest) {
           weight: resolvedWh.weightSource,
         },
         mlInsight,
-        // CTN (r-ctn - ctn = b ctn)
+        // CTN discrepancy: received - loaded - remaining
         rCtn: evalResult.ctn.received,
         lCtn: evalResult.ctn.loaded,
         bCtn: evalResult.ctn.balance,
@@ -593,7 +580,7 @@ export async function GET(req: NextRequest) {
         loadedCartons: evalResult.ctn.loaded,
         cartonDiff: evalResult.ctn.balance,
         isCartonZero: evalResult.ctn.isZero,
-        // CBM (r-cbm - lcbm = b cbm)
+        // CBM discrepancy: received - loaded - remaining
         rCbm: evalResult.cbm.received,
         lCbm: evalResult.cbm.loaded,
         bCbm: evalResult.cbm.balance,
@@ -601,7 +588,7 @@ export async function GET(req: NextRequest) {
         loadedCbm: evalResult.cbm.loaded,
         cbmDiff: evalResult.cbm.balance,
         isCbmZero: evalResult.cbm.isZero,
-        // Weight (r-weight - weight = b weight)
+        // Weight discrepancy: received - loaded - remaining
         rWeight: evalResult.weight.received,
         lWeight: evalResult.weight.loaded,
         bWeight: evalResult.weight.balance,
@@ -610,7 +597,8 @@ export async function GET(req: NextRequest) {
         weightDiff: evalResult.weight.balance,
         isWeightZero: evalResult.weight.isZero,
         // Exception details
-        hasZeroException: evalResult.hasException,
+        hasZeroException: evalResult.hasZeroException,
+        hasOverloadException: evalResult.hasOverloadException,
         hasMlInjectedAnomaly: mlInsight.mlInjectedAnomaly,
         category: evalResult.hasException ? evalResult.category : mlInsight.mlTraceType,
         categoryLabel: evalResult.hasException
@@ -626,7 +614,7 @@ export async function GET(req: NextRequest) {
       // Inject ALL ML-flagged + Standard exceptions into the new ML Anomaly tab
       allMlItems.push(builtItem);
 
-      // Keep the Existing Exception Report strictly on the existing balance formula (evalResult.hasException)
+      // Include only zero-mismatch and overloaded items in the standard report.
       if (!evalResult.hasException) {
         continue;
       }
