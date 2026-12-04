@@ -392,15 +392,9 @@ export async function GET(req: NextRequest) {
       const receivedCbm = resolvedWh.cbm;
       const receivedWeight = resolvedWh.weight;
 
-      const remaining = {
-        ctn: parseMetricNumber(wh?.remainingQuantity),
-        cbm: parseMetricNumber(wh?.remainingVolume),
-        weight: parseMetricNumber(wh?.remainingWeight),
-      };
       const evalResult: IBalanceExceptionEvaluation = evaluateBalanceException(
         { ctn: receivedQty, cbm: receivedCbm, weight: receivedWeight },
-        { ctn: item.loadedQty, cbm: item.loadedCbm, weight: item.loadedWeight },
-        remaining
+        { ctn: item.loadedQty, cbm: item.loadedCbm, weight: item.loadedWeight }
       );
       const calculatedRemaining = {
         ctn: evalResult.ctn.remaining,
@@ -498,7 +492,8 @@ export async function GET(req: NextRequest) {
 
       const remainingMetrics = [whRemQty, whRemCbm, whRemWeight];
       const isFullyLoaded = remainingMetrics.every((value) => Math.abs(value) < 0.001);
-      const isPartiallyLoaded = !isFullyLoaded;
+      const hasAnyLoadedCargo = [item.loadedQty, item.loadedCbm, item.loadedWeight].some((value) => value > 0.001);
+      const isPartiallyLoaded = hasAnyLoadedCargo && !isFullyLoaded;
       const loadState = isFullyLoaded ? 'FULLY_LOADED' : isPartiallyLoaded ? 'PARTLY_LOADED' : 'UNLOADED';
 
       const whRemaining = {

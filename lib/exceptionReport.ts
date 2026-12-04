@@ -566,7 +566,11 @@ export function evaluateBalanceException(
   // exceptions. Only a mixed-zero available balance after loading is.
   const hasZeroException = hasLoadedCargo && balanceZero.hasZeroException;
   const metric = (key: keyof typeof remaining): IBalanceMetric => ({
-    received: receivedMetrics[key], loaded: loadedMetrics[key], remaining: remaining[key], balance: remaining[key], isZero: isMetricZero(remaining[key]),
+    received: receivedMetrics[key],
+    loaded: loadedMetrics[key],
+    remaining: remaining[key],
+    balance: reconciliationDiff[key],
+    isZero: isMetricZero(remaining[key]),
   });
   const allRemainingZero = isMetricZero(remaining.ctn) && isMetricZero(remaining.cbm) && isMetricZero(remaining.weight);
   const category = hasZeroException ? (zeroCheck.category || 'ZERO_METRIC_EXCEPTION') : hasMathMismatch ? 'ALL_METRICS_MISMATCH' : allRemainingZero ? 'FULLY_BALANCED' : 'ALL_NON_ZERO_BALANCE';
