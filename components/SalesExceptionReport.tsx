@@ -519,9 +519,9 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
     return (
       <span className={`inline-flex items-center space-x-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold border ${
         balance > 0.001
-          ? 'bg-amber-100 text-amber-800 border-amber-300'
+          ? 'bg-yellow-200 text-amber-700 border-yellow-300'
           : balance < -0.001
-          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+          ? 'bg-green-200 text-green-700 border-green-300'
           : 'bg-slate-100 text-slate-700 border-slate-300'
       }`}>
         <span>{label}: {balance > 0 ? `+${formatted}` : formatted} {unit}</span>
@@ -530,7 +530,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
   };
 
   const discrepancyTextClass = (value: number) =>
-    value > 0.001 ? 'text-amber-700 font-bold' : value < -0.001 ? 'text-emerald-700 font-bold' : 'text-slate-600';
+    value > 0.001 ? 'text-amber-700 font-bold' : value < -0.001 ? 'text-green-700 font-bold' : 'text-slate-600';
 
   // Category Color Badge Helper
   const renderCategoryBadge = (group: string, label: string) => {
@@ -686,11 +686,11 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
 
         <div aria-label="Discrepancy color legend" className="mt-3 flex flex-wrap items-center gap-2 text-[11px]">
           <span className="font-bold text-slate-300">Color Legend:</span>
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-amber-100 px-2 py-1 font-semibold text-amber-800">
-            <span className="h-2 w-2 rounded-full bg-amber-700" /> Shortage / Less Loaded
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-yellow-300 bg-yellow-200 px-2 py-1 font-semibold text-amber-700">
+                  <span className="h-2 w-2 rounded-full bg-amber-700" /> Shortage / Less Loaded
           </span>
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-100 px-2 py-1 font-semibold text-emerald-800">
-            <span className="h-2 w-2 rounded-full bg-emerald-700" /> Excess / Overloaded
+                <span className="inline-flex items-center gap-1.5 rounded-md border border-green-300 bg-green-200 px-2 py-1 font-semibold text-green-700">
+                  <span className="h-2 w-2 rounded-full bg-green-700" /> Excess / Overloaded
           </span>
         </div>
 
@@ -923,8 +923,8 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
           <div className="flex flex-wrap gap-2">
             {[
               { key: 'ALL', label: 'All Types', count: discrepancyTypeCounts.ALL, title: 'All discrepancy directions' },
-              { key: 'SHORTAGE', label: 'Shortage / Less Loaded', count: discrepancyTypeCounts.SHORTAGE, title: 'Loaded + Remaining is LESS than Actual Received', color: 'bg-amber-100 text-amber-800 border-amber-300' },
-              { key: 'EXCESS_OVERLOAD', label: 'Excess / Overloaded', count: discrepancyTypeCounts.EXCESS_OVERLOAD, title: 'Loaded MORE than Actual Received (e.g., 6 CBM loaded vs 5 CBM received)', color: 'bg-emerald-100 text-emerald-800 border-emerald-300' },
+              { key: 'SHORTAGE', label: 'Shortage / Less Loaded', count: discrepancyTypeCounts.SHORTAGE, title: 'Loaded + Remaining is LESS than Actual Received', color: 'bg-yellow-200 text-amber-700 border-yellow-300' },
+              { key: 'EXCESS_OVERLOAD', label: 'Excess / Overloaded', count: discrepancyTypeCounts.EXCESS_OVERLOAD, title: 'Loaded MORE than Actual Received (e.g., 6 CBM loaded vs 5 CBM received)', color: 'bg-green-200 text-green-700 border-green-300' },
             ].map((option) => (
               <button
                 key={option.key}
@@ -1277,8 +1277,8 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                     <td className="py-2.5 px-3">
                       <div>
                         {renderCategoryBadge(item.categoryGroup, item.categoryLabel)}
-                        {item.hasShortage && <div className="mt-1 inline-flex px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">SHORTAGE</div>}
-                        {item.hasOverloadException && <div className="mt-1 inline-flex px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">EXCESS / OVERLOADED</div>}
+                        {item.hasShortage && <div className="mt-1 inline-flex px-1.5 py-0.5 rounded text-[10px] font-bold bg-yellow-200 text-amber-700 border border-yellow-300">SHORTAGE</div>}
+                        {item.hasOverloadException && <div className="mt-1 inline-flex px-1.5 py-0.5 rounded text-[10px] font-bold bg-green-200 text-green-700 border border-green-300">EXCESS / OVERLOADED</div>}
                         {item.hasZeroException && <div className="mt-1 inline-flex px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-800 border border-slate-300">ZERO-SYNC ERROR</div>}
                       </div>
                     </td>

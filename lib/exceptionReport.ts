@@ -351,7 +351,7 @@ export interface IBalanceExceptionEvaluation {
   hasShortage: boolean;
   hasExcessOverload: boolean;
   isFullyBalanced: boolean;
-  category: ExceptionCategory | 'FULLY_BALANCED' | 'ALL_NON_ZERO_BALANCE';
+  category: ExceptionCategory | 'FULLY_BALANCED' | 'ALL_NON_ZERO_BALANCE' | 'FULLY_LOADED_EXCEPTION' | 'PARTLY_LOADED_EXCEPTION';
   categoryLabel: string;
   categoryGroup: string;
   summary: string;
@@ -361,34 +361,48 @@ const EPSILON = 0.001;
 const isZero = (value: number) => Math.abs(value) < EPSILON;
 const round3 = (value: number) => Number((Number(value) || 0).toFixed(3));
 
-export function auditReceiptRecord(record: any) {
+export function evaluateReceiptException(rec: {
+  received: { ctn: number; cbm: number; weight: number };
+  loaded: { ctn: number; cbm: number; weight: number };
+  availToLoad: { ctn: number; cbm: number; weight: number };
+}) {
+  const { received, loaded, availToLoad } = rec;
   const diff = {
-    ctn: round3(record.received.ctn - record.loaded.ctn - record.remaining.ctn),
-    cbm: round3(record.received.cbm - record.loaded.cbm - record.remaining.cbm),
-    weight: round3(record.received.weight - record.loaded.weight - record.remaining.weight),
+    ctn: round3(received.ctn - loaded.ctn - availToLoad.ctn),
+    cbm: round3(received.cbm - loaded.cbm - availToLoad.cbm),
+    weight: round3(received.weight - loaded.weight - availToLoad.weight),
   };
-  const hasDiscrepancy = !isZero(diff.ctn) || !isZero(diff.cbm) || !isZero(diff.weight);
-  if (!hasDiscrepancy) return null;
+  const hasMathMismatch = !isZero(diff.ctn) || !isZero(diff.cbm) || !isZero(diff.weight);
+  const availZeroCount = [availToLoad.ctn, availToLoad.cbm, availToLoad.weight].filter(isZero).length;
+  const hasZeroSyncError = availZeroCount > 0 && availZeroCount < 3;
+  if (!hasMathMismatch && !hasZeroSyncError) return null;
 
-  const isFullyLoaded =
-    isZero(record.remaining.ctn) && isZero(record.remaining.cbm) && isZero(record.remaining.weight);
+  const isAvailAllZero = availZeroCount === 3;
   const hasShortage = diff.ctn > EPSILON || diff.cbm > EPSILON || diff.weight > EPSILON;
   const hasOverload = diff.ctn < -EPSILON || diff.cbm < -EPSILON || diff.weight < -EPSILON;
-  const zeroCount = [record.remaining.ctn, record.remaining.cbm, record.remaining.weight].filter(isZero).length;
-
   return {
-    ...record,
+    ...rec,
     diff,
-    category: isFullyLoaded ? 'FULLY_LOADED' as const : 'PARTLY_LOADED' as const,
+    category: isAvailAllZero ? 'FULLY_LOADED_EXCEPTION' as const : 'PARTLY_LOADED_EXCEPTION' as const,
+    hasMathMismatch,
+    hasZeroSyncError,
     hasShortage,
     hasOverload,
-    isZeroSyncError: zeroCount > 0 && zeroCount < 3,
     paramErrors: {
-      ctn: !isZero(diff.ctn),
-      cbm: !isZero(diff.cbm),
-      weight: !isZero(diff.weight),
+      ctn: !isZero(diff.ctn) || (isZero(availToLoad.ctn) && hasZeroSyncError),
+      cbm: !isZero(diff.cbm) || (isZero(availToLoad.cbm) && hasZeroSyncError),
+      weight: !isZero(diff.weight) || (isZero(availToLoad.weight) && hasZeroSyncError),
     },
   };
+}
+
+export function auditReceiptRecord(record: any) {
+  const evaluated = evaluateReceiptException({
+    received: record.received,
+    loaded: record.loaded,
+    availToLoad: record.remaining,
+  });
+  return evaluated ? { ...record, ...evaluated, isZeroSyncError: evaluated.hasZeroSyncError } : null;
 }
 
 export function evaluateBalanceException(
@@ -436,9 +450,9 @@ export function evaluateBalanceException(
   const cbmMetric = metric(cbmReceived, cbmLoaded, cbmRemaining, cbmDiff, cbmIsZero);
   const weightMetric = metric(weightReceived, weightLoaded, weightRemaining, weightDiff, weightIsZero);
 
-  const category = auditedRecord?.category || (isZero(ctnRemaining) && isZero(cbmRemaining) && isZero(weightRemaining) ? 'FULLY_LOADED' : 'PARTLY_LOADED');
+  const category = auditedRecord?.category || (isZero(ctnRemaining) && isZero(cbmRemaining) && isZero(weightRemaining) ? 'FULLY_LOADED_EXCEPTION' : 'PARTLY_LOADED_EXCEPTION');
   const categoryLabel = hasException
-    ? `${category === 'FULLY_LOADED' ? 'Fully Loaded' : 'Partly Loaded'} Discrepancy`
+    ? `${category === 'FULLY_LOADED_EXCEPTION' ? 'Fully Loaded' : 'Partly Loaded'} Discrepancy`
     : 'Balanced';
   const categoryGroup = category;
   const summary = hasException
