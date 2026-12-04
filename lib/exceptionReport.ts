@@ -381,7 +381,7 @@ export function evaluateBalanceException(
   const anyZero = ctnIsZero || cbmIsZero || weightIsZero;
   const hasZeroException = anyZero && !allZero;
   const hasOverloadException = isNegative(ctnDiff) || isNegative(cbmDiff) || isNegative(weightDiff);
-  const hasException = hasOverloadException || hasZeroException;
+  const hasException = !allZero;
 
   const metric = (receivedValue: number, loadedValue: number, remainingValue: number, diff: number, zero: boolean): IBalanceMetric => ({
     received: receivedValue,
@@ -407,21 +407,21 @@ export function evaluateBalanceException(
     ? 'Zero Mismatch'
     : allZero
     ? 'Balanced (0, 0, 0)'
-    : 'Pending Balance (All Non-Zero)';
+    : 'Unbalanced Discrepancy';
   const categoryGroup = hasOverloadException
     ? 'Overloaded'
     : hasZeroException
     ? 'Zero Mismatch'
     : allZero
     ? 'Matched'
-    : 'Balanced Partial';
+    : 'Discrepancy';
   const summary = hasOverloadException
     ? `Overloaded: discrepancy CTN=${ctnDiff}, CBM=${cbmDiff}, Weight=${weightDiff}.`
     : hasZeroException
     ? `Zero Mismatch: discrepancy CTN=${ctnDiff}, CBM=${cbmDiff}, Weight=${weightDiff}.`
     : allZero
     ? 'Received, loaded, and remaining values reconcile to zero discrepancy for all three metrics.'
-    : `Non-zero discrepancy across all metrics: CTN=${ctnDiff}, CBM=${cbmDiff}, Weight=${weightDiff}.`;
+    : `Unbalanced discrepancy: CTN=${ctnDiff}, CBM=${cbmDiff}, Weight=${weightDiff}.`;
 
   return {
     ctn: ctnMetric,
