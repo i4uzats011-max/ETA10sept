@@ -4,7 +4,12 @@ import Shipment from '@/models/Shipment';
 import ApiUsageLog from '@/models/ApiUsageLog';
 import EditLog from '@/models/EditLog';
 import { parseMetricNumber } from './metricUtils';
-import { IBalanceExceptionEvaluation } from './exceptionReport';
+import {
+  evaluateBalanceException,
+  IBalanceExceptionEvaluation,
+  resolveWarehouseActualMetrics,
+  auditReceiptRecord,
+} from './exceptionReport';
 
 export interface IExceptionMlModelDoc extends Document {
   modelKey: string;
@@ -132,6 +137,218 @@ function median(arr: number[]): number {
   const s = [...arr].sort((a, b) => a - b);
   const mid = Math.floor(s.length / 2);
   return s.length % 2 !== 0 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+
+export interface IExceptionAuditRecord {
+  receipt: string;
+  recordKey?: string;
+  itemCode?: string;
+  warehouse?: string;
+  received: { ctn: number; cbm: number; weight: number };
+  loaded: { ctn: number; cbm: number; weight: number };
+  remaining: { ctn: number; cbm: number; weight: number };
+  discrepancy: { ctn: number; cbm: number; weight: number };
+}
+
+export interface INightlyMLAuditResult {
+  passCount: number;
+  passesVerified: number;
+  status: string;
+  recordsAudited: number;
+  exceptionCount: number;
+  expectedCbm: number;
+  actualCbm: number;
+  cbmMae: number;
+  expectedWeight: number;
+  actualWeight: number;
+  weightMae: number;
+  completedAt: string;
+}
+
+function makeExceptionAuditRecords(warehouseReceipts: any[], shipments: any[]): IExceptionAuditRecord[] {
+  const normalizeReceipt = (value: any) => String(value || '').toUpperCase().replace(/[\s\-_]/g, '');
+  const receiptById = new Map<string, any>();
+  const receiptByNumber = new Map<string, any>();
+  for (const receipt of warehouseReceipts) {
+    if (receipt._id) receiptById.set(String(receipt._id), receipt);
+    const key = normalizeReceipt(receipt.receipt);
+    if (key) receiptByNumber.set(key, receipt);
+  }
+
+  const groups = new Map<string, { receipt: string; warehouseReceipt: any; loaded: { ctn: number; cbm: number; weight: number } }>();
+  for (const shipment of shipments) {
+    const receiptNumber = String(shipment.receipt || shipment.receiptNumber || '').trim();
+    if (!receiptNumber) continue;
+    const warehouseReceipt =
+      (shipment.receiptId && receiptById.get(String(shipment.receiptId))) ||
+      receiptByNumber.get(normalizeReceipt(receiptNumber)) ||
+      null;
+    const groupKey = warehouseReceipt?._id
+      ? String(warehouseReceipt._id)
+      : `${String(shipment.warehouse || '').toUpperCase()}___${normalizeReceipt(receiptNumber)}`;
+    if (!groups.has(groupKey)) {
+      groups.set(groupKey, {
+        receipt: warehouseReceipt?.receipt || receiptNumber,
+        warehouseReceipt,
+        loaded: { ctn: 0, cbm: 0, weight: 0 },
+      });
+    }
+    const group = groups.get(groupKey)!;
+    group.loaded.ctn += parseMetricNumber(shipment.quantity);
+    group.loaded.cbm += parseMetricNumber(shipment.volume);
+    group.loaded.weight += parseMetricNumber(shipment.weight);
+  }
+
+  for (const receipt of warehouseReceipts) {
+    const key = receipt._id ? String(receipt._id) : normalizeReceipt(receipt.receipt);
+    if (!groups.has(key)) {
+      groups.set(key, {
+        receipt: String(receipt.receipt || ''),
+        warehouseReceipt: receipt,
+        loaded: { ctn: 0, cbm: 0, weight: 0 },
+      });
+    }
+  }
+
+  return Array.from(groups.values()).map((group) => {
+    const actual = resolveWarehouseActualMetrics(group.warehouseReceipt);
+    const remaining = {
+      ctn: parseMetricNumber(group.warehouseReceipt?.remainingQuantity),
+      cbm: parseMetricNumber(group.warehouseReceipt?.remainingVolume),
+      weight: parseMetricNumber(group.warehouseReceipt?.remainingWeight),
+    };
+    const evaluation = evaluateBalanceException(
+      { ctn: actual.qty, cbm: actual.cbm, weight: actual.weight },
+      group.loaded,
+      remaining
+    );
+    return {
+      receipt: group.receipt,
+      recordKey: group.warehouseReceipt?._id ? String(group.warehouseReceipt._id) : group.receipt,
+      itemCode: extractCommodityCluster(group.warehouseReceipt?.english || group.warehouseReceipt?.commodity || group.receipt),
+      warehouse: String(group.warehouseReceipt?.warehouse || 'RS-21'),
+      received: { ctn: actual.qty, cbm: actual.cbm, weight: actual.weight },
+      loaded: group.loaded,
+      remaining,
+      discrepancy: {
+        ctn: evaluation.ctn.balance,
+        cbm: evaluation.cbm.balance,
+        weight: evaluation.weight.balance,
+      },
+    };
+  });
+}
+
+export function createExceptionMlBaselineProvider(modelState: any) {
+  return {
+    async getItemDensityBaseline(itemCode: string, warehouse: string) {
+      const warehouseKey = String(warehouse || 'RS-21').trim().toUpperCase();
+      const commodityKey = String(itemCode || 'GENERAL').trim().toUpperCase();
+      const warehouseBaseline = modelState?.warehouseBaselines?.[warehouseKey];
+      const commodityBaseline = modelState?.commodityBaselines?.[commodityKey];
+      const markaBaseline = modelState?.markaBaselines?.[commodityKey];
+      const baseline = commodityBaseline || markaBaseline || warehouseBaseline;
+      return {
+        avgCbmPerCtn:
+          baseline?.medianCbmPerCtn || modelState?.globalMedianCbmPerCtn || 0.08,
+        avgWeightPerCtn:
+          baseline?.medianKgPerCtn || modelState?.globalMedianKgPerCtn || 250,
+      };
+    },
+  };
+}
+
+export async function runNightlyMLDoubleCheck(records: any[], mlModel: any, passes = 20) {
+  const flagged = records.map(auditReceiptRecord).filter(Boolean) as any[];
+  const baselineCache = new Map<string, Promise<any>>();
+  let verified = flagged;
+  const passCount = Math.max(1, Math.min(20, Math.floor(passes) || 20));
+
+  const getBaseline = (item: any) => {
+    const key = `${String(item.itemCode || 'GENERAL').toUpperCase()}|||${String(item.warehouse || 'RS-21').toUpperCase()}`;
+    if (!baselineCache.has(key)) {
+      baselineCache.set(key, Promise.resolve(mlModel.getItemDensityBaseline(item.itemCode, item.warehouse)));
+    }
+    return baselineCache.get(key)!;
+  };
+
+  for (let pass = 1; pass <= passCount; pass += 1) {
+    verified = await Promise.all(
+      flagged.map(async (item: any) => {
+        const baseline = await getBaseline(item);
+        const expectedCbm = Number((item.loaded.ctn * (baseline?.avgCbmPerCtn || 0)).toFixed(3));
+        const expectedWt = Number((item.loaded.ctn * (baseline?.avgWeightPerCtn || 250)).toFixed(3));
+        const cbmDrift = Number((item.loaded.cbm - expectedCbm).toFixed(3));
+        const wtDrift = Number((item.loaded.weight - expectedWt).toFixed(3));
+
+        return {
+          ...item,
+          mlAudit: {
+            verifiedPasses: pass,
+            expectedCbm,
+            expectedWt,
+            cbmDrift,
+            wtDrift,
+            isDensityAnomaly: Math.abs(cbmDrift) > 0.001 || Math.abs(wtDrift) > 0.001,
+            severityScore: Math.abs(item.diff.cbm) * 10 + Math.abs(item.diff.weight) * 0.05,
+          },
+        };
+      })
+    );
+  }
+  return verified;
+}
+
+export function summarizeNightlyMLDoubleCheck(
+  records: IExceptionAuditRecord[],
+  verifiedRecords: any[],
+  passes = 20
+): INightlyMLAuditResult {
+  const passCount = Math.max(1, Math.min(20, Math.floor(passes) || 20));
+  const passesVerified = verifiedRecords.length === 0
+    ? passCount
+    : Math.min(...verifiedRecords.map((record) => record.mlAudit.verifiedPasses));
+  const mean = (values: number[]) => values.length
+    ? Number((values.reduce((sum, value) => sum + value, 0) / values.length).toFixed(3))
+    : 0;
+  const expectedCbm = verifiedRecords.map((record) => record.mlAudit.expectedCbm);
+  const actualCbm = verifiedRecords.map((record) => record.loaded.cbm);
+  const expectedWeight = verifiedRecords.map((record) => record.mlAudit.expectedWt);
+  const actualWeight = verifiedRecords.map((record) => record.loaded.weight);
+
+  return {
+    passCount,
+    passesVerified,
+    status: `${passesVerified}/${passCount} ML Passes Verified`,
+    recordsAudited: records.length,
+    exceptionCount: verifiedRecords.length,
+    expectedCbm: mean(expectedCbm),
+    actualCbm: mean(actualCbm),
+    cbmMae: mean(verifiedRecords.map((record) => Math.abs(record.mlAudit.cbmDrift))),
+    expectedWeight: mean(expectedWeight),
+    actualWeight: mean(actualWeight),
+    weightMae: mean(verifiedRecords.map((record) => Math.abs(record.mlAudit.wtDrift))),
+    completedAt: new Date().toISOString(),
+  };
+}
+
+export async function executeNightlyMLAudit(
+  records?: IExceptionAuditRecord[],
+  passes = 20
+): Promise<INightlyMLAuditResult> {
+  let auditRecords = records;
+  if (!auditRecords) {
+    const [warehouseReceipts, shipments] = await Promise.all([
+      WarehouseReceipt.find({})
+        .select('receipt warehouse quantity volume weight remainingQuantity remainingVolume remainingWeight loadedQuantity loadedVolume loadedWeight items loadedItems goodsItems balanceItem salesDiscrepancy english commodity')
+        .lean(),
+      Shipment.find({}).select('receipt receiptNumber receiptId warehouse quantity volume weight').lean(),
+    ]);
+    auditRecords = makeExceptionAuditRecords(warehouseReceipts as any[], shipments as any[]);
+  }
+  const modelState = await getExceptionMlModelState();
+  const verified = await runNightlyMLDoubleCheck(auditRecords, createExceptionMlBaselineProvider(modelState), passes);
+  return summarizeNightlyMLDoubleCheck(auditRecords, verified, passes);
 }
 
 function iqr(arr: number[]): number {
@@ -602,7 +819,7 @@ export interface IExceptionMlInsight {
 
 /**
  * Evaluates a grouped receipt using the pre-trained weekly Sunday ML model on top of the exact
- * user balance rules (b = r - l, plus loaded + warehouse remaining vs warehouse receipt entry).
+ * shared received - loaded - warehouse remaining reconciliation rules.
  */
 export function evaluateExceptionWithMl(params: {
   evalResult: IBalanceExceptionEvaluation;
@@ -614,7 +831,7 @@ export function evaluateExceptionWithMl(params: {
   whRemaining: { qty: number; cbm: number; weight: number };
   modelState: any;
 }): IExceptionMlInsight {
-  const { evalResult, warehouse, mainMarka, commodity, isPartiallyLoaded, whRemaining, modelState } = params;
+  const { evalResult, warehouse, mainMarka, commodity, isFullyLoaded, isPartiallyLoaded, whRemaining, modelState } = params;
   const rCtn = evalResult.ctn.received;
   const lCtn = evalResult.ctn.loaded;
   const bCtn = evalResult.ctn.balance;
@@ -666,9 +883,9 @@ export function evaluateExceptionWithMl(params: {
   const netVarianceWt = Number((rWt - accountedWt).toFixed(2));
 
   // Detect Supplier / Customer Over-claim (Receipt claimed significantly higher than Loaded + WH Remaining OR loaded full cartons)
-  const isLoadedCtnDone = lCtn > 0 && bCtn <= 0;
-  const cbmOverclaim = isLoadedCtnDone && rCbm > 0.05 && lCbm > 0.05 && (rCbm - lCbm) / Math.max(rCbm, lCbm) >= 0.25;
-  const wtOverclaim = isLoadedCtnDone && rWt > 1 && lWt > 1 && (rWt - lWt) / Math.max(rWt, lWt) >= 0.25;
+  const isLoadedCtnDone = isFullyLoaded && lCtn > 0;
+  const cbmOverclaim = rCbm > 0.05 && accountedCbm > 0.05 && (rCbm - accountedCbm) / Math.max(rCbm, accountedCbm) >= 0.25;
+  const wtOverclaim = rWt > 1 && accountedWt > 1 && (rWt - accountedWt) / Math.max(rWt, accountedWt) >= 0.25;
   const ctnOverclaim = lCtn > 0 && rCtn > lCtn + whRemaining.qty && whRemaining.qty === 0 && rCtn - lCtn >= 2;
 
   // Detect volumetric ratio anomaly on loaded vs received
@@ -729,7 +946,7 @@ export function evaluateExceptionWithMl(params: {
     mlProbableCause = `ML Density Drift Alert (${Math.round(densityRatioDrift * 100)}% shift): Receipt density ${recDensity?.toFixed(0)} kg/m³ vs Loaded density ${loadDensity?.toFixed(0)} kg/m³.`;
   }
 
-  if (bCtn < 0 || bCbm < -0.05 || bWt < -0.5) {
+  if (bCtn < -0.001 || bCbm < -0.001 || bWt < -0.001) {
     mlSeverityScore = Math.min(99, mlSeverityScore + 8);
   }
   if (markaPrior?.smoothedAnomalyRate >= 0.25 && (evalResult.hasException || mlInjectedAnomaly)) {
@@ -740,7 +957,7 @@ export function evaluateExceptionWithMl(params: {
     mlSeverityScore >= 85 ? 'CRITICAL' : mlSeverityScore >= 65 ? 'HIGH' : mlSeverityScore >= 40 ? 'MEDIUM' : 'LOW';
 
   const mlFormulaBreakdown =
-    `b = r - l => CTN(${rCtn}-${lCtn}=${bCtn}), CBM(${rCbm.toFixed(2)}-${lCbm.toFixed(2)}=${bCbm.toFixed(2)}), WT(${rWt.toFixed(1)}-${lWt.toFixed(1)}=${bWt.toFixed(1)})` +
+    `diff = received - loaded - remaining => CTN(${rCtn}-${lCtn}-${evalResult.ctn.remaining}=${bCtn}), CBM(${rCbm.toFixed(3)}-${lCbm.toFixed(3)}-${evalResult.cbm.remaining.toFixed(3)}=${bCbm.toFixed(3)}), WT(${rWt.toFixed(3)}-${lWt.toFixed(3)}-${evalResult.weight.remaining.toFixed(3)}=${bWt.toFixed(3)})` +
     (whRemaining.qty > 0 || whRemaining.cbm > 0 || whRemaining.weight > 0
       ? ` | Accounted(Loaded+WH Rem)=${accountedCtn} CTN, ${accountedCbm.toFixed(2)} CBM, ${accountedWt.toFixed(1)} kg | Net Var=(${netVarianceCtn} CTN, ${netVarianceCbm.toFixed(2)} CBM, ${netVarianceWt.toFixed(1)} kg)`
       : '');

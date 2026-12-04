@@ -31,7 +31,9 @@ export type ExceptionCategory =
   | 'EXCESS_LOADED_CARTONS'                // Cartons loaded > received (CBM & Weight match)
   | 'SHORTAGE_LOADED_CARTONS'              // Cartons loaded < received (CBM & Weight match)
   | 'ALL_METRICS_MISMATCH'                 // All 3 (Carton, CBM, Weight) differ
-  | 'OVERLOADED';
+  | 'OVERLOADED'
+  | 'FULLY_LOADED'
+  | 'PARTLY_LOADED';
 
 export interface IExceptionMetricComparison {
   received: number;
@@ -346,11 +348,47 @@ export interface IBalanceExceptionEvaluation {
   hasException: boolean;
   hasZeroException: boolean;
   hasOverloadException: boolean;
+  hasShortage: boolean;
+  hasExcessOverload: boolean;
   isFullyBalanced: boolean;
   category: ExceptionCategory | 'FULLY_BALANCED' | 'ALL_NON_ZERO_BALANCE';
   categoryLabel: string;
   categoryGroup: string;
   summary: string;
+}
+
+const EPSILON = 0.001;
+const isZero = (value: number) => Math.abs(value) < EPSILON;
+const round3 = (value: number) => Number((Number(value) || 0).toFixed(3));
+
+export function auditReceiptRecord(record: any) {
+  const diff = {
+    ctn: round3(record.received.ctn - record.loaded.ctn - record.remaining.ctn),
+    cbm: round3(record.received.cbm - record.loaded.cbm - record.remaining.cbm),
+    weight: round3(record.received.weight - record.loaded.weight - record.remaining.weight),
+  };
+  const hasDiscrepancy = !isZero(diff.ctn) || !isZero(diff.cbm) || !isZero(diff.weight);
+  if (!hasDiscrepancy) return null;
+
+  const isFullyLoaded =
+    isZero(record.remaining.ctn) && isZero(record.remaining.cbm) && isZero(record.remaining.weight);
+  const hasShortage = diff.ctn > EPSILON || diff.cbm > EPSILON || diff.weight > EPSILON;
+  const hasOverload = diff.ctn < -EPSILON || diff.cbm < -EPSILON || diff.weight < -EPSILON;
+  const zeroCount = [record.remaining.ctn, record.remaining.cbm, record.remaining.weight].filter(isZero).length;
+
+  return {
+    ...record,
+    diff,
+    category: isFullyLoaded ? 'FULLY_LOADED' as const : 'PARTLY_LOADED' as const,
+    hasShortage,
+    hasOverload,
+    isZeroSyncError: zeroCount > 0 && zeroCount < 3,
+    paramErrors: {
+      ctn: !isZero(diff.ctn),
+      cbm: !isZero(diff.cbm),
+      weight: !isZero(diff.weight),
+    },
+  };
 }
 
 export function evaluateBalanceException(
@@ -368,20 +406,24 @@ export function evaluateBalanceException(
   const cbmRemaining = parseMetricNumber(remaining.cbm);
   const weightRemaining = parseMetricNumber(remaining.weight);
 
-  const ctnDiff = ctnReceived - ctnLoaded - ctnRemaining;
-  const cbmDiff = cbmReceived - cbmLoaded - cbmRemaining;
-  const weightDiff = weightReceived - weightLoaded - weightRemaining;
-  const isZero = (value: number) => Math.abs(value) < 0.001;
-  const isNegative = (value: number) => value < -0.001;
+  const auditedRecord = auditReceiptRecord({
+    received: { ctn: ctnReceived, cbm: cbmReceived, weight: weightReceived },
+    loaded: { ctn: ctnLoaded, cbm: cbmLoaded, weight: weightLoaded },
+    remaining: { ctn: ctnRemaining, cbm: cbmRemaining, weight: weightRemaining },
+  });
+  const ctnDiff = auditedRecord?.diff.ctn ?? round3(ctnReceived - ctnLoaded - ctnRemaining);
+  const cbmDiff = auditedRecord?.diff.cbm ?? round3(cbmReceived - cbmLoaded - cbmRemaining);
+  const weightDiff = auditedRecord?.diff.weight ?? round3(weightReceived - weightLoaded - weightRemaining);
 
   const ctnIsZero = isZero(ctnDiff);
   const cbmIsZero = isZero(cbmDiff);
   const weightIsZero = isZero(weightDiff);
   const allZero = ctnIsZero && cbmIsZero && weightIsZero;
-  const anyZero = ctnIsZero || cbmIsZero || weightIsZero;
-  const hasZeroException = anyZero && !allZero;
-  const hasOverloadException = isNegative(ctnDiff) || isNegative(cbmDiff) || isNegative(weightDiff);
-  const hasException = !allZero;
+  const hasZeroException = auditedRecord?.isZeroSyncError || false;
+  const hasOverloadException = auditedRecord?.hasOverload || false;
+  const hasShortage = auditedRecord?.hasShortage || false;
+  const hasExcessOverload = hasOverloadException;
+  const hasException = Boolean(auditedRecord);
 
   const metric = (receivedValue: number, loadedValue: number, remainingValue: number, diff: number, zero: boolean): IBalanceMetric => ({
     received: receivedValue,
@@ -394,34 +436,14 @@ export function evaluateBalanceException(
   const cbmMetric = metric(cbmReceived, cbmLoaded, cbmRemaining, cbmDiff, cbmIsZero);
   const weightMetric = metric(weightReceived, weightLoaded, weightRemaining, weightDiff, weightIsZero);
 
-  const category = hasOverloadException
-    ? 'OVERLOADED'
-    : hasZeroException
-    ? 'ZERO_METRIC_EXCEPTION'
-    : allZero
-    ? 'FULLY_BALANCED'
-    : 'ALL_NON_ZERO_BALANCE';
-  const categoryLabel = hasOverloadException
-    ? 'Overloaded'
-    : hasZeroException
-    ? 'Zero Mismatch'
-    : allZero
-    ? 'Balanced (0, 0, 0)'
-    : 'Unbalanced Discrepancy';
-  const categoryGroup = hasOverloadException
-    ? 'Overloaded'
-    : hasZeroException
-    ? 'Zero Mismatch'
-    : allZero
-    ? 'Matched'
-    : 'Discrepancy';
-  const summary = hasOverloadException
-    ? `Overloaded: discrepancy CTN=${ctnDiff}, CBM=${cbmDiff}, Weight=${weightDiff}.`
-    : hasZeroException
-    ? `Zero Mismatch: discrepancy CTN=${ctnDiff}, CBM=${cbmDiff}, Weight=${weightDiff}.`
-    : allZero
-    ? 'Received, loaded, and remaining values reconcile to zero discrepancy for all three metrics.'
-    : `Unbalanced discrepancy: CTN=${ctnDiff}, CBM=${cbmDiff}, Weight=${weightDiff}.`;
+  const category = auditedRecord?.category || (isZero(ctnRemaining) && isZero(cbmRemaining) && isZero(weightRemaining) ? 'FULLY_LOADED' : 'PARTLY_LOADED');
+  const categoryLabel = hasException
+    ? `${category === 'FULLY_LOADED' ? 'Fully Loaded' : 'Partly Loaded'} Discrepancy`
+    : 'Balanced';
+  const categoryGroup = category;
+  const summary = hasException
+    ? `${categoryLabel}: discrepancy CTN=${ctnDiff}, CBM=${cbmDiff}, Weight=${weightDiff}${hasShortage ? ' (Shortage)' : ''}${hasOverloadException ? ' (Excess/Overloaded)' : ''}.`
+    : 'Received, loaded, and remaining values reconcile to zero discrepancy for all three metrics.';
 
   return {
     ctn: ctnMetric,
@@ -430,6 +452,8 @@ export function evaluateBalanceException(
     hasException,
     hasZeroException,
     hasOverloadException,
+    hasShortage,
+    hasExcessOverload,
     isFullyBalanced: allZero,
     category,
     categoryLabel,
@@ -448,14 +472,11 @@ export interface IResolvedWarehouseMetrics {
 }
 
 /**
- * Resolves the true actual Warehouse metrics (CTN, CBM, Weight) by checking every valid
- * warehouse storage field in priority order instead of prematurely defaulting to 0:
+ * Resolves actual received metrics only from approved corrections or raw receipt fields:
  *   1. Approved salesDiscrepancy actual values
  *   2. Top-level wh.quantity / wh.volume / wh.weight
  *   3. Sum of wh.items[] line items
- *   4. loadedQuantity + remainingQuantity (and loadedVolume+remainingVolume, loadedWeight+remainingWeight)
- *   5. Sum of wh.loadedItems[] + wh.balanceItem
- *   6. Sum of wh.goodsItems[]
+ *   4. Sum of wh.goodsItems[]
  */
 export function resolveWarehouseActualMetrics(wh: any): IResolvedWarehouseMetrics {
   if (!wh) {
@@ -486,47 +507,28 @@ export function resolveWarehouseActualMetrics(wh: any): IResolvedWarehouseMetric
 
   // 1. Approved Discrepancy overrides
   const discApproved = wh.salesDiscrepancy?.status === 'Approved';
-  const discQty = discApproved ? Math.round(parseMetricNumber(wh.salesDiscrepancy?.actualCtn)) : 0;
+  const discQty = discApproved ? parseMetricNumber(wh.salesDiscrepancy?.actualCtn) : 0;
   const discCbm = discApproved ? parseMetricNumber(wh.salesDiscrepancy?.actualCbm) : 0;
   const discWt = discApproved ? parseMetricNumber(wh.salesDiscrepancy?.actualWeight) : 0;
 
   // 2. Top-level warehouse fields
-  const topQty = Math.round(parseMetricNumber(wh.quantity));
+  const topQty = parseMetricNumber(wh.quantity);
   const topCbm = parseMetricNumber(wh.volume);
   const topWt = parseMetricNumber(wh.weight);
 
   // 3. Receipt items[] sum (supports total or per-unit multiplication if unit field exists)
-  const itemsQty = Math.round(sumArrField(wh.items, ['quantity', 'ctn', 'qty']));
+  const itemsQty = sumArrField(wh.items, ['quantity', 'ctn', 'qty']);
   const itemsCbm = sumArrField(wh.items, ['volume', 'cbm']);
   const itemsWt = sumArrField(wh.items, ['weight', 'grossWeight']);
 
-  // 4. Cumulative loaded + remaining stored on WarehouseReceipt
-  const loadedPlusRemQty = Math.round(
-    Math.max(0, parseMetricNumber(wh.loadedQuantity)) + Math.max(0, parseMetricNumber(wh.remainingQuantity))
-  );
-  const loadedPlusRemCbm =
-    Math.max(0, parseMetricNumber(wh.loadedVolume)) + Math.max(0, parseMetricNumber(wh.remainingVolume));
-  const loadedPlusRemWt =
-    Math.max(0, parseMetricNumber(wh.loadedWeight)) + Math.max(0, parseMetricNumber(wh.remainingWeight));
-
-  // 5. loadedItems[] + balanceItem
-  const loadedItemsQty = Math.round(
-    sumArrField(wh.loadedItems, ['ctn', 'quantity', 'qty']) + Math.max(0, parseMetricNumber(wh.balanceItem?.ctn ?? wh.balanceItem?.quantity))
-  );
-  const loadedItemsCbm =
-    sumArrField(wh.loadedItems, ['cbm', 'volume']) + Math.max(0, parseMetricNumber(wh.balanceItem?.cbm ?? wh.balanceItem?.volume));
-  const loadedItemsWt =
-    sumArrField(wh.loadedItems, ['weight']) + Math.max(0, parseMetricNumber(wh.balanceItem?.weight));
-
-  // 6. goodsItems[]
-  const goodsQty = Math.round(sumArrField(wh.goodsItems, ['ctn', 'quantity', 'qty']));
+  // 4. goodsItems[]
+  const goodsQty = sumArrField(wh.goodsItems, ['ctn', 'quantity', 'qty']);
   const goodsCbm = sumArrField(wh.goodsItems, ['cbm', 'volume']);
   const goodsWt = sumArrField(wh.goodsItems, ['weight']);
 
-  const pickVal = (candidates: Array<[number, string]>, isInt = false): { val: number; src: string } => {
+  const pickVal = (candidates: Array<[number, string]>): { val: number; src: string } => {
     for (const [raw, src] of candidates) {
-      const n = isInt ? Math.round(raw) : Number(raw.toFixed(3));
-      if (n > 0) return { val: n, src };
+      if (raw > 0) return { val: raw, src };
     }
     return { val: 0, src: 'zero_in_wh' };
   };
@@ -536,19 +538,14 @@ export function resolveWarehouseActualMetrics(wh: any): IResolvedWarehouseMetric
       [discQty, 'discrepancy_approved'],
       [topQty, 'wh_direct'],
       [itemsQty, 'wh_items'],
-      [loadedPlusRemQty, 'wh_loaded_plus_remaining'],
-      [loadedItemsQty, 'wh_loaded_items'],
       [goodsQty, 'wh_goods_items'],
-    ],
-    true
+    ]
   );
 
   const cbmRes = pickVal([
     [discCbm, 'discrepancy_approved'],
     [topCbm, 'wh_direct'],
     [itemsCbm, 'wh_items'],
-    [loadedPlusRemCbm, 'wh_loaded_plus_remaining'],
-    [loadedItemsCbm, 'wh_loaded_items'],
     [goodsCbm, 'wh_goods_items'],
   ]);
 
@@ -556,15 +553,13 @@ export function resolveWarehouseActualMetrics(wh: any): IResolvedWarehouseMetric
     [discWt, 'discrepancy_approved'],
     [topWt, 'wh_direct'],
     [itemsWt, 'wh_items'],
-    [loadedPlusRemWt, 'wh_loaded_plus_remaining'],
-    [loadedItemsWt, 'wh_loaded_items'],
     [goodsWt, 'wh_goods_items'],
   ]);
 
   return {
     qty: qtyRes.val,
     cbm: cbmRes.val,
-    weight: Number(wtRes.val.toFixed(2)),
+    weight: wtRes.val,
     qtySource: qtyRes.src,
     cbmSource: cbmRes.src,
     weightSource: wtRes.src,

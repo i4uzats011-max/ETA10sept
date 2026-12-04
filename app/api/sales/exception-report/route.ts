@@ -5,7 +5,15 @@ import Shipment from '@/models/Shipment';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
 import { isSalesPersonOrHeadAuthenticated, isAdminAuthenticated } from '@/lib/auth';
 import { evaluateBalanceException, IBalanceExceptionEvaluation, resolveWarehouseActualMetrics } from '@/lib/exceptionReport';
-import { getExceptionMlModelState, evaluateExceptionWithMl } from '@/lib/exceptionReportMl';
+import {
+  createExceptionMlBaselineProvider,
+  getExceptionMlModelState,
+  evaluateExceptionWithMl,
+  IExceptionAuditRecord,
+  runNightlyMLDoubleCheck,
+  summarizeNightlyMLDoubleCheck,
+  extractCommodityCluster,
+} from '@/lib/exceptionReportMl';
 import { parseMetricNumber } from '@/lib/metricUtils';
 import { toCanonicalWarehouse } from '@/lib/chinaWarehouseClient';
 
@@ -20,6 +28,7 @@ let exceptionBaseCache: {
     summary: any;
     mlSummary: any;
     mlModelMeta: any;
+    exceptionAudit: any;
     containerSummaries: any[];
     allEvaluatedItems: any[];
     allMlItems: any[];
@@ -229,7 +238,7 @@ export async function GET(req: NextRequest) {
       const canonicalCleanR = (whMatch?.receipt || cleanR).toUpperCase().trim();
       const groupKey = `${effectiveWarehouse.toLowerCase()}___${canonicalCleanR}`;
 
-      const sQty = Math.round(parseMetricNumber(s.quantity));
+      const sQty = parseMetricNumber(s.quantity);
       const sCbm = parseMetricNumber(s.volume);
       const sWeight = parseMetricNumber(s.weight);
 
@@ -239,8 +248,8 @@ export async function GET(req: NextRequest) {
         shippingLine: cDoc?.shippingLine || s.shippingLine || 'MSC',
         loadingDate: s.loadingDate || cDoc?.loadingDate || s.date || '',
         qty: sQty,
-        cbm: Number(sCbm.toFixed(3)),
-        weight: Number(sWeight.toFixed(2)),
+        cbm: sCbm,
+        weight: sWeight,
         status: s.status || cDoc?.status || 'Loaded',
       };
 
@@ -255,8 +264,8 @@ export async function GET(req: NextRequest) {
           commodity: s.english || s.commodity || whMatch?.english || whMatch?.commodity || '',
           loadingDate: s.loadingDate || cDoc?.loadingDate || s.date || whMatch?.date || '',
           loadedQty: sQty,
-          loadedCbm: Number(sCbm.toFixed(3)),
-          loadedWeight: Number(sWeight.toFixed(2)),
+          loadedCbm: sCbm,
+          loadedWeight: sWeight,
           containers: cAlias !== 'UNASSIGNED' ? [cAlias] : [],
           containerNumbers: (cDoc?.containerNumber || s.containerNumber) ? [cDoc?.containerNumber || s.containerNumber] : [],
           shippingLines: [cDoc?.shippingLine || s.shippingLine || 'MSC'],
@@ -268,8 +277,8 @@ export async function GET(req: NextRequest) {
       } else {
         const existing = groupedMap.get(groupKey)!;
         existing.loadedQty += sQty;
-        existing.loadedCbm = Number((existing.loadedCbm + sCbm).toFixed(3));
-        existing.loadedWeight = Number((existing.loadedWeight + sWeight).toFixed(2));
+        existing.loadedCbm += sCbm;
+        existing.loadedWeight += sWeight;
         existing.allocations.push(allocEntry);
         if (cAlias !== 'UNASSIGNED' && !existing.containers.includes(cAlias)) {
           existing.containers.push(cAlias);
@@ -323,6 +332,7 @@ export async function GET(req: NextRequest) {
     // 5. Evaluate discrepancies from actual received, loaded, and remaining metrics.
     const allEvaluatedItems: any[] = [];
     const allMlItems: any[] = [];
+    const auditRecords: IExceptionAuditRecord[] = [];
     const markaStatsMap = new Map<string, {
       marka: string;
       subMarkas: Set<string>;
@@ -365,6 +375,7 @@ export async function GET(req: NextRequest) {
     let overallLoadedWeight = 0;
     let overallReceivedWeight = 0;
     let overallBalanceWeight = 0;
+    let scopedReceiptCount = 0;
     const globalCategoryCounts: Record<string, number> = {};
 
     const selectedContainerUpper = selectedContainer !== 'ALL' ? selectedContainer.toUpperCase().trim() : '';
@@ -386,6 +397,20 @@ export async function GET(req: NextRequest) {
         { ctn: item.loadedQty, cbm: item.loadedCbm, weight: item.loadedWeight },
         remaining
       );
+      auditRecords.push({
+        receipt: item.receipt,
+        recordKey: groupKey,
+        itemCode: extractCommodityCluster(item.commodity || wh?.english || wh?.commodity || ''),
+        warehouse: item.warehouse || wh?.warehouse || 'RS-21',
+        received: { ctn: receivedQty, cbm: receivedCbm, weight: receivedWeight },
+        loaded: { ctn: item.loadedQty, cbm: item.loadedCbm, weight: item.loadedWeight },
+        remaining,
+        discrepancy: {
+          ctn: evalResult.ctn.balance,
+          cbm: evalResult.cbm.balance,
+          weight: evalResult.weight.balance,
+        },
+      });
 
       // Determine containers associated with this receipt
       const itemContainers = item.containers.length > 0 ? item.containers : ['IN WAREHOUSE'];
@@ -435,6 +460,7 @@ export async function GET(req: NextRequest) {
       }
 
       if (!matchesContainerFilter) continue;
+      scopedReceiptCount += 1;
 
       overallReceivedCartons += evalResult.ctn.received;
       overallLoadedCartons += evalResult.ctn.loaded;
@@ -450,10 +476,9 @@ export async function GET(req: NextRequest) {
       const whRemCbm = remaining.cbm;
       const whRemWeight = remaining.weight;
 
-      const isFullyLoaded =
-        item.loadedQty > 0 &&
-        ((evalResult.ctn.received > 0 && item.loadedQty >= evalResult.ctn.received) || whRemQty === 0);
-      const isPartiallyLoaded = item.loadedQty > 0 && !isFullyLoaded;
+      const remainingMetrics = [whRemQty, whRemCbm, whRemWeight];
+      const isFullyLoaded = remainingMetrics.every((value) => Math.abs(value) < 0.001);
+      const isPartiallyLoaded = !isFullyLoaded;
       const loadState = isFullyLoaded ? 'FULLY_LOADED' : isPartiallyLoaded ? 'PARTLY_LOADED' : 'UNLOADED';
 
       const whRemaining = {
@@ -599,6 +624,9 @@ export async function GET(req: NextRequest) {
         // Exception details
         hasZeroException: evalResult.hasZeroException,
         hasOverloadException: evalResult.hasOverloadException,
+        hasShortage: evalResult.hasShortage,
+        hasExcessOverload: evalResult.hasExcessOverload,
+        hasStandardException: evalResult.hasException,
         hasMlInjectedAnomaly: mlInsight.mlInjectedAnomaly,
         category: evalResult.hasException ? evalResult.category : mlInsight.mlTraceType,
         categoryLabel: evalResult.hasException
@@ -608,13 +636,13 @@ export async function GET(req: NextRequest) {
           : 'ML: Volumetric Density Drift',
         categoryGroup: evalResult.hasException ? evalResult.categoryGroup : 'ML_ANOMALY',
         summary: evalResult.hasException ? evalResult.summary : mlInsight.mlProbableCause,
-        hasDiscrepancy: true,
+        hasDiscrepancy: evalResult.hasException,
       };
 
       // Inject ALL ML-flagged + Standard exceptions into the new ML Anomaly tab
       allMlItems.push(builtItem);
 
-      // Include only zero-mismatch and overloaded items in the standard report.
+      // Include every non-zero discrepancy in the standard report.
       if (!evalResult.hasException) {
         continue;
       }
@@ -625,6 +653,33 @@ export async function GET(req: NextRequest) {
 
       allEvaluatedItems.push(builtItem);
     }
+
+      const verifiedAuditRecords = await runNightlyMLDoubleCheck(
+        auditRecords,
+        createExceptionMlBaselineProvider(mlModelState),
+        20
+      );
+      const auditByRecordKey = new Map(verifiedAuditRecords.map((record: any) => [record.recordKey, record]));
+      for (const reportItem of allMlItems) {
+        const verifiedRecord = auditByRecordKey.get(reportItem.id) as any;
+        if (verifiedRecord) {
+          reportItem.received = verifiedRecord.received;
+          reportItem.loaded = verifiedRecord.loaded;
+          reportItem.remaining = verifiedRecord.remaining;
+          reportItem.diff = verifiedRecord.diff;
+          reportItem.category = verifiedRecord.category;
+          reportItem.categoryGroup = verifiedRecord.category;
+          reportItem.hasShortage = verifiedRecord.hasShortage;
+          reportItem.hasOverload = verifiedRecord.hasOverload;
+          reportItem.hasOverloadException = verifiedRecord.hasOverload;
+          reportItem.hasExcessOverload = verifiedRecord.hasOverload;
+          reportItem.hasZeroException = verifiedRecord.isZeroSyncError;
+          reportItem.isZeroSyncError = verifiedRecord.isZeroSyncError;
+          reportItem.paramErrors = verifiedRecord.paramErrors;
+          reportItem.mlAudit = verifiedRecord.mlAudit;
+        }
+      }
+      const exceptionAudit = summarizeNightlyMLDoubleCheck(auditRecords, verifiedAuditRecords, 20);
 
       // Build container summary list
       const containerSummaries = Array.from(containerStatsMap.entries()).map(([cAlias, stats]) => {
@@ -839,7 +894,7 @@ export async function GET(req: NextRequest) {
 
       const mlSummary = {
         totalMlFlagged: allMlItems.length,
-        mlInjectedOnlyCount: allMlItems.filter((i) => i.hasMlInjectedAnomaly && !i.hasZeroException).length,
+        mlInjectedOnlyCount: allMlItems.filter((i) => i.hasMlInjectedAnomaly && !i.hasStandardException).length,
         overclaimSuspectCount: allMlItems.filter((i) => i.mlInsight?.mlTraceType === 'SUPPLIER_OVERCLAIM_SUSPECT').length,
         criticalPriorityCount: allMlItems.filter((i) => i.mlInsight?.mlPriority === 'CRITICAL').length,
         highRiskMarkasCount: markaRankings.filter((m) => m.riskTier === 'HIGH_RISK').length,
@@ -872,14 +927,30 @@ export async function GET(req: NextRequest) {
         tuneSchedule: 'Nightly 12:00 AM – 08:00 AM IST + Manual Developer Re-Tune',
       };
 
-      const matchedTotal = Math.max(0, groupedMap.size - allEvaluatedItems.length);
+      const matchedTotal = Math.max(0, scopedReceiptCount - allEvaluatedItems.length);
+      const loadStatusCounts = {
+        ALL: allEvaluatedItems.length,
+        FULLY_LOADED: allEvaluatedItems.filter((item) => item.loadState === 'FULLY_LOADED').length,
+        PARTLY_LOADED: allEvaluatedItems.filter((item) => item.loadState === 'PARTLY_LOADED').length,
+      };
+      const discrepancyTypeCounts = {
+        ALL: allEvaluatedItems.length,
+        SHORTAGE: allEvaluatedItems.filter((item) => item.hasShortage).length,
+        EXCESS_OVERLOAD: allEvaluatedItems.filter((item) => item.hasExcessOverload).length,
+      };
+      const parameterCounts = {
+        CTN: allEvaluatedItems.filter((item) => Math.abs(item.bCtn) >= 0.001).length,
+        CBM: allEvaluatedItems.filter((item) => Math.abs(item.bCbm) >= 0.001).length,
+        WEIGHT: allEvaluatedItems.filter((item) => Math.abs(item.bWeight) >= 0.001).length,
+        ZERO_SYNC: allEvaluatedItems.filter((item) => item.hasZeroException).length,
+      };
 
       baseData = {
         summary: {
           totalContainers: containerDocs.length,
           containersWithMismatches: containerSummaries.filter((c) => c.mismatchCount > 0).length,
           totalMismatches: allEvaluatedItems.length,
-          zeroExceptionsCount: allEvaluatedItems.length,
+          zeroExceptionsCount: allEvaluatedItems.filter((item) => item.hasZeroException).length,
           filteredMismatches: allEvaluatedItems.length,
           totalMatched: matchedTotal,
           overallLoadedCartons,
@@ -892,9 +963,13 @@ export async function GET(req: NextRequest) {
           overallReceivedWeight,
           netWeightDiff: overallBalanceWeight,
           categoryCounts: globalCategoryCounts,
+          loadStatusCounts,
+          discrepancyTypeCounts,
+          parameterCounts,
         },
         mlSummary,
         mlModelMeta,
+        exceptionAudit,
         containerSummaries,
         allEvaluatedItems,
         allMlItems,
@@ -911,6 +986,7 @@ export async function GET(req: NextRequest) {
         success: true,
         summary: baseData.summary,
         mlSummary: baseData.mlSummary,
+        exceptionAudit: baseData.exceptionAudit,
       });
     }
 
@@ -975,6 +1051,7 @@ export async function GET(req: NextRequest) {
       },
       mlSummary: baseData.mlSummary,
       mlModelMeta: baseData.mlModelMeta,
+      exceptionAudit: baseData.exceptionAudit,
       containerSummaries: baseData.containerSummaries,
       items: filteredItems,
       mlItems: filteredMlItems,

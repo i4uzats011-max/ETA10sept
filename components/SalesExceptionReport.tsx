@@ -57,21 +57,26 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
   // Filters & State (supports selecting ONE OR MORE parameters simultaneously)
   const [selectedContainer, setSelectedContainer] = useState('ALL');
   const [selectedWarehouse, setSelectedWarehouse] = useState('ALL');
-  const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
+  const [loadStatusFilter, setLoadStatusFilter] = useState<'ALL' | 'FULLY_LOADED' | 'PARTLY_LOADED'>('ALL');
+  const [discrepancyTypeFilter, setDiscrepancyTypeFilter] = useState<'ALL' | 'SHORTAGE' | 'EXCESS_OVERLOAD'>('ALL');
+  const [selectedParameters, setSelectedParameters] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
 
-  const toggleCategory = (cat: string) => {
-    setSelectedCategories((prev) =>
-      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+  const toggleParameter = (parameter: string) => {
+    setSelectedParameters((previous) =>
+      previous.includes(parameter) ? previous.filter((value) => value !== parameter) : [...previous, parameter]
     );
   };
 
   // Data State
   const [loading, setLoading] = useState(true);
+  const [reAuditing, setReAuditing] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
   const [reportData, setReportData] = useState<{
     summary: any;
     mlSummary?: any;
     mlModelMeta?: any;
+    exceptionAudit?: any;
     containerSummaries: any[];
     items: any[];
     mlItems?: any[];
@@ -245,6 +250,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
     setLoading(true);
     try {
       const params = new URLSearchParams();
+      params.set('refresh', '1');
       if (selectedContainer !== 'ALL') params.set('container', selectedContainer);
       if (selectedWarehouse !== 'ALL') params.set('warehouse', selectedWarehouse);
 
@@ -258,6 +264,24 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
       console.error('Error fetching exception report:', err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleForceReAudit = async () => {
+    setReAuditing(true);
+    setAuditError(null);
+    try {
+      const params = new URLSearchParams({ refresh: '1' });
+      if (selectedContainer !== 'ALL') params.set('container', selectedContainer);
+      if (selectedWarehouse !== 'ALL') params.set('warehouse', selectedWarehouse);
+      const response = await fetch(`/api/sales/exception-report?${params.toString()}`);
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.error || 'Failed to refresh the audit');
+      setReportData(data);
+    } catch (error: any) {
+      setAuditError(error.message || 'Failed to run re-audit');
+    } finally {
+      setReAuditing(false);
     }
   };
 
@@ -283,40 +307,52 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
     );
   };
 
-  // Instant in-memory filtering for Category pills and Search query (0ms latency)
+  const matchesReportSearch = (item: any, query: string) => {
+    if (!query) return true;
+    return matchesSafeQuery(item, query);
+  };
+
+  const matchesLoadStatus = (item: any, filter = loadStatusFilter) =>
+    filter === 'ALL' || item.loadState === filter;
+  const matchesDiscrepancyType = (item: any, filter = discrepancyTypeFilter) =>
+    filter === 'ALL' || (filter === 'SHORTAGE' ? item.hasShortage : item.hasExcessOverload);
+  const hasParameterError = (item: any, parameter: string) => {
+      if (parameter === 'CTN') return Math.abs(Number(item.bCtn) || 0) >= 0.001;
+      if (parameter === 'CBM') return Math.abs(Number(item.bCbm) || 0) >= 0.001;
+      if (parameter === 'WEIGHT') return Math.abs(Number(item.bWeight) || 0) >= 0.001;
+      if (parameter === 'ZERO_SYNC') return Boolean(item.hasZeroException);
+      return false;
+  };
+  const matchesParameters = (item: any, parameters = selectedParameters) =>
+    parameters.length === 0 || parameters.some((parameter) => hasParameterError(item, parameter));
+  const matchesReconciliationFilters = (item: any) =>
+    matchesLoadStatus(item) && matchesDiscrepancyType(item) && matchesParameters(item);
+
+  // Shared in-memory filters keep the Exception and AI report records in sync.
   const displayItems = useMemo(() => {
-    let items = reportData.items || [];
-
-    if (selectedCategories.length > 0) {
-      const selectedSet = new Set(selectedCategories);
-      items = items.filter(
-        (i: any) => selectedSet.has(i.categoryGroup) || selectedSet.has(i.category)
-      );
-    }
-
+    let items = (reportData.items || []).filter(matchesReconciliationFilters);
     const q = searchQuery.trim().toLowerCase();
-    if (q) {
-      items = items.filter((i: any) => matchesSafeQuery(i, q));
-    }
-
+    items = items.filter((item: any) => matchesReportSearch(item, q));
     return items;
-  }, [reportData.items, selectedCategories, searchQuery]);
+  }, [reportData.items, loadStatusFilter, discrepancyTypeFilter, selectedParameters, searchQuery]);
 
-  // Filtered ML Intelligence Feed & Customer Marka Leaderboard
+  // AI records use the same reconciliation filters as the standard report.
   const displayMlItems = useMemo(() => {
     let items = reportData.mlItems || [];
+    items = items.filter(matchesReconciliationFilters);
     if (mlFilterTrace !== 'ALL') {
       items = items.filter((i: any) => i.mlInsight?.mlTraceType === mlFilterTrace);
     }
     const q = searchQuery.trim().toLowerCase();
-    if (q) {
-      items = items.filter((i: any) => matchesSafeQuery(i, q));
-    }
+    items = items.filter((item: any) => matchesReportSearch(item, q));
     return items;
-  }, [reportData.mlItems, mlFilterTrace, searchQuery]);
+  }, [reportData.mlItems, loadStatusFilter, discrepancyTypeFilter, selectedParameters, mlFilterTrace, searchQuery]);
 
   const displayMarkaRankings = useMemo(() => {
-    let list = reportData.markaRankings || [];
+    const visibleMarkas = new Set(
+      displayMlItems.map((item: any) => String(item.mainMarka || item.party || 'UNMARKED').trim().toUpperCase())
+    );
+    let list = (reportData.markaRankings || []).filter((item: any) => visibleMarkas.has(String(item.marka || '').trim().toUpperCase()));
     const q = searchQuery.trim().toLowerCase();
     if (q) {
       list = list.filter(
@@ -328,10 +364,13 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
       );
     }
     return list;
-  }, [reportData.markaRankings, searchQuery]);
+  }, [reportData.markaRankings, displayMlItems, searchQuery]);
 
   const displayContainerMlRankings = useMemo(() => {
-    let list = reportData.containerMlRankings || [];
+    const visibleContainers = new Set(
+      displayMlItems.flatMap((item: any) => Array.isArray(item.containers) && item.containers.length ? item.containers : ['IN WAREHOUSE'])
+    );
+    let list = (reportData.containerMlRankings || []).filter((item: any) => visibleContainers.has(item.container));
     const q = searchQuery.trim().toLowerCase();
     if (q) {
       list = list.filter(
@@ -344,7 +383,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
       );
     }
     return list;
-  }, [reportData.containerMlRankings, searchQuery]);
+  }, [reportData.containerMlRankings, displayMlItems, searchQuery]);
 
   const summary = reportData.summary || {};
   const mlSummary = reportData.mlSummary || {};
@@ -471,7 +510,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
     const isZero = Math.abs(balance) < 0.001;
     if (isZero) {
       return (
-        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
+        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-300">
           {label}: 0 {unit}
         </span>
       );
@@ -479,14 +518,19 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
     const formatted = decimals > 0 ? (balance > 0 ? `${balance.toFixed(decimals)}` : balance.toFixed(decimals)) : `${balance}`;
     return (
       <span className={`inline-flex items-center space-x-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-        balance > 0
-          ? 'bg-amber-100 text-amber-900 border-amber-300'
-          : 'bg-purple-100 text-purple-900 border-purple-300'
+        balance > 0.001
+          ? 'bg-amber-100 text-amber-800 border-amber-300'
+          : balance < -0.001
+          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+          : 'bg-slate-100 text-slate-700 border-slate-300'
       }`}>
         <span>{label}: {balance > 0 ? `+${formatted}` : formatted} {unit}</span>
       </span>
     );
   };
+
+  const discrepancyTextClass = (value: number) =>
+    value > 0.001 ? 'text-amber-700 font-bold' : value < -0.001 ? 'text-emerald-700 font-bold' : 'text-slate-600';
 
   // Category Color Badge Helper
   const renderCategoryBadge = (group: string, label: string) => {
@@ -515,8 +559,39 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
     );
   };
 
-  // Categories count map from summary
-  const categoryCounts = summary.categoryCounts || {};
+  const scopedMismatchItems = reportData.items || [];
+  const searchedMismatchItems = scopedMismatchItems.filter((item: any) =>
+    matchesReportSearch(item, searchQuery.trim().toLowerCase())
+  );
+  const loadStatusCounts = {
+    ALL: searchedMismatchItems.filter((item: any) => matchesDiscrepancyType(item) && matchesParameters(item)).length,
+    FULLY_LOADED: searchedMismatchItems.filter((item: any) => matchesDiscrepancyType(item) && matchesParameters(item) && item.loadState === 'FULLY_LOADED').length,
+    PARTLY_LOADED: searchedMismatchItems.filter((item: any) => matchesDiscrepancyType(item) && matchesParameters(item) && item.loadState === 'PARTLY_LOADED').length,
+  };
+  const discrepancyTypeCounts = {
+    ALL: searchedMismatchItems.filter((item: any) => matchesLoadStatus(item) && matchesParameters(item)).length,
+    SHORTAGE: searchedMismatchItems.filter((item: any) => matchesLoadStatus(item) && matchesParameters(item) && item.hasShortage).length,
+    EXCESS_OVERLOAD: searchedMismatchItems.filter((item: any) => matchesLoadStatus(item) && matchesParameters(item) && item.hasExcessOverload).length,
+  };
+  const parameterCountItems = searchedMismatchItems.filter((item: any) => matchesLoadStatus(item) && matchesDiscrepancyType(item));
+  const parameterCounts = {
+    CTN: parameterCountItems.filter((item: any) => hasParameterError(item, 'CTN')).length,
+    CBM: parameterCountItems.filter((item: any) => hasParameterError(item, 'CBM')).length,
+    WEIGHT: parameterCountItems.filter((item: any) => hasParameterError(item, 'WEIGHT')).length,
+    ZERO_SYNC: parameterCountItems.filter((item: any) => hasParameterError(item, 'ZERO_SYNC')).length,
+  };
+  const resetAllFilters = () => {
+    setLoadStatusFilter('ALL');
+    setDiscrepancyTypeFilter('ALL');
+    setSelectedParameters([]);
+    setSelectedContainer('ALL');
+    setSelectedWarehouse('ALL');
+    setSearchQuery('');
+    setMlFilterTrace('ALL');
+  };
+  const activeVisibleCount = activeTab === 'STANDARD' ? displayItems.length : displayMlItems.length;
+  const activeScopeTotal = activeTab === 'STANDARD' ? scopedMismatchItems.length : (reportData.mlItems || []).length;
+  const activeScopeLabel = activeTab === 'STANDARD' ? 'mismatches' : 'AI records';
 
   return (
     <div className="space-y-4 text-slate-800">
@@ -536,7 +611,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                   </span>
                 </h1>
                 <p className="text-xs text-slate-300">
-                  Compares <strong className="text-white">Warehouse Received Stock</strong> minus <strong className="text-white">Container Loaded Stock</strong> to flag entries where one or two balance metrics drop to zero while others remain.
+                  Reconciles <strong className="text-white">Actual Received − Container Loaded − Warehouse Remaining</strong> across cartons, CBM, and weight.
                 </p>
               </div>
             </div>
@@ -590,7 +665,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
               }`}
             >
               <Brain className="w-3.5 h-3.5" />
-              <span>2. ML Anomaly &amp; Marka Audit</span>
+                <span>2. ML Anomaly &amp; Marka Audit</span>
               <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${activeTab === 'ML' ? 'bg-white/25 text-white' : 'bg-indigo-950 text-indigo-300'}`}>
                 {mlSummary.totalMlFlagged || 0}
               </span>
@@ -607,6 +682,16 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
               {' '}• <strong className="text-amber-300">Sunday IST Auto-Tune</strong>
             </span>
           </div>
+        </div>
+
+        <div aria-label="Discrepancy color legend" className="mt-3 flex flex-wrap items-center gap-2 text-[11px]">
+          <span className="font-bold text-slate-300">Color Legend:</span>
+          <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-amber-100 px-2 py-1 font-semibold text-amber-800">
+            <span className="h-2 w-2 rounded-full bg-amber-700" /> Shortage / Less Loaded
+          </span>
+          <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-100 px-2 py-1 font-semibold text-emerald-800">
+            <span className="h-2 w-2 rounded-full bg-emerald-700" /> Excess / Overloaded
+          </span>
         </div>
 
         {/* ─── 2. KPI METRIC SUMMARY CARDS ─── */}
@@ -633,16 +718,16 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
           {/* Card 2: Balance CTN */}
           <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-3">
             <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>Balance Cartons (b ctn)</span>
+              <span>Carton Discrepancy</span>
               <Boxes className="w-4 h-4 text-indigo-400" />
             </div>
             <div className="text-xl font-black">
-              {summary.netCartonDiff > 0 ? (
-                <span className="text-amber-400">b ctn: {summary.netCartonDiff}</span>
-              ) : summary.netCartonDiff < 0 ? (
-                <span className="text-rose-400">b ctn: {summary.netCartonDiff}</span>
+              {summary.netCartonDiff > 0.001 ? (
+                <span className="inline-flex rounded-md bg-amber-100 px-2 py-1 text-amber-800">Shortage: {summary.netCartonDiff}</span>
+              ) : summary.netCartonDiff < -0.001 ? (
+                <span className="inline-flex rounded-md bg-emerald-100 px-2 py-1 text-emerald-800">Excess: {summary.netCartonDiff}</span>
               ) : (
-                <span className="text-emerald-400">b ctn: 0</span>
+                <span className="text-emerald-400">Diff: 0</span>
               )}
             </div>
             <div className="text-[11px] text-slate-400 mt-1 flex justify-between">
@@ -654,16 +739,16 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
           {/* Card 3: Balance CBM */}
           <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-3">
             <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>Balance CBM (b cbm)</span>
+              <span>Volume Discrepancy</span>
               <Maximize2 className="w-4 h-4 text-purple-400" />
             </div>
             <div className="text-xl font-black">
-              {summary.netCbmDiff > 0 ? (
-                <span className="text-amber-400">b cbm: {summary.netCbmDiff}</span>
-              ) : summary.netCbmDiff < 0 ? (
-                <span className="text-rose-400">b cbm: {summary.netCbmDiff}</span>
+              {summary.netCbmDiff > 0.001 ? (
+                <span className="inline-flex rounded-md bg-amber-100 px-2 py-1 text-amber-800">Shortage: {summary.netCbmDiff}</span>
+              ) : summary.netCbmDiff < -0.001 ? (
+                <span className="inline-flex rounded-md bg-emerald-100 px-2 py-1 text-emerald-800">Excess: {summary.netCbmDiff}</span>
               ) : (
-                <span className="text-emerald-400">b cbm: 0</span>
+                <span className="text-emerald-400">Diff: 0</span>
               )}
             </div>
             <div className="text-[11px] text-slate-400 mt-1 flex justify-between">
@@ -675,16 +760,16 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
           {/* Card 4: Balance Weight */}
           <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-3">
             <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>Balance Weight (b weight)</span>
+              <span>Weight Discrepancy</span>
               <Scale className="w-4 h-4 text-teal-400" />
             </div>
             <div className="text-xl font-black">
-              {summary.netWeightDiff > 0 ? (
-                <span className="text-amber-400">b weight: {summary.netWeightDiff}</span>
-              ) : summary.netWeightDiff < 0 ? (
-                <span className="text-rose-400">b weight: {summary.netWeightDiff}</span>
+              {summary.netWeightDiff > 0.001 ? (
+                <span className="inline-flex rounded-md bg-amber-100 px-2 py-1 text-amber-800">Shortage: {summary.netWeightDiff}</span>
+              ) : summary.netWeightDiff < -0.001 ? (
+                <span className="inline-flex rounded-md bg-emerald-100 px-2 py-1 text-emerald-800">Excess: {summary.netWeightDiff}</span>
               ) : (
-                <span className="text-emerald-400">b weight: 0</span>
+                <span className="text-emerald-400">Diff: 0</span>
               )}
             </div>
             <div className="text-[11px] text-slate-400 mt-1 flex justify-between">
@@ -763,10 +848,10 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
           <div className="flex items-center space-x-2 text-xs font-extrabold text-indigo-950">
             <Info className="w-4 h-4 text-indigo-600 shrink-0" />
-            <span>Definitions &amp; Exception Logic (Receive minus Load = Balance)</span>
+            <span>Stock Reconciliation Rule</span>
           </div>
           <span className="text-[11px] text-slate-600">
-            An entry is flagged as an exception when 1 or 2 balance values become zero while another balance value still remains.
+            Received − Loaded − Remaining must equal zero for CTN, CBM, and Weight (within 0.001).
           </span>
         </div>
 
@@ -774,213 +859,114 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
           <div className="bg-white rounded-xl p-2.5 border border-indigo-100 space-y-1">
             <div className="font-bold text-indigo-900 flex items-center space-x-1.5">
               <Boxes className="w-3.5 h-3.5 text-indigo-600" />
-              <span>Cartons (CTN): Received minus Loaded = Balance</span>
+              <span>Cartons (CTN)</span>
             </div>
             <div className="text-slate-600 leading-relaxed">
               <strong className="text-slate-900 font-mono">r-ctn</strong> = Received in Warehouse &nbsp;•&nbsp;{' '}
               <strong className="text-indigo-700 font-mono">ctn</strong> = Loaded in Container &nbsp;•&nbsp;{' '}
-              <strong className="text-amber-800 font-mono">b ctn</strong> = Balance Cartons remaining
+              <strong className="text-amber-800 font-mono">Discrepancy</strong> = Received − Loaded − Remaining
             </div>
           </div>
 
           <div className="bg-white rounded-xl p-2.5 border border-purple-100 space-y-1">
             <div className="font-bold text-purple-900 flex items-center space-x-1.5">
               <Maximize2 className="w-3.5 h-3.5 text-purple-600" />
-              <span>Volume (CBM): Received minus Loaded = Balance</span>
+              <span>Volume (CBM)</span>
             </div>
             <div className="text-slate-600 leading-relaxed">
               <strong className="text-slate-900 font-mono">r-cbm</strong> = Received CBM in Warehouse &nbsp;•&nbsp;{' '}
               <strong className="text-purple-700 font-mono">lcbm</strong> = Loaded CBM in Container &nbsp;•&nbsp;{' '}
-              <strong className="text-amber-800 font-mono">b cbm</strong> = Balance CBM remaining
+              <strong className="text-amber-800 font-mono">Discrepancy</strong> = Received − Loaded − Remaining
             </div>
           </div>
 
           <div className="bg-white rounded-xl p-2.5 border border-teal-100 space-y-1">
             <div className="font-bold text-teal-900 flex items-center space-x-1.5">
               <Scale className="w-3.5 h-3.5 text-teal-600" />
-              <span>Weight (KG): Received minus Loaded = Balance</span>
+              <span>Weight (KG)</span>
             </div>
             <div className="text-slate-600 leading-relaxed">
               <strong className="text-slate-900 font-mono">r-weight</strong> = Received Weight in Warehouse &nbsp;•&nbsp;{' '}
               <strong className="text-teal-700 font-mono">weight</strong> = Loaded Weight in Container &nbsp;•&nbsp;{' '}
-              <strong className="text-amber-800 font-mono">b weight</strong> = Balance Weight remaining
+              <strong className="text-amber-800 font-mono">Discrepancy</strong> = Received − Loaded − Remaining
             </div>
           </div>
-        </div>
-      </div>
-
-      {/* ─── 3. CATEGORY FILTER PILLS (Multi-Select across ALL 6 Parameter Permutations) ─── */}
-      <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs space-y-2.5">
-        <div className="text-xs font-bold text-slate-700 flex items-center justify-between flex-wrap gap-2">
-          <span className="flex items-center space-x-1.5">
-            <Filter className="w-3.5 h-3.5 text-indigo-600" />
-            <span>Exception Parameter Filters (Select 1 or More):</span>
-            {selectedCategories.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setSelectedCategories([])}
-                className="ml-2 px-2 py-0.5 text-[10px] font-bold bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-full transition"
-              >
-                Clear ({selectedCategories.length})
-              </button>
-            )}
-          </span>
-          <span className="text-[11px] text-slate-500 font-normal">
-            {displayItems.length} mismatches shown
-          </span>
-        </div>
-
-        <div className="flex flex-wrap gap-1.5 text-xs">
-          <button
-            type="button"
-            onClick={() => setSelectedCategories([])}
-            className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-              selectedCategories.length === 0
-                ? 'bg-slate-900 text-white shadow-xs'
-                : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'
-            }`}
-          >
-            <span>All Mismatches</span>
-            <span className="ml-1 px-1.5 py-0.2 bg-white/20 rounded-full text-[10px]">
-              {summary.totalMismatches || 0}
-            </span>
-          </button>
-
-          {[
-            {
-              key: 'ZERO_CTN_EXCEPTION',
-              label: 'b ctn is Zero, while b cbm & b weight remain',
-              active: 'bg-orange-600 text-white border-orange-600 shadow-xs',
-              idle: 'bg-orange-50 hover:bg-orange-100 text-orange-900 border-orange-200',
-              badge: 'bg-orange-200/70 text-orange-950',
-            },
-            {
-              key: 'ZERO_WEIGHT_EXCEPTION',
-              label: 'b weight is Zero, while b cbm & b ctn remain',
-              active: 'bg-rose-600 text-white border-rose-600 shadow-xs',
-              idle: 'bg-rose-50 hover:bg-rose-100 text-rose-900 border-rose-200',
-              badge: 'bg-rose-200/70 text-rose-950',
-            },
-            {
-              key: 'ZERO_CBM_EXCEPTION',
-              label: 'b cbm is Zero, while b weight & b ctn remain',
-              active: 'bg-cyan-600 text-white border-cyan-600 shadow-xs',
-              idle: 'bg-cyan-50 hover:bg-cyan-100 text-cyan-900 border-cyan-200',
-              badge: 'bg-cyan-200/70 text-cyan-950',
-            },
-            {
-              key: 'ZERO_CBM_WEIGHT_EXCEPTION',
-              label: 'b cbm & b weight are Zero, only b ctn remains',
-              active: 'bg-amber-600 text-white border-amber-600 shadow-xs',
-              idle: 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300',
-              badge: 'bg-amber-200/70 text-amber-950',
-            },
-            {
-              key: 'ZERO_CTN_CBM_EXCEPTION',
-              label: 'b cbm & b ctn are Zero, only b weight remains',
-              active: 'bg-teal-600 text-white border-teal-600 shadow-xs',
-              idle: 'bg-teal-50 hover:bg-teal-100 text-teal-900 border-teal-200',
-              badge: 'bg-teal-200/70 text-teal-950',
-            },
-            {
-              key: 'ZERO_CTN_WEIGHT_EXCEPTION',
-              label: 'b ctn & b weight are Zero, only b cbm remains',
-              active: 'bg-purple-600 text-white border-purple-600 shadow-xs',
-              idle: 'bg-purple-50 hover:bg-purple-100 text-purple-900 border-purple-200',
-              badge: 'bg-purple-200/70 text-purple-950',
-            },
-          ].map((pill) => {
-            const isSelected = selectedCategories.includes(pill.key);
-            const count = categoryCounts[pill.key] ?? 0;
-            return (
-              <button
-                key={pill.key}
-                type="button"
-                onClick={() => toggleCategory(pill.key)}
-                className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 border ${
-                  isSelected ? pill.active : pill.idle
-                }`}
-                title="Click to toggle filter (select one or more)"
-              >
-                <span
-                  className={`w-3.5 h-3.5 rounded flex items-center justify-center text-[10px] font-bold border ${
-                    isSelected
-                      ? 'bg-white text-slate-900 border-white'
-                      : 'bg-white/80 text-transparent border-slate-400'
-                  }`}
-                >
-                  ✓
-                </span>
-                <span>{pill.label}</span>
-                <span
-                  className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                    isSelected ? 'bg-white/25 text-white' : pill.badge
-                  }`}
-                >
-                  {count}
-                </span>
-              </button>
-            );
-          })}
-
-          {/* Conditional legacy mismatch categories (if any exist) */}
-          {(categoryCounts['Carton Matched, CBM/Weight Mismatch'] ?? 0) > 0 && (
-            <button
-              type="button"
-              onClick={() => toggleCategory('Carton Matched, CBM/Weight Mismatch')}
-              className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-                selectedCategories.includes('Carton Matched, CBM/Weight Mismatch')
-                  ? 'bg-indigo-600 text-white shadow-xs'
-                  : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200'
-              }`}
-            >
-              <span>CTN Matched, CBM/Wt Mismatch</span>
-              <span className="ml-1 px-1.5 py-0.2 bg-indigo-200/60 rounded-full text-[10px]">
-                {categoryCounts['Carton Matched, CBM/Weight Mismatch']}
-              </span>
-            </button>
-          )}
-
-          {(categoryCounts['Carton & Weight Matched, CBM Mismatch'] ?? 0) > 0 && (
-            <button
-              type="button"
-              onClick={() => toggleCategory('Carton & Weight Matched, CBM Mismatch')}
-              className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-                selectedCategories.includes('Carton & Weight Matched, CBM Mismatch')
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200'
-              }`}
-            >
-              <span>CTN &amp; Wt Matched, CBM Mismatch</span>
-              <span className="ml-1 px-1.5 py-0.2 bg-blue-200/60 rounded-full text-[10px]">
-                {categoryCounts['Carton & Weight Matched, CBM Mismatch']}
-              </span>
-            </button>
-          )}
-
-          {(categoryCounts['Carton & CBM Matched, Weight Mismatch'] ?? 0) > 0 && (
-            <button
-              type="button"
-              onClick={() => toggleCategory('Carton & CBM Matched, Weight Mismatch')}
-              className={`px-3 py-1 rounded-xl font-semibold transition flex items-center space-x-1.5 ${
-                selectedCategories.includes('Carton & CBM Matched, Weight Mismatch')
-                  ? 'bg-sky-600 text-white shadow-xs'
-                  : 'bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200'
-              }`}
-            >
-              <span>CTN &amp; CBM Matched, Wt Mismatch</span>
-              <span className="ml-1 px-1.5 py-0.2 bg-sky-200/60 rounded-full text-[10px]">
-                {categoryCounts['Carton & CBM Matched, Weight Mismatch']}
-              </span>
-            </button>
-          )}
         </div>
       </div>
       </>
       )}
 
+      <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+        <section>
+          <div className="text-xs font-bold text-slate-700 mb-2">1. Load Status</div>
+          <div className="flex flex-wrap gap-2">
+            {[
+              { key: 'ALL', label: 'All Exceptions', count: loadStatusCounts.ALL, title: 'All reconciliation exceptions' },
+              { key: 'FULLY_LOADED', label: 'Fully Loaded (Warehouse = 0)', count: loadStatusCounts.FULLY_LOADED, title: 'All cartons/stock left warehouse, but final math still has a difference' },
+              { key: 'PARTLY_LOADED', label: 'Partly Loaded (Stock in Warehouse)', count: loadStatusCounts.PARTLY_LOADED, title: 'Some stock is still in warehouse, and loaded + remaining does not match received' },
+            ].map((option) => (
+              <button
+                key={option.key}
+                type="button"
+                title={option.title}
+                onClick={() => setLoadStatusFilter(option.key as typeof loadStatusFilter)}
+                className={`px-3 py-1.5 rounded-lg border text-xs font-semibold ${loadStatusFilter === option.key ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'}`}
+              >
+                {option.label} <span className="ml-1 tabular-nums">({option.count})</span>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="border-t border-slate-200 pt-3">
+          <div className="text-xs font-bold text-slate-700 mb-2">2. Discrepancy Type</div>
+          <div className="flex flex-wrap gap-2">
+            {[
+              { key: 'ALL', label: 'All Types', count: discrepancyTypeCounts.ALL, title: 'All discrepancy directions' },
+              { key: 'SHORTAGE', label: 'Shortage / Less Loaded', count: discrepancyTypeCounts.SHORTAGE, title: 'Loaded + Remaining is LESS than Actual Received', color: 'bg-amber-100 text-amber-800 border-amber-300' },
+              { key: 'EXCESS_OVERLOAD', label: 'Excess / Overloaded', count: discrepancyTypeCounts.EXCESS_OVERLOAD, title: 'Loaded MORE than Actual Received (e.g., 6 CBM loaded vs 5 CBM received)', color: 'bg-emerald-100 text-emerald-800 border-emerald-300' },
+            ].map((option) => (
+              <button
+                key={option.key}
+                type="button"
+                title={option.title}
+                onClick={() => setDiscrepancyTypeFilter(option.key as typeof discrepancyTypeFilter)}
+                className={`px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 ${discrepancyTypeFilter === option.key ? 'ring-2 ring-slate-800 ring-offset-1' : 'hover:brightness-95'} ${option.color || 'bg-slate-900 text-white border-slate-900'}`}
+              >
+                {option.key !== 'ALL' && <span className={`w-2.5 h-2.5 rounded-full ${option.key === 'SHORTAGE' ? 'bg-amber-700' : 'bg-emerald-700'}`} />}
+                {option.label} <span className="tabular-nums">({option.count})</span>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="border-t border-slate-200 pt-3">
+          <div className="text-xs font-bold text-slate-700 mb-2">3. Which Parameter Has the Error?</div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-x-4 gap-y-2">
+            {[
+              { key: 'CTN', label: 'Carton (CTN) Mismatch', count: parameterCounts.CTN, title: 'The carton discrepancy is outside the 0.001 tolerance' },
+              { key: 'CBM', label: 'Volume (CBM) Mismatch', count: parameterCounts.CBM, title: 'The volume discrepancy is outside the 0.001 tolerance' },
+              { key: 'WEIGHT', label: 'Weight (KG) Mismatch', count: parameterCounts.WEIGHT, title: 'The weight discrepancy is outside the 0.001 tolerance' },
+              { key: 'ZERO_SYNC', label: 'Zero-Sync Error (One is 0, Others Remain)', count: parameterCounts.ZERO_SYNC, title: 'CTN, CBM, and Weight belong to the same goods and must hit 0 together' },
+            ].map((option) => (
+              <label key={option.key} title={option.title} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={selectedParameters.includes(option.key)}
+                  onChange={() => toggleParameter(option.key)}
+                  className="w-4 h-4 rounded border-slate-300 text-indigo-700 focus:ring-indigo-600"
+                />
+                <span>{option.label}</span>
+                <span className="text-slate-500 tabular-nums">({option.count})</span>
+              </label>
+            ))}
+          </div>
+        </section>
+      </div>
+
       {/* ─── 4. SEARCH & SELECTION CONTROLS ─── */}
       <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs">
+        <div className="text-xs font-bold text-slate-700 mb-3">4. Container, Warehouse &amp; Search</div>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           {/* Container Selector */}
           <div>
@@ -1041,15 +1027,13 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                 </button>
               )}
             </div>
-            {activeTab === 'STANDARD' && searchQuery && selectedCategories.length > 0 && (
-              <div className="mt-1 text-[10px] text-amber-700 flex items-center justify-between">
-                <span>Filtered inside {selectedCategories.length} selected category pill(s).</span>
-                <button type="button" onClick={() => setSelectedCategories([])} className="underline font-bold">
-                  Show All Categories
-                </button>
-              </div>
-            )}
           </div>
+        </div>
+        <div className="mt-3 pt-3 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-end gap-2 text-xs">
+          <span className="text-slate-600">Showing <strong className="text-slate-900">{activeVisibleCount}</strong> of <strong className="text-slate-900">{activeScopeTotal}</strong> {activeScopeLabel}</span>
+          <button type="button" onClick={resetAllFilters} className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-semibold">
+            Reset All Filters
+          </button>
         </div>
       </div>
 
@@ -1106,19 +1090,19 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                     <div className="grid grid-cols-3 gap-1 text-[10px] font-mono pt-1 border-t border-slate-200/60 text-slate-700">
                       <div>
                         <span className="text-slate-400 block">b ctn</span>
-                        <span className={cs.netCartonDiff !== 0 ? 'text-amber-700 font-bold' : 'text-slate-600'}>
+                        <span className={discrepancyTextClass(cs.netCartonDiff)}>
                           {cs.netCartonDiff}
                         </span>
                       </div>
                       <div>
                         <span className="text-slate-400 block">b cbm</span>
-                        <span className={cs.netCbmDiff !== 0 ? 'text-purple-700 font-bold' : 'text-slate-600'}>
+                        <span className={discrepancyTextClass(cs.netCbmDiff)}>
                           {cs.netCbmDiff}
                         </span>
                       </div>
                       <div>
                         <span className="text-slate-400 block">b weight</span>
-                        <span className={cs.netWeightDiff !== 0 ? 'text-teal-700 font-bold' : 'text-slate-600'}>
+                        <span className={discrepancyTextClass(cs.netWeightDiff)}>
                           {cs.netWeightDiff}
                         </span>
                       </div>
@@ -1293,11 +1277,9 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                     <td className="py-2.5 px-3">
                       <div>
                         {renderCategoryBadge(item.categoryGroup, item.categoryLabel)}
-                        {(item.hasZeroException || item.hasOverloadException) && (
-                          <div className={`mt-1 inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[10px] font-bold border ${item.hasOverloadException ? 'bg-rose-100 text-rose-900 border-rose-300' : 'bg-amber-100 text-amber-900 border-amber-300'}`}>
-                            <span>{item.hasOverloadException ? 'Overloaded' : 'Zero Mismatch'}</span>
-                          </div>
-                        )}
+                        {item.hasShortage && <div className="mt-1 inline-flex px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">SHORTAGE</div>}
+                        {item.hasOverloadException && <div className="mt-1 inline-flex px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">EXCESS / OVERLOADED</div>}
+                        {item.hasZeroException && <div className="mt-1 inline-flex px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-800 border border-slate-300">ZERO-SYNC ERROR</div>}
                       </div>
                     </td>
 
@@ -1355,6 +1337,34 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
       {/* ─── 6B. ML INTELLIGENCE, CONTAINER & MARKA AUDIT UI (REDESIGNED PART 2 TAB) ─── */}
       {activeTab === 'ML' && (
         <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-bold text-slate-800">Historical Ratio Verification</div>
+              <div className="mt-1 text-[11px] text-slate-600">
+                <strong className="text-emerald-700">{reportData.exceptionAudit?.status || 'Audit not run yet'}</strong>
+                <span className="mx-2">•</span>{reportData.exceptionAudit?.recordsAudited || 0} receipts checked
+                <span className="mx-2">•</span>{reportData.exceptionAudit?.exceptionCount || 0} discrepancies
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-4 text-[11px] font-mono">
+              <span>CBM expected <strong>{Number(reportData.exceptionAudit?.expectedCbm || 0).toFixed(3)}</strong> / actual <strong>{Number(reportData.exceptionAudit?.actualCbm || 0).toFixed(3)}</strong></span>
+              <span>Weight expected <strong>{Number(reportData.exceptionAudit?.expectedWeight || 0).toFixed(2)} kg</strong> / actual <strong>{Number(reportData.exceptionAudit?.actualWeight || 0).toFixed(2)} kg</strong></span>
+              {isSalesHeadOrDev && (
+                <button
+                  type="button"
+                  onClick={handleForceReAudit}
+                  disabled={reAuditing}
+                  title="Recalculate raw receipt discrepancies and run all 20 ML verification passes"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white font-bold disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${reAuditing ? 'animate-spin' : ''}`} />
+                  {reAuditing ? 'Auditing...' : 'Force Re-Audit'}
+                </button>
+              )}
+            </div>
+            {auditError && <p role="alert" className="text-xs font-semibold text-rose-700">{auditError}</p>}
+          </div>
+
           {/* ML MODEL CONVERGENCE & SUB-VIEW NAVIGATION BAR */}
           <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 rounded-2xl p-3.5 text-white border border-indigo-500/30 shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -1712,7 +1722,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                       <th className="py-2.5 px-3">ML Score</th>
                       <th className="py-2.5 px-3">Marka &amp; Receipt</th>
                       <th className="py-2.5 px-3">Containers</th>
-                      <th className="py-2.5 px-3">Formula (b = r − l) &amp; WH Stock</th>
+                      <th className="py-2.5 px-3">Reconciliation &amp; Warehouse Stock</th>
                       <th className="py-2.5 px-3">ML Diagnosis</th>
                       <th className="py-2.5 px-3">ML Suggested Fix</th>
                       <th className="py-2.5 px-3 text-right">Action</th>
@@ -1756,12 +1766,13 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                             </div>
                           </td>
                           <td className="py-2.5 px-3 font-mono text-[10px] space-y-0.5 min-w-[210px]">
-                            <div>CTN: {item.rCtn} − {item.lCtn} = <strong className={item.bCtn < 0 ? 'text-rose-600' : 'text-amber-700'}>{item.bCtn}</strong></div>
-                            <div>CBM: {Number(item.rCbm).toFixed(2)} − {Number(item.lCbm).toFixed(2)} = <strong className={item.bCbm < 0 ? 'text-rose-600' : 'text-amber-700'}>{Number(item.bCbm).toFixed(2)}</strong></div>
-                            <div>WT: {Number(item.rWeight).toFixed(1)} − {Number(item.lWeight).toFixed(1)} = <strong className={item.bWeight < 0 ? 'text-rose-600' : 'text-amber-700'}>{Number(item.bWeight).toFixed(1)}</strong></div>
-                            {item.whRemaining?.qty > 0 && (
-                              <div className="text-emerald-700 font-sans">
-                                WH Rem: {item.whRemaining.qty} CTN / {Number(item.whRemaining.cbm).toFixed(2)} CBM
+                            <div>CTN: {item.rCtn} − {item.lCtn} − {item.whRemaining?.qty ?? 0} = {renderBalanceBadge('Diff', item.bCtn, '', 3)}</div>
+                            <div>CBM: {Number(item.rCbm).toFixed(3)} − {Number(item.lCbm).toFixed(3)} − {Number(item.whRemaining?.cbm ?? 0).toFixed(3)} = {renderBalanceBadge('Diff', item.bCbm, '', 3)}</div>
+                            <div>WT: {Number(item.rWeight).toFixed(3)} − {Number(item.lWeight).toFixed(3)} − {Number(item.whRemaining?.weight ?? 0).toFixed(3)} = {renderBalanceBadge('Diff', item.bWeight, 'kg', 3)}</div>
+                            {item.mlAudit && (
+                              <div className="mt-1 rounded bg-slate-50 border border-slate-200 px-1.5 py-1 font-sans text-slate-700">
+                                ML expected / loaded: CBM {item.mlAudit.expectedCbm.toFixed(3)} / {Number(item.lCbm).toFixed(3)} (Δ {item.mlAudit.cbmDrift.toFixed(3)})
+                                <br />Weight {item.mlAudit.expectedWt.toFixed(2)} / {Number(item.lWeight).toFixed(2)} kg (Δ {item.mlAudit.wtDrift.toFixed(2)})
                               </div>
                             )}
                           </td>

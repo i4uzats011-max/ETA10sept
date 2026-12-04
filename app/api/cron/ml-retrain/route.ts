@@ -12,6 +12,7 @@ import LoadingPlanModelState from '@/models/LoadingPlanModelState';
 import ApiUsageLog from '@/models/ApiUsageLog';
 import EditLog from '@/models/EditLog';
 import { processPendingCustomerQueriesIfDue } from '@/lib/queryAutoResponder';
+import { executeNightlyMLAudit } from '@/lib/exceptionReportMl';
 
 const execFileAsync = promisify(execFile);
 
@@ -57,6 +58,8 @@ async function handleMlDriftAndRetrain(req: NextRequest) {
         durationMs: Date.now() - startedAt,
       });
     }
+
+    const exceptionReportAudit = await executeNightlyMLAudit(undefined, 20);
 
     const newsRes = await Promise.race([
       fetchAndStoreTradeNews().catch(() => null),
@@ -120,6 +123,13 @@ async function handleMlDriftAndRetrain(req: NextRequest) {
           selectionAccuracyPct: Math.round(Number(state?.metrics?.selectionAccuracy || 0) * 1000) / 10,
           selectionRocAucPct: Math.round(Number(state?.metrics?.selectionRocAuc || 0) * 1000) / 10,
           silhouettePct: Math.round(Number(state?.metrics?.clusteringSilhouette || 0) * 1000) / 10,
+          exceptionAuditStatus: exceptionReportAudit.status,
+          exceptionAuditPassesVerified: exceptionReportAudit.passesVerified,
+          exceptionAuditRecords: exceptionReportAudit.recordsAudited,
+          exceptionAuditExpectedCbm: exceptionReportAudit.expectedCbm,
+          exceptionAuditActualCbm: exceptionReportAudit.actualCbm,
+          exceptionAuditExpectedWeight: exceptionReportAudit.expectedWeight,
+          exceptionAuditActualWeight: exceptionReportAudit.actualWeight,
         },
       }).catch(() => {}),
       EditLog.create({
@@ -135,6 +145,7 @@ async function handleMlDriftAndRetrain(req: NextRequest) {
           autoRetrainTriggered: Boolean(driftStatus?.autoRetrainTriggered),
           modelVersion: state?.modelVersion,
           modelsCoordinated: (metaSyncRes as any)?.metaRes?.modelsCoordinated || 0,
+          exceptionReportAudit,
         },
         timestamp: new Date(),
       }).catch(() => {}),
@@ -144,6 +155,7 @@ async function handleMlDriftAndRetrain(req: NextRequest) {
       success: true,
       driftStatus,
       metaSyncRes,
+      exceptionReportAudit,
       pythonTrained,
       modelVersion: state?.modelVersion,
       silhouette: state?.metrics?.clusteringSilhouette,
