@@ -14,7 +14,8 @@
     "china:month": "node scripts/sync_china_warehouse.js --month",
     "telegram:bot": "node --env-file=.env scripts/telegram-bot-runner.js",
     "cap": "cap",
-    "cap:sync": "cap sync android"
+    "cap:sync": "cap sync android",
+    "test:exception-report": "node --test --experimental-strip-types tests/exceptionReport.test.ts"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.2",

@@ -402,6 +402,11 @@ export async function GET(req: NextRequest) {
         { ctn: item.loadedQty, cbm: item.loadedCbm, weight: item.loadedWeight },
         remaining
       );
+      const calculatedRemaining = {
+        ctn: evalResult.ctn.remaining,
+        cbm: evalResult.cbm.remaining,
+        weight: evalResult.weight.remaining,
+      };
       auditRecords.push({
         receipt: item.receipt,
         recordKey: groupKey,
@@ -409,7 +414,7 @@ export async function GET(req: NextRequest) {
         warehouse: item.warehouse || wh?.warehouse || 'RS-21',
         received: { ctn: receivedQty, cbm: receivedCbm, weight: receivedWeight },
         loaded: { ctn: item.loadedQty, cbm: item.loadedCbm, weight: item.loadedWeight },
-        remaining,
+        remaining: calculatedRemaining,
         discrepancy: {
           ctn: evalResult.ctn.balance,
           cbm: evalResult.cbm.balance,
@@ -468,7 +473,7 @@ export async function GET(req: NextRequest) {
       scopedReceiptCount += 1;
       const partyKey = String(item.party || wh?.party || 'UNMARKED').trim().toUpperCase() || 'UNMARKED';
       scopedPartyKeys.add(partyKey);
-      if ([remaining.ctn, remaining.cbm, remaining.weight].some((value) => value > 0.001)) scopedPendingLoadingItems += 1;
+      if ([calculatedRemaining.ctn, calculatedRemaining.cbm, calculatedRemaining.weight].some((value) => value > 0.001)) scopedPendingLoadingItems += 1;
       if (!wh) scopedLoadedWithoutReceiptItems += 1;
       if (
         receivedQty <= 0 || receivedCbm <= 0 || receivedWeight <= 0 ||
@@ -487,9 +492,9 @@ export async function GET(req: NextRequest) {
       overallLoadedWeight = Number((overallLoadedWeight + evalResult.weight.loaded).toFixed(2));
       overallBalanceWeight = Number((overallBalanceWeight + evalResult.weight.balance).toFixed(2));
 
-      const whRemQty = remaining.ctn;
-      const whRemCbm = remaining.cbm;
-      const whRemWeight = remaining.weight;
+      const whRemQty = calculatedRemaining.ctn;
+      const whRemCbm = calculatedRemaining.cbm;
+      const whRemWeight = calculatedRemaining.weight;
 
       const remainingMetrics = [whRemQty, whRemCbm, whRemWeight];
       const isFullyLoaded = remainingMetrics.every((value) => Math.abs(value) < 0.001);

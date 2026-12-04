@@ -1,4 +1,4 @@
-import { parseMetricNumber } from './metricUtils';
+import { parseMetricNumber } from './metricUtils.ts';
 
 export type MetricStatus = 'MATCHED' | 'EXCESS' | 'SHORTAGE';
 
@@ -86,7 +86,39 @@ export interface IExceptionEvaluation {
  *   (0,>0,0)   Only CBM  — CTN & Weight both zero
  *   (>0,0,0)   Only CTN  — CBM & Weight both zero
  */
+export const ZERO_TOLERANCE = 0.001;
+
+export function isMetricZero(value: number | string | undefined): boolean {
+  return Math.abs(parseMetricNumber(value)) < ZERO_TOLERANCE;
+}
+
 export function checkZeroDiscrepancy(ctn: number, cbm: number, weight: number): IZeroDiscrepancyCheck {
+  const values = { ctn: parseMetricNumber(ctn), cbm: parseMetricNumber(cbm), weight: parseMetricNumber(weight) };
+  const keys = Object.keys(values) as Array<keyof typeof values>;
+  const zeroKeys = keys.filter((key) => isMetricZero(values[key]));
+  if (zeroKeys.length === 0 || zeroKeys.length === 3) return { hasZeroException: false };
+
+  const nonZeroKeys = keys.filter((key) => !isMetricZero(values[key]));
+  const zeroLabel = zeroKeys.map((key) => key.toUpperCase()).join(' & ');
+  const nonZeroDescription = nonZeroKeys.map((key) => `${key.toUpperCase()} ${values[key]}`).join(', ');
+  const typeByZeros: Record<string, ZeroExceptionType> = {
+    CTN: 'ZERO_CTN', CBM: 'ZERO_CBM', WEIGHT: 'ZERO_WEIGHT',
+    'CTN & CBM': 'ZERO_CTN_CBM', 'CTN & WEIGHT': 'ZERO_CTN_WEIGHT', 'CBM & WEIGHT': 'ZERO_CBM_WEIGHT',
+  };
+  const categoryByZeros: Record<string, ExceptionCategory> = {
+    CTN: 'ZERO_CTN_EXCEPTION', CBM: 'ZERO_CBM_EXCEPTION', WEIGHT: 'ZERO_WEIGHT_EXCEPTION',
+    'CTN & CBM': 'ZERO_CTN_CBM_EXCEPTION', 'CTN & WEIGHT': 'ZERO_CTN_WEIGHT_EXCEPTION', 'CBM & WEIGHT': 'ZERO_CBM_WEIGHT_EXCEPTION',
+  };
+  return {
+    hasZeroException: true,
+    type: typeByZeros[zeroLabel] || 'ZERO_METRIC_EXCEPTION',
+    category: categoryByZeros[zeroLabel] || 'ZERO_METRIC_EXCEPTION',
+    label: `Zero ${zeroLabel}`,
+    detail: `${zeroLabel} balance is zero, but ${nonZeroDescription} remains.`,
+  };
+}
+
+function legacyCheckZeroDiscrepancy(ctn: number, cbm: number, weight: number): IZeroDiscrepancyCheck {
   const isCtnZero    = ctn <= 0;
   const isCbmZero    = Math.abs(cbm) <= 0.0001;
   const isWeightZero = Math.abs(weight) <= 0.001;
@@ -171,6 +203,59 @@ export function checkZeroDiscrepancy(ctn: number, cbm: number, weight: number): 
  *    - If any metric differs => Mismatch detected and classified into distinct exception categories.
  */
 export function evaluateMetricsMismatch(
+  receivedQty: number | string | undefined,
+  loadedQty: number | string | undefined,
+  receivedCbm: number | string | undefined,
+  loadedCbm: number | string | undefined,
+  receivedWeight: number | string | undefined,
+  loadedWeight: number | string | undefined
+): IExceptionEvaluation {
+  const received = {
+    ctn: Math.max(0, parseMetricNumber(receivedQty)),
+    cbm: Math.max(0, parseMetricNumber(receivedCbm)),
+    weight: Math.max(0, parseMetricNumber(receivedWeight)),
+  };
+  const loaded = {
+    ctn: Math.max(0, parseMetricNumber(loadedQty)),
+    cbm: Math.max(0, parseMetricNumber(loadedCbm)),
+    weight: Math.max(0, parseMetricNumber(loadedWeight)),
+  };
+  const remaining = {
+    ctn: round3(received.ctn - loaded.ctn),
+    cbm: round3(received.cbm - loaded.cbm),
+    weight: round3(received.weight - loaded.weight),
+  };
+  const receivedZero = checkZeroDiscrepancy(received.ctn, received.cbm, received.weight);
+  const remainingZero = checkZeroDiscrepancy(remaining.ctn, remaining.cbm, remaining.weight);
+  const zeroException = receivedZero.hasZeroException || remainingZero.hasZeroException;
+  const details = receivedZero.hasZeroException ? receivedZero : remainingZero;
+  const metric = (r: number, l: number, b: number): IExceptionMetricComparison => ({
+    received: r, loaded: l, diff: b, status: 'MATCHED', isMatched: true,
+  });
+  const isFullyMatched = !zeroException;
+  return {
+    carton: metric(received.ctn, loaded.ctn, remaining.ctn),
+    cbm: metric(received.cbm, loaded.cbm, remaining.cbm),
+    weight: metric(received.weight, loaded.weight, remaining.weight),
+    category: details.category || 'ZERO_METRIC_EXCEPTION',
+    categoryLabel: details.label || 'Balanced units',
+    categoryGroup: zeroException ? 'Zero Metric Discrepancy' : 'Matched',
+    isFullyMatched,
+    hasMismatch: zeroException,
+    hasZeroException: zeroException,
+    zeroExceptionDetails: zeroException ? {
+      side: receivedZero.hasZeroException && remainingZero.hasZeroException ? 'BOTH' : receivedZero.hasZeroException ? 'WAREHOUSE' : 'LOADING_PLAN',
+      type: details.type || 'ZERO_WEIGHT',
+      label: details.label || 'Zero-unit mismatch',
+      description: details.detail || 'One or more units are zero while another remains non-zero.',
+    } : undefined,
+    summary: zeroException
+      ? details.detail || 'Zero-unit mismatch.'
+      : 'All three received and remaining units are synchronized.',
+  };
+}
+
+function legacyEvaluateMetricsMismatch(
   receivedQty: number | string | undefined,
   loadedQty: number | string | undefined,
   receivedCbm: number | string | undefined,
@@ -364,6 +449,47 @@ const round3 = (value: number) => Number((Number(value) || 0).toFixed(3));
 export function evaluateReceiptException(rec: {
   received: { ctn: number; cbm: number; weight: number };
   loaded: { ctn: number; cbm: number; weight: number };
+  availToLoad?: { ctn: number; cbm: number; weight: number };
+}) {
+  const remaining = {
+    ctn: round3(rec.received.ctn - rec.loaded.ctn),
+    cbm: round3(rec.received.cbm - rec.loaded.cbm),
+    weight: round3(rec.received.weight - rec.loaded.weight),
+  };
+  const receivedZero = checkZeroDiscrepancy(rec.received.ctn, rec.received.cbm, rec.received.weight);
+  const remainingZero = checkZeroDiscrepancy(remaining.ctn, remaining.cbm, remaining.weight);
+  const zeroCheck = receivedZero.hasZeroException ? receivedZero : remainingZero;
+  const hasZeroSyncError = receivedZero.hasZeroException || remainingZero.hasZeroException;
+  if (!hasZeroSyncError) return null;
+  return {
+    ...rec,
+    availToLoad: remaining,
+    remaining,
+    diff: remaining,
+    category: zeroCheck.category || (remainingZero.hasZeroException ? 'PARTLY_LOADED_EXCEPTION' : 'FULLY_BALANCED'),
+    categoryLabel: zeroCheck.label || 'Balanced units',
+    hasMathMismatch: false,
+    hasZeroSyncError,
+    isZeroSyncError: hasZeroSyncError,
+    hasShortage: false,
+    hasOverload: false,
+    paramErrors: {
+      ctn: receivedZero.hasZeroException || remainingZero.hasZeroException,
+      cbm: receivedZero.hasZeroException || remainingZero.hasZeroException,
+      weight: receivedZero.hasZeroException || remainingZero.hasZeroException,
+    },
+    zeroExceptionDetails: hasZeroSyncError ? {
+      side: receivedZero.hasZeroException && remainingZero.hasZeroException ? 'BOTH' : receivedZero.hasZeroException ? 'WAREHOUSE' : 'LOADING_PLAN',
+      type: zeroCheck.type || 'ZERO_WEIGHT',
+      label: zeroCheck.label || 'Zero-unit mismatch',
+      description: zeroCheck.detail || 'One or more units are zero while another remains non-zero.',
+    } : undefined,
+  };
+}
+
+function legacyEvaluateReceiptException(rec: {
+  received: { ctn: number; cbm: number; weight: number };
+  loaded: { ctn: number; cbm: number; weight: number };
   availToLoad: { ctn: number; cbm: number; weight: number };
 }) {
   const { received, loaded, availToLoad } = rec;
@@ -406,6 +532,50 @@ export function auditReceiptRecord(record: any) {
 }
 
 export function evaluateBalanceException(
+  received: { ctn: number | string | undefined; cbm: number | string | undefined; weight: number | string | undefined },
+  loaded: { ctn: number | string | undefined; cbm: number | string | undefined; weight: number | string | undefined },
+  _remaining?: { ctn: number | string | undefined; cbm: number | string | undefined; weight: number | string | undefined }
+): IBalanceExceptionEvaluation {
+  const receivedMetrics = {
+    ctn: parseMetricNumber(received.ctn), cbm: parseMetricNumber(received.cbm), weight: parseMetricNumber(received.weight),
+  };
+  const loadedMetrics = {
+    ctn: parseMetricNumber(loaded.ctn), cbm: parseMetricNumber(loaded.cbm), weight: parseMetricNumber(loaded.weight),
+  };
+  const remaining = {
+    ctn: round3(receivedMetrics.ctn - loadedMetrics.ctn),
+    cbm: round3(receivedMetrics.cbm - loadedMetrics.cbm),
+    weight: round3(receivedMetrics.weight - loadedMetrics.weight),
+  };
+  const receivedZero = checkZeroDiscrepancy(receivedMetrics.ctn, receivedMetrics.cbm, receivedMetrics.weight);
+  const balanceZero = checkZeroDiscrepancy(remaining.ctn, remaining.cbm, remaining.weight);
+  const zeroCheck = receivedZero.hasZeroException ? receivedZero : balanceZero;
+  const hasZeroException = receivedZero.hasZeroException || balanceZero.hasZeroException;
+  const metric = (key: keyof typeof remaining): IBalanceMetric => ({
+    received: receivedMetrics[key], loaded: loadedMetrics[key], remaining: remaining[key], balance: remaining[key], isZero: isMetricZero(remaining[key]),
+  });
+  const allRemainingZero = isMetricZero(remaining.ctn) && isMetricZero(remaining.cbm) && isMetricZero(remaining.weight);
+  const category = zeroCheck.category || (allRemainingZero ? 'FULLY_BALANCED' : 'ALL_NON_ZERO_BALANCE');
+  const categoryLabel = hasZeroException ? (zeroCheck.label || 'Zero-unit mismatch') : allRemainingZero ? 'Fully Loaded' : 'Goods Available';
+  const summary = hasZeroException
+    ? zeroCheck.detail || 'One or more units are zero while another unit remains non-zero.'
+    : allRemainingZero ? 'All remaining units are zero; item is fully loaded.' : 'All remaining units are positive; item is available for loading.';
+  return {
+    ctn: metric('ctn'), cbm: metric('cbm'), weight: metric('weight'),
+    hasException: hasZeroException,
+    hasZeroException,
+    hasOverloadException: false,
+    hasShortage: false,
+    hasExcessOverload: false,
+    isFullyBalanced: !hasZeroException,
+    category,
+    categoryLabel,
+    categoryGroup: hasZeroException ? 'Zero Metric Discrepancy' : category,
+    summary,
+  };
+}
+
+function legacyEvaluateBalanceException(
   received: { ctn: number | string | undefined; cbm: number | string | undefined; weight: number | string | undefined },
   loaded: { ctn: number | string | undefined; cbm: number | string | undefined; weight: number | string | undefined },
   remaining: { ctn: number | string | undefined; cbm: number | string | undefined; weight: number | string | undefined }
