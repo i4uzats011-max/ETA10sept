@@ -377,6 +377,10 @@ export async function GET(req: NextRequest) {
     let overallReceivedWeight = 0;
     let overallBalanceWeight = 0;
     let scopedReceiptCount = 0;
+    let scopedPendingLoadingItems = 0;
+    let scopedLoadedWithoutReceiptItems = 0;
+    let scopedInvalidMetricItems = 0;
+    const scopedPartyKeys = new Set<string>();
     const globalCategoryCounts: Record<string, number> = {};
 
     const selectedContainerUpper = selectedContainer !== 'ALL' ? selectedContainer.toUpperCase().trim() : '';
@@ -462,6 +466,16 @@ export async function GET(req: NextRequest) {
 
       if (!matchesContainerFilter) continue;
       scopedReceiptCount += 1;
+      const partyKey = String(item.party || wh?.party || 'UNMARKED').trim().toUpperCase() || 'UNMARKED';
+      scopedPartyKeys.add(partyKey);
+      if ([remaining.ctn, remaining.cbm, remaining.weight].some((value) => value > 0.001)) scopedPendingLoadingItems += 1;
+      if (!wh) scopedLoadedWithoutReceiptItems += 1;
+      if (
+        receivedQty <= 0 || receivedCbm <= 0 || receivedWeight <= 0 ||
+        item.loadedQty < 0 || item.loadedCbm < 0 || item.loadedWeight < 0
+      ) {
+        scopedInvalidMetricItems += 1;
+      }
 
       overallReceivedCartons += evalResult.ctn.received;
       overallLoadedCartons += evalResult.ctn.loaded;
@@ -948,6 +962,11 @@ export async function GET(req: NextRequest) {
 
       baseData = {
         summary: {
+          totalParties: scopedPartyKeys.size,
+          totalItems: scopedReceiptCount,
+          totalPendingLoadingItems: scopedPendingLoadingItems,
+          loadedWithoutWarehouseReceiptItems: scopedLoadedWithoutReceiptItems,
+          invalidMetricItems: scopedInvalidMetricItems,
           totalContainers: containerDocs.length,
           containersWithMismatches: containerSummaries.filter((c) => c.mismatchCount > 0).length,
           totalMismatches: allEvaluatedItems.length,

@@ -696,6 +696,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
 
         {/* ─── 2. KPI METRIC SUMMARY CARDS ─── */}
         {activeTab === 'STANDARD' ? (
+        <>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-4 pt-4 border-t border-slate-700/80">
           {/* Card 1: Total Mismatches */}
           <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-3">
@@ -778,6 +779,24 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
             </div>
           </div>
         </div>
+        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-2 mt-2">
+          {[
+            ['Parties', summary.totalParties || 0, 'text-indigo-300'],
+            ['Items', summary.totalItems || 0, 'text-slate-200'],
+            ['Received CBM', Number(summary.overallReceivedCbm || 0).toFixed(3), 'text-emerald-300'],
+            ['Loaded CBM', Number(summary.overallLoadedCbm || 0).toFixed(3), 'text-purple-300'],
+            ['Balance CBM', Number(summary.netCbmDiff || 0).toFixed(3), 'text-amber-300'],
+            ['Pending Loading', summary.totalPendingLoadingItems || 0, 'text-orange-300'],
+            ['Exceptions', summary.totalMismatches || 0, 'text-rose-300'],
+            ['Invalid Metrics', summary.invalidMetricItems || 0, 'text-red-300'],
+          ].map(([label, value, color]) => (
+            <div key={String(label)} className="rounded-lg border border-slate-700 bg-slate-900/60 px-2.5 py-2">
+              <div className="text-[10px] uppercase tracking-wide text-slate-500">{label}</div>
+              <div className={`mt-0.5 text-sm font-black ${color}`}>{value}</div>
+            </div>
+          ))}
+        </div>
+        </>
         ) : (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-4 pt-4 border-t border-slate-700/80">
           <div className="bg-slate-800/80 border border-indigo-500/40 rounded-xl p-3">
