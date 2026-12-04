@@ -5,7 +5,7 @@ import Shipment from '@/models/Shipment';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
 import InventoryExceptionLog from '@/models/InventoryExceptionLog';
 import { isSalesPersonOrHeadAuthenticated, isStaffOrAdminAuthenticated } from '@/lib/auth';
-import { evaluateBalanceException, IBalanceExceptionEvaluation, resolveWarehouseActualMetrics } from '@/lib/exceptionReport';
+import { checkReceivedMetrics, evaluateBalanceException, IBalanceExceptionEvaluation, resolveWarehouseActualMetrics } from '@/lib/exceptionReport';
 import {
   createExceptionMlBaselineProvider,
   getExceptionMlModelState,
@@ -33,6 +33,7 @@ let exceptionBaseCache: {
     exceptionAudit: any;
     containerSummaries: any[];
     allEvaluatedItems: any[];
+    dataErrors: any[];
     allMlItems: any[];
     markaRankings: any[];
     containerMlRankings: any[];
@@ -334,6 +335,7 @@ export async function GET(req: NextRequest) {
 
     // 5. Evaluate discrepancies from actual received, loaded, and remaining metrics.
     const allEvaluatedItems: any[] = [];
+    const dataErrors: any[] = [];
     const allMlItems: any[] = [];
     const auditRecords: IExceptionAuditRecord[] = [];
     const inventoryExceptionLogOps: any[] = [];
@@ -396,6 +398,7 @@ export async function GET(req: NextRequest) {
       const receivedWeight = resolvedWh.weight;
 
       const receivedMetrics = { ctn: receivedQty, cbm: receivedCbm, weight: receivedWeight };
+      const receivedError = checkReceivedMetrics(receivedMetrics);
       const loadedMetrics = { ctn: item.loadedQty, cbm: item.loadedCbm, weight: item.loadedWeight };
       const availableMetrics = {
         ctn: Math.max(0, Number((receivedQty - item.loadedQty).toFixed(3))),
@@ -424,7 +427,7 @@ export async function GET(req: NextRequest) {
         loadedMetrics,
         reconciliation.availableToLoad
       );
-      if (evalResult.hasException) {
+      if (evalResult.hasException && !receivedError.hasError) {
         inventoryExceptionLogOps.push({
           updateOne: {
             filter: { recordKey: groupKey },
@@ -510,7 +513,7 @@ export async function GET(req: NextRequest) {
         cStats.loadedWeight = Number((cStats.loadedWeight + evalResult.weight.loaded).toFixed(2));
         cStats.balanceWeight = Number((cStats.balanceWeight + evalResult.weight.balance).toFixed(2));
 
-        if (evalResult.hasException) {
+        if (evalResult.hasException && !receivedError.hasError) {
           cStats.mismatchCount += 1;
           cStats.categories[evalResult.category] = (cStats.categories[evalResult.category] || 0) + 1;
         } else {
@@ -519,6 +522,25 @@ export async function GET(req: NextRequest) {
       }
 
       if (!matchesContainerFilter) continue;
+      if (receivedError.hasError) {
+        dataErrors.push({
+          id: groupKey,
+          receipt: item.receipt,
+          warehouse: item.warehouse || wh?.warehouse || 'RS-21',
+          party: item.party || wh?.party || 'General Party',
+          commodity: item.commodity || wh?.english || wh?.commodity || 'General Goods',
+          container: item.containers.length > 0 ? item.containers.join(', ') : 'NOT LOADED',
+          loadingDate: item.loadingDate || wh?.date || '',
+          received: receivedMetrics,
+          loaded: loadedMetrics,
+          remaining: availableMetrics,
+          zeroUnits: receivedError.zeroUnits,
+          errorType: 'INVALID_RECEIVED_METRICS',
+          errorLabel: receivedError.label,
+          errorMessage: receivedError.detail,
+          canMatchLoad: false,
+        });
+      }
       scopedReceiptCount += 1;
       const partyKey = String(item.party || wh?.party || 'UNMARKED').trim().toUpperCase() || 'UNMARKED';
       scopedPartyKeys.add(partyKey);
@@ -605,7 +627,7 @@ export async function GET(req: NextRequest) {
       if (item.party || wh?.party) mStat.partyNames.add(String(item.party || wh?.party).trim());
       if (item.warehouse) mStat.warehouses.add(item.warehouse);
 
-      if (evalResult.hasException || mlInsight.mlInjectedAnomaly) {
+      if ((evalResult.hasException && !receivedError.hasError) || mlInsight.mlInjectedAnomaly) {
         mStat.exceptionCount += 1;
         if (evalResult.hasZeroException) mStat.zeroExceptionCount += 1;
         if (mlInsight.mlTraceType === 'SUPPLIER_OVERCLAIM_SUSPECT') mStat.overclaimCount += 1;
@@ -628,7 +650,7 @@ export async function GET(req: NextRequest) {
         }
       }
 
-      if (!evalResult.hasException && !mlInsight.mlInjectedAnomaly) {
+      if (receivedError.hasError || (!evalResult.hasException && !mlInsight.mlInjectedAnomaly)) {
         continue;
       }
 
@@ -1004,7 +1026,7 @@ export async function GET(req: NextRequest) {
         tuneSchedule: 'Nightly 12:00 AM – 08:00 AM IST + Manual Developer Re-Tune',
       };
 
-      const matchedTotal = Math.max(0, scopedReceiptCount - allEvaluatedItems.length);
+      const matchedTotal = Math.max(0, scopedReceiptCount - allEvaluatedItems.length - dataErrors.length);
       const loadStatusCounts = {
         ALL: allEvaluatedItems.length,
         FULLY_LOADED: allEvaluatedItems.filter((item) => item.loadState === 'FULLY_LOADED').length,
@@ -1029,6 +1051,7 @@ export async function GET(req: NextRequest) {
           totalPendingLoadingItems: scopedPendingLoadingItems,
           loadedWithoutWarehouseReceiptItems: scopedLoadedWithoutReceiptItems,
           invalidMetricItems: scopedInvalidMetricItems,
+          dataErrorCount: dataErrors.length,
           totalContainers: containerDocs.length,
           containersWithMismatches: containerSummaries.filter((c) => c.mismatchCount > 0).length,
           totalMismatches: allEvaluatedItems.length,
@@ -1054,6 +1077,7 @@ export async function GET(req: NextRequest) {
         exceptionAudit,
         containerSummaries,
         allEvaluatedItems,
+        dataErrors,
         allMlItems,
         markaRankings,
         containerMlRankings,
@@ -1136,6 +1160,7 @@ export async function GET(req: NextRequest) {
       exceptionAudit: baseData.exceptionAudit,
       containerSummaries: baseData.containerSummaries,
       items: filteredItems,
+      dataErrors: baseData.dataErrors,
       mlItems: filteredMlItems,
       markaRankings: filteredMarkaRankings,
       containerMlRankings: filteredContainerMlRankings,

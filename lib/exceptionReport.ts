@@ -1,5 +1,5 @@
 import { parseMetricNumber } from './metricUtils.ts';
-import { reconcileInventoryItem } from './inventoryReconciliation';
+import { reconcileInventoryItem } from './inventoryReconciliation.ts';
 
 export type MetricStatus = 'MATCHED' | 'EXCESS' | 'SHORTAGE';
 
@@ -37,7 +37,8 @@ export type ExceptionCategory =
   | 'UNACCOUNTED_STOCK_POSITIVE_VARIANCE'
   | 'UNIT_RATIO_MISMATCH'
   | 'FULLY_LOADED'
-  | 'PARTLY_LOADED';
+  | 'PARTLY_LOADED'
+  | 'INVALID_RECEIVED_METRICS';
 
 export interface IExceptionMetricComparison {
   received: number;
@@ -450,6 +451,29 @@ const EPSILON = 0.001;
 const isZero = (value: number) => Math.abs(value) < EPSILON;
 const round3 = (value: number) => Number((Number(value) || 0).toFixed(3));
 
+/** Actual received values with any zero unit are data-entry errors. */
+export function checkReceivedMetrics(received: {
+  ctn: number | string | undefined;
+  cbm: number | string | undefined;
+  weight: number | string | undefined;
+}) {
+  const values = {
+    ctn: parseMetricNumber(received.ctn),
+    cbm: parseMetricNumber(received.cbm),
+    weight: parseMetricNumber(received.weight),
+  };
+  const zeroUnits = (Object.keys(values) as Array<keyof typeof values>).filter((unit) => isMetricZero(values[unit]));
+  const names = zeroUnits.map((unit) => unit.toUpperCase()).join(', ');
+  return {
+    hasError: zeroUnits.length > 0,
+    zeroUnits,
+    label: zeroUnits.length === 3 ? 'All received units are zero' : `Received ${names} is zero`,
+    detail: zeroUnits.length === 3
+      ? 'Actual received CTN, CBM, and Weight are all 0. Correct the receipt before matching it to a load quantity.'
+      : `Actual received ${names} is 0. Correct the receipt before matching it to a load quantity.`,
+  };
+}
+
 export function evaluateReceiptException(rec: {
   received: { ctn: number; cbm: number; weight: number };
   loaded: { ctn: number; cbm: number; weight: number };
@@ -467,19 +491,23 @@ export function evaluateReceiptException(rec: {
     loaded: rec.loaded,
     availableToLoad: rec.availToLoad || calculatedRemaining,
   });
-  if (!reconciliation.hasException) return null;
+  const receivedError = checkReceivedMetrics(rec.received);
+  const remainingZero = checkZeroDiscrepancy(reconciliation.availableToLoad.ctn, reconciliation.availableToLoad.cbm, reconciliation.availableToLoad.weight);
+  const hasLoadedCargo = Object.values(reconciliation.loaded).some((value) => value > EPSILON);
+  const hasRemainingZeroError = hasLoadedCargo && remainingZero.hasZeroException;
+  if (!reconciliation.hasException && !receivedError.hasError && !hasRemainingZeroError) return null;
   const varianceZero = checkZeroDiscrepancy(reconciliation.variance.ctn, reconciliation.variance.cbm, reconciliation.variance.weight);
-  const hasZeroSyncError = varianceZero.hasZeroException;
+  const hasZeroSyncError = varianceZero.hasZeroException || hasRemainingZeroError;
   return {
     ...rec,
     availToLoad: reconciliation.availableToLoad,
     remaining: reconciliation.availableToLoad,
     diff: reconciliation.variance,
-    category: reconciliation.exceptionType as ExceptionCategory,
-    categoryLabel: reconciliation.exceptionType,
+    category: receivedError.hasError ? 'INVALID_RECEIVED_METRICS' : reconciliation.exceptionType as ExceptionCategory,
+    categoryLabel: receivedError.hasError ? receivedError.label : reconciliation.exceptionType,
     hasMathMismatch: true,
-    hasZeroSyncError,
-    isZeroSyncError: hasZeroSyncError,
+    hasZeroSyncError: hasZeroSyncError || receivedError.hasError,
+    isZeroSyncError: hasZeroSyncError || receivedError.hasError,
     hasShortage: Object.values(reconciliation.variance).some((value) => value > EPSILON),
     hasOverload: Object.values(reconciliation.variance).some((value) => value < -EPSILON),
     paramErrors: {
@@ -487,11 +515,11 @@ export function evaluateReceiptException(rec: {
       cbm: Math.abs(reconciliation.variance.cbm) > EPSILON,
       weight: Math.abs(reconciliation.variance.weight) > EPSILON,
     },
-    zeroExceptionDetails: hasZeroSyncError ? {
+    zeroExceptionDetails: (hasZeroSyncError || receivedError.hasError) ? {
       side: 'LOADING_PLAN',
       type: varianceZero.type || 'ZERO_WEIGHT',
-      label: varianceZero.label || 'Variance differs across units',
-      description: varianceZero.detail || 'One or more units have a non-zero reconciliation variance.',
+      label: receivedError.hasError ? receivedError.label : hasRemainingZeroError ? remainingZero.label || 'Remaining units are inconsistent' : varianceZero.label || 'Variance differs across units',
+      description: receivedError.hasError ? receivedError.detail : hasRemainingZeroError ? remainingZero.detail || 'Remaining units are inconsistent.' : varianceZero.detail || 'One or more units have a non-zero reconciliation variance.',
     } : undefined,
   };
 }
@@ -563,11 +591,15 @@ export function evaluateBalanceException(
     loaded: loadedMetrics,
     availableToLoad: availableToLoad || calculatedRemaining,
   });
+  const receivedError = checkReceivedMetrics(receivedMetrics);
   const remaining = reconciliation.availableToLoad;
   const reconciliationDiff = reconciliation.variance;
   const hasMathMismatch = reconciliation.hasException;
   const zeroCheck = checkZeroDiscrepancy(reconciliationDiff.ctn, reconciliationDiff.cbm, reconciliationDiff.weight);
-  const hasZeroException = hasMathMismatch && zeroCheck.hasZeroException;
+  const remainingZeroCheck = checkZeroDiscrepancy(remaining.ctn, remaining.cbm, remaining.weight);
+  const hasLoadedCargo = Object.values(loadedMetrics).some((value) => value > EPSILON);
+  const hasRemainingZeroException = hasLoadedCargo && remainingZeroCheck.hasZeroException;
+  const hasZeroException = (hasMathMismatch && zeroCheck.hasZeroException) || receivedError.hasError || hasRemainingZeroException;
   const hasNegativeVariance = Object.values(reconciliationDiff).some((value) => value < -EPSILON);
   const hasPositiveVariance = Object.values(reconciliationDiff).some((value) => value > EPSILON);
   const metric = (key: keyof typeof remaining): IBalanceMetric => ({
@@ -578,13 +610,22 @@ export function evaluateBalanceException(
     isZero: isMetricZero(remaining[key]),
   });
   const allRemainingZero = isMetricZero(remaining.ctn) && isMetricZero(remaining.cbm) && isMetricZero(remaining.weight);
-  const category = hasMathMismatch ? reconciliation.exceptionType as ExceptionCategory : allRemainingZero ? 'FULLY_BALANCED' : 'ALL_NON_ZERO_BALANCE';
+  const hasException = hasMathMismatch || receivedError.hasError || hasRemainingZeroException;
+  const category = receivedError.hasError
+    ? 'INVALID_RECEIVED_METRICS'
+    : hasMathMismatch ? reconciliation.exceptionType as ExceptionCategory : allRemainingZero ? 'FULLY_BALANCED' : 'ALL_NON_ZERO_BALANCE';
   const categoryLabel = hasZeroException ? (zeroCheck.label || 'Zero-unit mismatch') : hasMathMismatch ? 'Received − Loaded − Available mismatch' : allRemainingZero ? 'Fully Loaded' : 'Goods Available';
-  const summary = hasZeroException
+  const summary = receivedError.hasError
+    ? receivedError.detail
+    : hasRemainingZeroException
+    ? remainingZeroCheck.detail || 'One or more remaining units are zero while another remains non-zero.'
+    : hasZeroException
     ? zeroCheck.detail || 'One or more units are zero while another unit remains non-zero.'
     : hasMathMismatch ? `Received − loaded − available must be zero for every unit (CTN ${reconciliationDiff.ctn}, CBM ${reconciliationDiff.cbm}, Weight ${reconciliationDiff.weight}).`
     : allRemainingZero ? 'All remaining units are zero; item is fully loaded.' : 'All remaining units are positive; item is available for loading.';
-  const displayCategoryLabel = hasMathMismatch
+  const displayCategoryLabel = receivedError.hasError
+    ? receivedError.label
+    : hasMathMismatch
     ? ({
         OVERLOADED_NEGATIVE_BALANCE: 'Over-loaded / Negative Balance',
         UNACCOUNTED_STOCK_POSITIVE_VARIANCE: 'Unaccounted Stock / Positive Variance',
@@ -593,15 +634,15 @@ export function evaluateBalanceException(
     : categoryLabel;
   return {
     ctn: metric('ctn'), cbm: metric('cbm'), weight: metric('weight'),
-    hasException: hasMathMismatch,
+    hasException,
     hasZeroException,
     hasOverloadException: hasNegativeVariance,
     hasShortage: hasPositiveVariance,
     hasExcessOverload: hasNegativeVariance,
-    isFullyBalanced: !hasMathMismatch,
+    isFullyBalanced: !hasException,
     category,
     categoryLabel: displayCategoryLabel,
-    categoryGroup: hasMathMismatch ? 'Inventory Reconciliation' : category,
+    categoryGroup: receivedError.hasError ? 'Data Entry Errors' : hasMathMismatch ? 'Inventory Reconciliation' : category,
     summary,
   };
 }

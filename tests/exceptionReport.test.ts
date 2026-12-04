@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   checkZeroDiscrepancy,
+  checkReceivedMetrics,
   evaluateBalanceException,
   evaluateReceiptException,
   ZERO_TOLERANCE,
@@ -83,4 +84,19 @@ test('evaluateReceiptException returns only true zero-unit exceptions', () => {
   assert.ok(exception);
   assert.equal(exception.hasZeroSyncError, true);
   assert.equal(exception.remaining.ctn, 0);
+});
+
+test('received zero units are data-entry errors and stay separate from party matching', () => {
+  const error = checkReceivedMetrics({ ctn: 0, cbm: 0, weight: 0 });
+  assert.equal(error.hasError, true);
+  assert.deepEqual(error.zeroUnits, ['ctn', 'cbm', 'weight']);
+
+  const evaluation = evaluateBalanceException(
+    { ctn: 0, cbm: 0, weight: 0 },
+    { ctn: 0, cbm: 0, weight: 0 },
+    { ctn: 0, cbm: 0, weight: 0 },
+  );
+  assert.equal(evaluation.hasException, true);
+  assert.equal(evaluation.category, 'INVALID_RECEIVED_METRICS');
+  assert.match(evaluation.summary, /Correct the receipt/i);
 });

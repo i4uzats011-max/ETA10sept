@@ -1,4 +1,4 @@
-import { parseMetricNumber } from './metricUtils';
+import { parseMetricNumber } from './metricUtils.ts';
 
 export type InventoryUnitValues = { ctn?: number | string; cbm?: number | string; weight?: number | string };
 

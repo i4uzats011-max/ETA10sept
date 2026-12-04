@@ -79,6 +79,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
     exceptionAudit?: any;
     containerSummaries: any[];
     items: any[];
+    dataErrors: any[];
     mlItems?: any[];
     markaRankings?: any[];
     containerMlRankings?: any[];
@@ -125,6 +126,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
     },
     containerSummaries: [],
     items: [],
+    dataErrors: [],
     mlItems: [],
     markaRankings: [],
     containerMlRankings: [],
@@ -134,6 +136,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
 
   const [expandedContainerSummary, setExpandedContainerSummary] = useState(true);
   const [exportingExcel, setExportingExcel] = useState(false);
+  const [selectedDataErrorIds, setSelectedDataErrorIds] = useState<string[]>([]);
 
   // Container-wise Loading & Warehouse Balance Breakdown Modal
   const [breakdownItem, setBreakdownItem] = useState<any | null>(null);
@@ -386,13 +389,14 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
   }, [reportData.containerMlRankings, displayMlItems, searchQuery]);
 
   const summary = reportData.summary || {};
+  const dataErrors = reportData.dataErrors || [];
   const mlSummary = reportData.mlSummary || {};
   const mlModelMeta = reportData.mlModelMeta || {};
 
   // Export to Excel Handler
   const handleExportExcel = () => {
     const activeRows = activeTab === 'ML' ? displayMlItems : displayItems;
-    if (activeRows.length === 0) {
+    if (activeRows.length === 0 && dataErrors.length === 0) {
       alert('No data available to export in current view.');
       return;
     }
@@ -473,6 +477,27 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
       ws['!cols'] = colWidths;
 
       XLSX.utils.book_append_sheet(wb, ws, activeTab === 'ML' ? 'ML Exception Audit' : 'Exception Report');
+
+      if (dataErrors.length > 0) {
+        const errorRows = dataErrors.map((item: any, idx: number) => ({
+          'S.No': idx + 1,
+          'Receipt No': item.receipt,
+          'Party Name': item.party || '—',
+          'Warehouse': item.warehouse,
+          'Container / Load': item.container,
+          'Commodity': item.commodity,
+          'Actual CTN': item.received?.ctn ?? 0,
+          'Actual CBM': item.received?.cbm ?? 0,
+          'Actual Weight': item.received?.weight ?? 0,
+          'Loaded CTN': item.loaded?.ctn ?? 0,
+          'Loaded CBM': item.loaded?.cbm ?? 0,
+          'Loaded Weight': item.loaded?.weight ?? 0,
+          'Error': item.errorLabel,
+          'Correction Required': item.errorMessage,
+          'Can Match Load': 'NO',
+        }));
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(errorRows), 'Data Entry Errors');
+      }
 
       if (activeTab === 'ML' && displayMarkaRankings.length > 0) {
         const markaRows = displayMarkaRankings.map((m: any, idx: number) => ({
@@ -628,7 +653,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
             </button>
             <button
               onClick={handleExportExcel}
-              disabled={exportingExcel || (activeTab === 'ML' ? displayMlItems.length === 0 : displayItems.length === 0)}
+              disabled={exportingExcel || (activeTab === 'ML' ? displayMlItems.length === 0 && dataErrors.length === 0 : displayItems.length === 0 && dataErrors.length === 0)}
               className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition flex items-center space-x-1.5 shadow-md disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
@@ -861,6 +886,41 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
       </div>
 
       {/* ─── 2B. METRIC DEFINITIONS & HOW BALANCE EXCEPTION WORKS (STANDARD TAB) ─── */}
+      {dataErrors.length > 0 && (
+        <section aria-labelledby="data-entry-errors-heading" className="bg-rose-50 rounded-2xl border border-rose-200 shadow-md overflow-hidden">
+          <div className="px-4 py-3 bg-rose-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 id="data-entry-errors-heading" className="text-xs sm:text-sm font-bold tracking-wide">Data Entry Error Report</h2>
+              <p className="text-[11px] text-rose-100">Actual receipt CTN, CBM, or Weight is zero. These rows are excluded from the party exception report and cannot be matched to load quantity.</p>
+            </div>
+            <div className="flex items-center gap-2 text-xs font-mono">
+              <span>{dataErrors.length} errors</span>
+              <button type="button" onClick={() => setSelectedDataErrorIds(selectedDataErrorIds.length === dataErrors.length ? [] : dataErrors.map((item: any) => item.id))} className="rounded-lg border border-rose-300 px-2.5 py-1.5 font-bold hover:bg-rose-800">
+                {selectedDataErrorIds.length === dataErrors.length ? 'Clear selection' : 'Select all'}
+              </button>
+            </div>
+          </div>
+          <div className="overflow-x-auto max-h-[360px] overflow-y-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <caption className="sr-only">Receipt data entries with zero actual received units</caption>
+              <thead className="bg-rose-100 text-rose-900 sticky top-0 z-10 text-[11px] uppercase tracking-wider font-bold">
+                <tr><th scope="col" className="py-2 px-3">Select</th><th scope="col" className="py-2 px-3">Receipt</th><th scope="col" className="py-2 px-3">Party</th><th scope="col" className="py-2 px-3">Warehouse</th><th scope="col" className="py-2 px-3">Actual CTN / CBM / Weight</th><th scope="col" className="py-2 px-3">Loaded CTN / CBM / Weight</th><th scope="col" className="py-2 px-3">Error</th></tr>
+              </thead>
+              <tbody>
+                {dataErrors.map((item: any) => (
+                  <tr key={item.id} className="border-t border-rose-200 bg-white hover:bg-rose-50">
+                    <td className="py-2 px-3"><input type="checkbox" aria-label={`Select data error for receipt ${item.receipt}`} checked={selectedDataErrorIds.includes(item.id)} onChange={() => setSelectedDataErrorIds((current) => current.includes(item.id) ? current.filter((id) => id !== item.id) : [...current, item.id])} className="h-4 w-4 rounded border-rose-400 text-rose-700 focus:ring-rose-600" /></td>
+                    <td className="py-2 px-3 font-mono font-bold">{item.receipt}</td><td className="py-2 px-3">{item.party || '—'}</td><td className="py-2 px-3">{item.warehouse}</td>
+                    <td className="py-2 px-3 font-mono">{item.received?.ctn ?? 0} / {item.received?.cbm ?? 0} / {item.received?.weight ?? 0}</td><td className="py-2 px-3 font-mono">{item.loaded?.ctn ?? 0} / {item.loaded?.cbm ?? 0} / {item.loaded?.weight ?? 0}</td><td className="py-2 px-3 text-rose-800 font-semibold">{item.errorLabel}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="px-4 py-2 text-[11px] text-rose-900 border-t border-rose-200" aria-live="polite">{selectedDataErrorIds.length} error row(s) selected. Correct actual receipt values before load-unit matching.</div>
+        </section>
+      )}
+
       {activeTab === 'STANDARD' && (
       <>
       <div className="bg-gradient-to-r from-indigo-50/90 via-white to-slate-50 p-4 rounded-2xl border border-indigo-200/80 shadow-xs space-y-2.5">
