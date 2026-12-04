@@ -208,21 +208,29 @@ export async function POST(req: NextRequest) {
           .select('container isDelivered status deliveryDate')
           .lean();
 
-        if (containerDoc) {
-          const isContDelivered = Boolean(
-            containerDoc.isDelivered ||
-            (containerDoc.status && String(containerDoc.status).toLowerCase().includes('deliver')) ||
-            (containerDoc.deliveryDate && String(containerDoc.deliveryDate).trim())
-          );
-          if (!isContDelivered) {
-            errors.push({
-              receipt: rawReceipt,
-              container: containerDoc.container || cleanContCheck,
-              marka: mainMarka || subMarka || '',
-              error: `Container "${containerDoc.container || cleanContCheck}" must be marked as Delivered before creating bills for this container and marka.`,
-            });
-            continue;
-          }
+        if (!containerDoc) {
+          errors.push({
+            receipt: rawReceipt,
+            container: cleanContCheck,
+            marka: mainMarka || subMarka || '',
+            error: `Container "${cleanContCheck}" was not found. A valid container must be marked as Delivered before creating a bill.`,
+          });
+          continue;
+        }
+
+        const isContDelivered = Boolean(
+          containerDoc.isDelivered ||
+          (containerDoc.status && String(containerDoc.status).toLowerCase().includes('deliver')) ||
+          (containerDoc.deliveryDate && String(containerDoc.deliveryDate).trim())
+        );
+        if (!isContDelivered) {
+          errors.push({
+            receipt: rawReceipt,
+            container: containerDoc.container || cleanContCheck,
+            marka: mainMarka || subMarka || '',
+            error: `Container "${containerDoc.container || cleanContCheck}" must be marked as Delivered before creating bills for this container and marka.`,
+          });
+          continue;
         }
       }
       const commodity = item.commodity || (parsedItems[0]?.description) || (shipment as any)?.commodity || (shipment as any)?.english || 'Commercial Cargo';
