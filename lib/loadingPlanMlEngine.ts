@@ -3,6 +3,7 @@ import path from 'path';
 import Container from '@/models/Container';
 import Shipment from '@/models/Shipment';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
+import InventoryExceptionLog from '@/models/InventoryExceptionLog';
 import Warehouse from '@/models/Warehouse';
 import LoadingPlanPrediction, { IPredictedLoadingItem } from '@/models/LoadingPlanPrediction';
 import LoadingPlanModelState from '@/models/LoadingPlanModelState';
@@ -80,6 +81,8 @@ interface IEnrichedBalanceCandidate {
   itemCategory: string;
   riskLevel: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
   riskScore: number;
+  unitDriftScore: number;
+  packagingVarianceFlag: boolean;
   isRisky: boolean;
   requiresPartialLoad: boolean;
   recommendedMaxFractionPerContainer: number;
@@ -523,14 +526,28 @@ function assign3dSpatialPlacement(
  * Reconstructs historical warehouse items vs. loaded plans and updates LoadingPlanModelState.
  */
 export async function trainLoadingPlanModelInTs(): Promise<any> {
-  const [containers, shipments, receipts, confirmedPreds] = await Promise.all([
+  const [containers, shipments, receipts, confirmedPreds, exceptionLogs] = await Promise.all([
     Container.find({}).select('container warehouse loadingDate startDate planStatus shipmentCount totalQuantity createdAt').lean(),
     Shipment.find({}).select('container receipt warehouse date loadingDate party quantity originalTotalQuantity isSplit weight volume commodity english chinese type packaging mainMarka subMarka remarks notes isLabblerGoods goodsItems').lean(),
-    WarehouseReceipt.find({ quantity: { $gt: 0 } }).select('receipt warehouse warehouseEntry date party weight volume quantity loadedQuantity remainingQuantity commodity english chinese packaging mainMarka subMarka notes remarks salesRemarks salesStatus isLabblerGoods type items goodsItems').lean(),
+    WarehouseReceipt.find({ quantity: { $gt: 0 } }).select('receipt warehouse warehouseEntry date party weight volume quantity loadedQuantity remainingQuantity commodity english chinese packaging mainMarka subMarka notes remarks salesRemarks salesStatus isLabblerGoods type items goodsItems hasMismatch salesDiscrepancy').lean(),
     LoadingPlanPrediction.find({ feedbackMatch: { $ne: null } }).select('warehouseGroup items feedbackMatch').lean(),
+    InventoryExceptionLog.find({}).select('recordKey receipt sku party warehouse status exceptionType').lean(),
   ]);
 
   const shipsByCont = new Map<string, any[]>();
+  const receiptByTrainingKey = new Map<string, any>();
+  const unresolvedExceptionKeys = new Set((exceptionLogs as any[]).filter((log) => log.status === 'UNRESOLVED').map((log) => log.recordKey));
+  const unresolvedExceptionReceipts = new Set((exceptionLogs as any[]).filter((log) => log.status === 'UNRESOLVED').map((log) => String(log.receipt || '').trim().toUpperCase()));
+  const receiptTrainingKey = (receipt: any, warehouse: any) => `${resolveWarehouseGroup(String(warehouse || '').trim()).groupKey}___${String(receipt || '').trim().toUpperCase()}`;
+  for (const receipt of receipts as any[]) receiptByTrainingKey.set(receiptTrainingKey(receipt.receipt, receipt.warehouse), receipt);
+  const isUnresolvedInventoryException = (receipt: any, warehouse: any) => {
+    const reportKey = `${String(warehouse || '').trim().toLowerCase()}___${String(receipt || '').trim().toUpperCase()}`;
+    if (unresolvedExceptionKeys.has(reportKey) || unresolvedExceptionReceipts.has(String(receipt || '').trim().toUpperCase())) return true;
+    const wh = receiptByTrainingKey.get(receiptTrainingKey(receipt, warehouse));
+    if (!wh) return false;
+    const discrepancy = wh.salesDiscrepancy || {};
+    return discrepancy.status !== 'Approved' && (Boolean(wh.hasMismatch) || Boolean(discrepancy.hasDiscrepancy));
+  };
   for (const s of shipments as any[]) {
     const key = String(s.container || '').trim().toUpperCase();
     if (!key) continue;
@@ -569,7 +586,7 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
 
   for (const c of containers as any[]) {
     const cAlias = String(c.container || '').trim().toUpperCase();
-    const cShips = shipsByCont.get(cAlias) || [];
+    const cShips = (shipsByCont.get(cAlias) || []).filter((s) => !isUnresolvedInventoryException(s.receipt, s.warehouse || c.warehouse));
     if (cShips.length === 0) continue;
     const whGroup = resolveWarehouseGroup(c.warehouse || cShips[0].warehouse || '').groupKey;
     let cbm = 0;
@@ -663,15 +680,18 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
 
   // Incorporate ALL WarehouseReceipt goods details saved in warehouse so risk model & party velocity learn from full inventory
   for (const r of receipts as any[]) {
-    const rOrigQ = Number(r.quantity || 0);
-    const rOrigVol = parseMetricNumber(r.volume);
-    const rOrigWt = parseMetricNumber(r.weight);
+    if (isUnresolvedInventoryException(r.receipt, r.warehouse)) continue;
+    const approved = r.salesDiscrepancy?.status === 'Approved' ? r.salesDiscrepancy : null;
+    const rOrigQ = Number(approved?.actualCtn ?? r.quantity ?? 0);
+    const rOrigVol = parseMetricNumber(approved?.actualCbm ?? r.volume);
+    const rOrigWt = parseMetricNumber(approved?.actualWeight ?? r.weight);
     // Exclude inward entry errors where CTN, CBM, and Weight are ALL zero at receipt entry time
     if (rOrigQ <= 0 && rOrigVol <= 0 && rOrigWt <= 0) continue;
 
+    const rQty = Math.max(1, Number(rOrigQ || 1));
     const remQ = r.remainingQuantity !== undefined && r.remainingQuantity !== null
       ? Number(r.remainingQuantity)
-      : Math.max(0, Number(r.quantity || 0) - Number(r.loadedQuantity || 0));
+      : Math.max(0, rQty - Number(r.loadedQuantity || 0));
     const evalRes = evaluateItemCustomsRisk({
       commodity: r.commodity,
       english: r.english,
@@ -689,12 +709,11 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
       items: r.items,
       goodsItems: r.goodsItems,
       remainingQuantity: Math.max(1, remQ),
-      quantity: r.quantity,
+      quantity: rOrigQ,
     });
 
-    const rVol = parseMetricNumber(r.volume);
-    const rWt = parseMetricNumber(r.weight);
-    const rQty = Math.max(1, Number(r.quantity || 1));
+    const rVol = rOrigVol;
+    const rWt = rOrigWt;
     if (rVol > 0 && rWt > 0) {
       const d = rWt / Math.max(0.01, rVol);
       (catDensities[evalRes.itemCategory] ||= []).push(d);
@@ -727,11 +746,64 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
     return out;
   };
 
+  const driftBuckets = { bySku: {} as Record<string, { total: number; exceptions: number }>, byParty: {} as Record<string, { total: number; exceptions: number }>, byWarehouse: {} as Record<string, { total: number; exceptions: number }> };
+  const bumpDrift = (map: Record<string, { total: number; exceptions: number }>, key: string, flagged: boolean) => {
+    if (!key) return;
+    const bucket = map[key] || (map[key] = { total: 0, exceptions: 0 });
+    bucket.total += 1;
+    if (flagged) bucket.exceptions += 1;
+  };
+  const historicallyFlaggedReceipts = new Set((exceptionLogs as any[]).map((log) => String(log.receipt || '').trim().toUpperCase()));
+  for (const receipt of receipts as any[]) {
+    const flagged = historicallyFlaggedReceipts.has(String(receipt.receipt || '').trim().toUpperCase()) || Boolean(receipt.hasMismatch || receipt.salesDiscrepancy?.hasDiscrepancy);
+    bumpDrift(driftBuckets.bySku, String(receipt.english || receipt.commodity || '').trim().toUpperCase(), flagged);
+    bumpDrift(driftBuckets.byParty, String(receipt.party || '').trim().toUpperCase(), flagged);
+    bumpDrift(driftBuckets.byWarehouse, canonicalizeMlWarehouseName(receipt.warehouse || 'UNKNOWN').toUpperCase(), flagged);
+  }
+  const scoreBuckets = (source: Record<string, { total: number; exceptions: number }>) => Object.fromEntries(
+    Object.entries(source).map(([key, value]) => [key, {
+      rate: Number((value.exceptions / Math.max(1, value.total)).toFixed(4)),
+      sampleCount: value.total,
+      exceptionCount: value.exceptions,
+    }])
+  );
+  const unitDriftRisk = {
+    bySku: scoreBuckets(driftBuckets.bySku),
+    byParty: scoreBuckets(driftBuckets.byParty),
+    byWarehouse: scoreBuckets(driftBuckets.byWarehouse),
+  };
+
   const jsonFallback = loadTrainedJsonFallback();
   const existing = await LoadingPlanModelState.findOne({ modelKey: 'primary_loading_plan_model' }).lean() as any;
 
   const avgCbm = validContCount > 0 ? Math.round((cbmSum / validContCount) * 100) / 100 : 67.7;
   const avgPayload = validContCount > 0 ? Math.round(wtSum / validContCount) : 18500;
+  const trainedFeatureWeights = jsonFallback?.featureWeights || {
+    ...(existing?.featureWeights || {}),
+    classifierFeatureImportances: existing?.featureWeights?.classifierFeatureImportances || {
+      fifo_age_days: 0.28,
+      avail_cbm: 0.18,
+      density_kg_per_cbm: 0.14,
+      risk_score: 0.12,
+    },
+    splitRegressorImportances: existing?.featureWeights?.splitRegressorImportances || {
+      avail_qty: 0.25,
+      avail_cbm: 0.22,
+      risk_score: 0.18,
+      density_kg_per_cbm: 0.15,
+    },
+    logisticCoefficients: existing?.featureWeights?.logisticCoefficients || {
+      fifo_age_days: 0.45,
+      risk_score: -0.25,
+      is_already_partial: 0.35,
+    },
+    logisticIntercept: existing?.featureWeights?.logisticIntercept ?? 0.1,
+    typeLoadRates: formatRates(typeStats, 1),
+    categoryLoadRates: formatRates(catStats, 1),
+    warehouseLoadRates: formatRates(whStats, 1),
+    markaLoadRates: formatRates(markaStats, 2),
+    partyLoadRates: formatRates(partyStats, 1),
+  };
 
   const payload = {
     modelKey: 'primary_loading_plan_model',
@@ -835,31 +907,9 @@ export async function trainLoadingPlanModelInTs(): Promise<any> {
         return out;
       })(),
     },
-    featureWeights: jsonFallback?.featureWeights || {
-      ...(existing?.featureWeights || {}),
-      classifierFeatureImportances: existing?.featureWeights?.classifierFeatureImportances || {
-        fifo_age_days: 0.28,
-        avail_cbm: 0.18,
-        density_kg_per_cbm: 0.14,
-        risk_score: 0.12,
-      },
-      splitRegressorImportances: existing?.featureWeights?.splitRegressorImportances || {
-        avail_qty: 0.25,
-        avail_cbm: 0.22,
-        risk_score: 0.18,
-        density_kg_per_cbm: 0.15,
-      },
-      logisticCoefficients: existing?.featureWeights?.logisticCoefficients || {
-        fifo_age_days: 0.45,
-        risk_score: -0.25,
-        is_already_partial: 0.35,
-      },
-      logisticIntercept: existing?.featureWeights?.logisticIntercept ?? 0.1,
-      typeLoadRates: formatRates(typeStats, 1),
-      categoryLoadRates: formatRates(catStats, 1),
-      warehouseLoadRates: formatRates(whStats, 1),
-      markaLoadRates: formatRates(markaStats, 2),
-      partyLoadRates: formatRates(partyStats, 1),
+    featureWeights: {
+      ...trainedFeatureWeights,
+      unitDriftRisk,
     },
     anomalyDetection: {
       ...(existing?.anomalyDetection || {}),
@@ -949,7 +999,7 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
   newsVector: ITfLiveNewsVector;
   lastContainersSummary: Array<{ container: string; warehouseGroup: string; loadingDate: string; cbm: number; payloadKg: number }>;
 }> {
-  let [warehousesDocs, rawReceipts, recentContainers, recentNews, aiBisCacheDocs] = await Promise.all([
+  let [warehousesDocs, rawReceipts, recentContainers, recentNews, aiBisCacheDocs, unresolvedExceptionLogs] = await Promise.all([
     Warehouse.find({}).select('name city').lean(),
     WarehouseReceipt.find({
       quantity: { $gt: 0 },
@@ -968,7 +1018,9 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
     Container.find({}).sort({ loadingDate: -1, createdAt: -1 }).limit(8).select('container warehouse loadingDate startDate shipmentCount totalQuantity').lean(),
     TradeNewsModel.find({}).sort({ publishedAt: -1 }).limit(12).select('title description createdAt publishedAt').lean(),
     AiCommodityBisCache.find({}).lean().catch(() => []),
+    InventoryExceptionLog.find({ status: 'UNRESOLVED' }).select('receipt warehouse recordKey').lean(),
   ]);
+  const unresolvedExceptionReceipts = new Set((unresolvedExceptionLogs as any[]).map((log) => String(log.receipt || '').trim().toUpperCase()));
   const aiBisMap = new Map<string, any>();
   for (const ab of aiBisCacheDocs as any[]) {
     if (ab?.commodityKey) aiBisMap.set(String(ab.commodityKey).trim().toUpperCase(), ab);
@@ -1080,6 +1132,7 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
   const catRates = fw.categoryLoadRates || {};
   const markaRates = fw.markaLoadRates || {};
   const partyRates = fw.partyLoadRates || {};
+  const unitDriftRisk = fw.unitDriftRisk || {};
   const itemLoadBias = cal.itemLoadBias || {};
   const itemSplitOverride = cal.itemSplitRatioOverride || {};
   const markaLoadBias = cal.markaLoadBias || {};
@@ -1093,6 +1146,9 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
   const enriched: IEnrichedBalanceCandidate[] = [];
 
   for (const r of rawReceipts as any[]) {
+    const exceptionFeedback = r.salesDiscrepancy || {};
+    if (unresolvedExceptionReceipts.has(String(r.receipt || '').trim().toUpperCase())) continue;
+    if (exceptionFeedback.status !== 'Approved' && (r.hasMismatch || exceptionFeedback.hasDiscrepancy)) continue;
     // Exclude inward receipt entry errors where Carton, CBM, and Weight are all zero at entry
     const origEntryQ = Number(r.quantity || 0);
     const origEntryVol = parseMetricNumber(r.volume);
@@ -1145,6 +1201,18 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
     const fifoAgeDays = Math.max(0, Math.min(365, Math.round((nowMs - dateInfo.ms) / 86400000)));
 
     const recKey = String(r.receipt || '').trim().toUpperCase();
+    const driftScoreFor = (map: Record<string, any>, key: string) => {
+      const stats = map?.[key];
+      const sampleCount = Number(stats?.sampleCount || 0);
+      const rate = Number(stats?.rate || 0);
+      return sampleCount >= 3 ? rate : rate * (sampleCount / 3);
+    };
+    const unitDriftScore = Math.max(
+      driftScoreFor(unitDriftRisk.bySku, String(r.english || r.commodity || '').trim().toUpperCase()),
+      driftScoreFor(unitDriftRisk.byParty, String(r.party || '').trim().toUpperCase()),
+      driftScoreFor(unitDriftRisk.byWarehouse, rWh.toUpperCase())
+    );
+    const packagingVarianceFlag = unitDriftScore >= 0.25;
     const isSalesHeadManual =
       Boolean(r.salesRemarksLockedBySalesHead) ||
       Boolean(r.salesRemarks && r.salesRemarksUpdatedBy && r.salesRemarksUpdatedBy !== 'auto_ml_customs' && !/^Risk:\s*\d+%/i.test(String(r.salesRemarks)));
@@ -1222,6 +1290,16 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
       customs.isRisky = customs.riskLevel === 'CRITICAL' || customs.riskLevel === 'HIGH' || customs.cargoType !== 'normal' || effectiveAiBisReq;
     }
 
+    if (packagingVarianceFlag) {
+      const driftBuffer = Math.min(0.2, unitDriftScore * 0.25);
+      customs.riskScore = Math.min(95, Math.round(customs.riskScore + unitDriftScore * 18));
+      customs.riskLevel = customs.riskScore >= 80 ? 'CRITICAL' : customs.riskScore >= 60 ? 'HIGH' : customs.riskScore >= 35 ? 'MEDIUM' : 'LOW';
+      customs.isRisky = true;
+      customs.requiresPartialLoad = true;
+      customs.recommendedMaxFractionPerContainer = Math.min(customs.recommendedMaxFractionPerContainer, 1 - driftBuffer);
+      customs.riskReasons.push(`Historical unit-drift risk ${Math.round(unitDriftScore * 100)}%; loading buffer applied`);
+    }
+
     // ML probability scoring using trained coefficients + historical rates + party velocity + feedback calibration + Sales Head manual remark weights + AI movement flags
     const tRate = typeRates[customs.cargoType]?.loadRate ?? 0.65;
     const cRate = catRates[customs.itemCategory]?.loadRate ?? 0.65;
@@ -1257,6 +1335,7 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
       (customerVelocityScore - 0.5) * 0.55 +
       (bal.isPartiallyLoaded ? 0.45 : 0) -
       (customs.riskScore / 100) * 0.55 +
+      unitDriftScore * -0.6 +
       fbItemBias +
       fbMarkaBias +
       fbCatBias +
@@ -1349,6 +1428,8 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
       itemCategory: customs.itemCategory,
       riskLevel: customs.riskLevel,
       riskScore: Math.min(100, Math.round(customs.riskScore + (nlpRes.highRiskProb > 0.65 ? 6 : 0))),
+      unitDriftScore,
+      packagingVarianceFlag,
       isRisky: customs.isRisky || nlpRes.predictedClass === 'HIGH_CUSTOMS_RISK',
       requiresPartialLoad: customs.requiresPartialLoad,
       recommendedMaxFractionPerContainer: customs.recommendedMaxFractionPerContainer,
@@ -1401,7 +1482,7 @@ export async function buildEnrichedUnloadedStock(modelState: any): Promise<{
       nlpHighRiskProb: it.nlpPredictedRiskClass === 'HIGH_CUSTOMS_RISK' ? it.nlpRiskConfidence : it.nlpPredictedRiskClass === 'MEDIUM_BIS_RMS' ? it.nlpRiskConfidence * 0.55 : 0.1,
       isLabblerGoods: it.isLabblerGoods,
       hasCustomsRuleFlag: it.riskScore >= 60 || it.cargoType !== 'normal',
-      anomalyScore: it.anomalyScore,
+      anomalyScore: Math.max(it.anomalyScore, it.unitDriftScore * 100),
       gnnFloorAffinity: it.stackingZone === 'FLOOR_HEAVY' || it.stackingZone === 'LOWER_DENSE' ? 1 : 0.4,
     }));
     const tfScores = scoreItemsWithTensorFlow(tfInputs, newsVector, modelState?.tfModelWeights);
@@ -1482,7 +1563,7 @@ export async function trainAndPersistTfModel(): Promise<any> {
         nlpHighRiskProb: it.nlpPredictedRiskClass === 'HIGH_CUSTOMS_RISK' ? it.nlpRiskConfidence : 0.2,
         isLabblerGoods: it.isLabblerGoods,
         hasCustomsRuleFlag: it.riskScore >= 60 || it.cargoType !== 'normal',
-        anomalyScore: it.anomalyScore,
+        anomalyScore: Math.max(it.anomalyScore, it.unitDriftScore * 100),
         gnnFloorAffinity: it.stackingZone === 'FLOOR_HEAVY' || it.stackingZone === 'LOWER_DENSE' ? 1 : 0.4,
       },
       news: newsVector,
@@ -1861,8 +1942,10 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
             }
 
             // Rule B: Container physical CBM & Weight limits
-            const maxQtyByCbm = Math.floor(remCbmSpace / Math.max(0.001, cand.cbmPerCtn));
-            const maxQtyByWt = Math.floor(remPayloadSpace / Math.max(0.1, cand.wtPerCtn));
+            const cbmSafetyFactor = 1 + Math.min(0.15, cand.unitDriftScore * 0.15);
+            const weightSafetyFactor = 1 + Math.min(0.15, cand.unitDriftScore * 0.15);
+            const maxQtyByCbm = Math.floor(remCbmSpace / Math.max(0.001, cand.cbmPerCtn * cbmSafetyFactor));
+            const maxQtyByWt = Math.floor(remPayloadSpace / Math.max(0.1, cand.wtPerCtn * weightSafetyFactor));
             const fitQty = Math.min(allowedQty, maxQtyByCbm, maxQtyByWt);
 
             if (fitQty <= 0) {
@@ -2059,6 +2142,8 @@ export async function predictNewLoadingPlans(options: IPredictLoadingPlanOptions
             cargoType: bestItem.cargoType,
             riskLevel: bestItem.riskLevel,
             riskScore: bestItem.riskScore,
+            unitDriftScore: bestItem.unitDriftScore,
+            packagingVarianceFlag: bestItem.packagingVarianceFlag,
             indiaCustomsRule: bestItem.indiaCustomsRule,
             chinaCustomsRule: bestItem.chinaCustomsRule,
             availableQty: origAvailQty,

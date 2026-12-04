@@ -1,14 +1,35 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { connectToDatabase } from '@/lib/mongodb';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
+import InventoryExceptionLog from '@/models/InventoryExceptionLog';
 import Shipment from '@/models/Shipment';
 import Container from '@/models/Container';
 import { isSalesHeadAuthenticated, getAuthenticatedUser } from '@/lib/auth';
 import { recordEditLog } from '@/lib/auditLog';
 import { parseMetricNumber } from '@/lib/metricUtils';
-import { checkZeroDiscrepancy } from '@/lib/exceptionReport';
 
 export const dynamic = 'force-dynamic';
+
+function markResolvedIfReconciled(whDoc: any, currentUser: any, notes: string | undefined, now: Date) {
+  const received = { ctn: Number(whDoc.quantity || 0), cbm: parseMetricNumber(whDoc.volume), weight: parseMetricNumber(whDoc.weight) };
+  const loaded = { ctn: Number(whDoc.loadedQuantity || 0), cbm: parseMetricNumber(whDoc.loadedVolume), weight: parseMetricNumber(whDoc.loadedWeight) };
+  const available = { ctn: Number(whDoc.remainingQuantity || 0), cbm: parseMetricNumber(whDoc.remainingVolume), weight: parseMetricNumber(whDoc.remainingWeight) };
+  const reconciled = (['ctn', 'cbm', 'weight'] as const).every((unit) => Math.abs(received[unit] - loaded[unit] - available[unit]) <= 0.001);
+  if (!reconciled) return false;
+  const previous = whDoc.salesDiscrepancy?.toObject?.() || whDoc.salesDiscrepancy || {};
+  whDoc.salesDiscrepancy = {
+    ...previous,
+    hasDiscrepancy: true,
+    actualCtn: received.ctn,
+    actualCbm: received.cbm,
+    actualWeight: received.weight,
+    status: 'Approved',
+    adminNotes: notes || 'Inventory exception corrected and reconciled to zero.',
+    resolvedAt: now,
+    resolvedBy: currentUser?.username || 'sales-head',
+  };
+  return true;
+}
 
 /**
  * POST /api/sales/exception-report/correct
@@ -64,17 +85,6 @@ export async function POST(req: NextRequest) {
     const parsedCbm = Math.max(0, parseMetricNumber(cbm));
     const parsedWeight = Math.max(0, parseMetricNumber(weight));
 
-    // Enforce Zero-Discrepancy Rule on the updated values
-    const zeroCheck = checkZeroDiscrepancy(parsedQty, parsedCbm, parsedWeight);
-    if (zeroCheck.hasZeroException) {
-      return NextResponse.json(
-        {
-          error: `Invalid Entry: ${zeroCheck.detail} — Any mix of zero and non-zero values in CTN, CBM, or Weight is a data exception. Please correct all three fields before saving.`,
-        },
-        { status: 400 }
-      );
-    }
-
     const now = new Date();
 
     if (target === 'WAREHOUSE') {
@@ -112,7 +122,7 @@ export async function POST(req: NextRequest) {
       whDoc.remainingVolume = String(Math.max(0, Number((parsedCbm - loadedCbm).toFixed(3))));
 
       const loadedWeight = parseMetricNumber(whDoc.loadedWeight);
-      whDoc.remainingWeight = String(Math.max(0, Number((parsedWeight - loadedWeight).toFixed(2))));
+      whDoc.remainingWeight = String(Math.max(0, Number((parsedWeight - loadedWeight).toFixed(3))));
 
       if (parsedQty > 0 && parsedQty === loadedQty) {
         whDoc.status = 'Fully Loaded';
@@ -128,7 +138,14 @@ export async function POST(req: NextRequest) {
         whDoc.salesRemarksUpdatedBy = currentUser.username;
       }
 
+      const exceptionResolved = markResolvedIfReconciled(whDoc, currentUser, notes, now);
       await whDoc.save();
+      if (exceptionResolved) {
+        await InventoryExceptionLog.updateMany(
+          { receipt: whDoc.receipt, warehouse: { $in: [whDoc.warehouse, warehouse].filter(Boolean) } },
+          { $set: { status: 'RESOLVED', resolvedAt: now, resolvedBy: currentUser.username, resolutionMethod: 'WAREHOUSE_ADJUSTMENT', resolutionNotes: notes || '' } }
+        );
+      }
 
       // Log in audit trail
       await recordEditLog(req, {
@@ -148,7 +165,9 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({
         success: true,
-        message: `Warehouse entry for Receipt ${cleanReceipt} successfully updated!`,
+        message: exceptionResolved
+          ? `Warehouse entry for Receipt ${cleanReceipt} updated and reconciled; exception feedback recorded for ML.`
+          : `Warehouse entry for Receipt ${cleanReceipt} updated, but variance remains unresolved.`,
         data: {
           receipt: whDoc.receipt,
           quantity: whDoc.quantity,
@@ -196,12 +215,15 @@ export async function POST(req: NextRequest) {
       await targetShipment.save();
 
       // Recalculate cumulative loaded metrics on WarehouseReceipt
-      const allShipmentsForReceipt = await Shipment.find({
+      const receiptShipmentsQuery: Record<string, any> = {
         $or: [
           { receipt: new RegExp(`^${cleanReceipt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
           { receiptNumber: new RegExp(`^${cleanReceipt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
         ],
-      }).lean();
+      };
+      const allocationWarehouse = String(targetShipment.warehouse || warehouse || '').trim();
+      if (allocationWarehouse) receiptShipmentsQuery.warehouse = new RegExp(`^${allocationWarehouse.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+      const allShipmentsForReceipt = await Shipment.find(receiptShipmentsQuery).lean();
 
       let totalLoadedQty = 0;
       let totalLoadedCbm = 0;
@@ -210,12 +232,14 @@ export async function POST(req: NextRequest) {
       for (const sh of allShipmentsForReceipt) {
         totalLoadedQty += parseInt(String(sh.quantity || 0), 10) || 0;
         totalLoadedCbm = Number((totalLoadedCbm + parseMetricNumber(sh.volume)).toFixed(3));
-        totalLoadedWeight = Number((totalLoadedWeight + parseMetricNumber(sh.weight)).toFixed(2));
+        totalLoadedWeight = Number((totalLoadedWeight + parseMetricNumber(sh.weight)).toFixed(3));
       }
 
-      const whDoc = await WarehouseReceipt.findOne({
+      const warehouseReceiptQuery: Record<string, any> = {
         receipt: new RegExp(`^${cleanReceipt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'),
-      });
+      };
+      if (allocationWarehouse) warehouseReceiptQuery.warehouse = new RegExp(`^${allocationWarehouse.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+      const whDoc = await WarehouseReceipt.findOne(warehouseReceiptQuery);
 
       if (whDoc) {
         whDoc.loadedQuantity = totalLoadedQty;
@@ -225,7 +249,7 @@ export async function POST(req: NextRequest) {
         const whCbm = parseMetricNumber(whDoc.volume);
         whDoc.remainingVolume = String(Math.max(0, Number((whCbm - totalLoadedCbm).toFixed(3))));
         const whWeight = parseMetricNumber(whDoc.weight);
-        whDoc.remainingWeight = String(Math.max(0, Number((whWeight - totalLoadedWeight).toFixed(2))));
+        whDoc.remainingWeight = String(Math.max(0, Number((whWeight - totalLoadedWeight).toFixed(3))));
 
         if (whDoc.quantity > 0 && whDoc.quantity === totalLoadedQty) {
           whDoc.status = 'Fully Loaded';
@@ -233,7 +257,14 @@ export async function POST(req: NextRequest) {
           whDoc.status = 'Partially Loaded';
         }
 
+        const exceptionResolved = markResolvedIfReconciled(whDoc, currentUser, notes, now);
         await whDoc.save();
+        if (exceptionResolved) {
+          await InventoryExceptionLog.updateMany(
+            { receipt: whDoc.receipt, warehouse: { $in: [whDoc.warehouse, warehouse].filter(Boolean) } },
+            { $set: { status: 'RESOLVED', resolvedAt: now, resolvedBy: currentUser.username, resolutionMethod: 'CONTAINER_LOAD_ADJUSTMENT', resolutionNotes: notes || '' } }
+          );
+        }
       }
 
       // Recalculate Container totals if container specified

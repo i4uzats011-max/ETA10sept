@@ -1260,7 +1260,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                         <span className="mx-1 text-slate-300">|</span>
                         <span className="text-indigo-600">ctn:</span> <strong className="text-indigo-900">{item.lCtn ?? item.loadedCartons}</strong>
                       </div>
-                      <div className="text-[10px] text-emerald-700">Remaining: {item.whRemaining?.qty ?? 0}</div>
+                      <div className="text-[10px] text-emerald-700">Available to load: {item.whRemaining?.qty ?? 0} CTN</div>
                       <div className="mt-0.5">
                         {renderBalanceBadge('Diff CTN', item.bCtn ?? item.cartonDiff, '', 0)}
                       </div>
@@ -1273,7 +1273,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                         <span className="mx-1 text-slate-300">|</span>
                         <span className="text-purple-600">lcbm:</span> <strong className="text-purple-900">{Number((item.lCbm ?? item.loadedCbm).toFixed(2))}</strong>
                       </div>
-                      <div className="text-[10px] text-emerald-700">Remaining: {Number(item.whRemaining?.cbm ?? 0).toFixed(3)}</div>
+                      <div className="text-[10px] text-emerald-700">Available to load: {Number(item.whRemaining?.cbm ?? 0).toFixed(3)} CBM</div>
                       <div className="mt-0.5">
                         {renderBalanceBadge('Diff CBM', item.bCbm ?? item.cbmDiff, '', 3)}
                       </div>
@@ -1286,7 +1286,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                         <span className="mx-1 text-slate-300">|</span>
                         <span className="text-teal-600">weight:</span> <strong className="text-teal-900">{Number((item.lWeight ?? item.loadedWeight).toFixed(1))}</strong>
                       </div>
-                      <div className="text-[10px] text-emerald-700">Remaining: {Number(item.whRemaining?.weight ?? 0).toFixed(2)}</div>
+                      <div className="text-[10px] text-emerald-700">Available to load: {Number(item.whRemaining?.weight ?? 0).toFixed(2)} kg</div>
                       <div className="mt-0.5">
                         {renderBalanceBadge('Diff WT', item.bWeight ?? item.weightDiff, 'kg', 2)}
                       </div>
@@ -1852,7 +1852,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                   Receipt Loading &amp; Warehouse Balance Breakdown — #{breakdownItem.receipt}
                 </h3>
                 <p className="text-[11px] text-slate-300">
-                  Marka: <strong className="text-amber-300">{breakdownItem.mainMarka || '—'}</strong> • Warehouse: <strong className="text-white">{breakdownItem.warehouse}</strong> • Party: {breakdownItem.party}
+                  Item: <strong className="text-white">{breakdownItem.commodity || breakdownItem.sku || '—'}</strong> • SKU: <strong className="text-white">{breakdownItem.sku || '—'}</strong> • Type: <strong className="text-rose-200">{breakdownItem.categoryLabel || '—'}</strong> • Marka: <strong className="text-amber-300">{breakdownItem.mainMarka || '—'}</strong> • Warehouse: <strong className="text-white">{breakdownItem.warehouse}</strong> • Party: {breakdownItem.party}
                 </p>
               </div>
               <button
@@ -1865,41 +1865,27 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
             </div>
 
             <div className="p-5 space-y-4 max-h-[80vh] overflow-y-auto text-xs">
-              {/* Actual received, loaded, and remaining values plus calculated discrepancy */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                  <div className="text-[10px] font-bold uppercase text-slate-500">1. Warehouse Entry (r)</div>
-                  <div className="mt-1 font-mono space-y-0.5 text-slate-900">
-                    <div>CTN: <strong>{breakdownItem.rCtn}</strong></div>
-                    <div>CBM: <strong>{Number(breakdownItem.rCbm).toFixed(3)} m³</strong></div>
-                    <div>Weight: <strong>{Number(breakdownItem.rWeight).toFixed(2)} kg</strong></div>
-                  </div>
-                </div>
-                <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200">
-                  <div className="text-[10px] font-bold uppercase text-indigo-700">2. Total Loaded (l)</div>
-                  <div className="mt-1 font-mono space-y-0.5 text-indigo-950">
-                    <div>CTN: <strong>{breakdownItem.lCtn}</strong></div>
-                    <div>CBM: <strong>{Number(breakdownItem.lCbm).toFixed(3)} m³</strong></div>
-                    <div>Weight: <strong>{Number(breakdownItem.lWeight).toFixed(2)} kg</strong></div>
-                  </div>
-                </div>
-                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200">
-                  <div className="text-[10px] font-bold uppercase text-amber-800">3. Remaining &amp; Discrepancy</div>
-                  <div className="mt-1 font-mono space-y-0.5 text-amber-950">
-                    <div>CTN: <strong>{breakdownItem.whRemaining?.qty ?? 0}</strong> remaining / {breakdownItem.bCtn} diff</div>
-                    <div>CBM: <strong>{Number(breakdownItem.whRemaining?.cbm ?? 0).toFixed(3)} m³</strong> remaining / {Number(breakdownItem.bCbm).toFixed(3)} diff</div>
-                    <div>Weight: <strong>{Number(breakdownItem.whRemaining?.weight ?? 0).toFixed(2)} kg</strong> remaining / {Number(breakdownItem.bWeight).toFixed(2)} diff</div>
-                  </div>
-                </div>
+              <div className="rounded-xl border border-slate-200 overflow-x-auto">
+                <table className="w-full min-w-[520px] text-left text-xs">
+                  <thead className="bg-slate-100 text-slate-600 uppercase text-[10px]">
+                    <tr><th scope="col" className="px-3 py-2">Reconciliation</th><th scope="col" className="px-3 py-2">CTN</th><th scope="col" className="px-3 py-2">CBM</th><th scope="col" className="px-3 py-2">Weight (kg)</th></tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 font-mono">
+                    <tr><th scope="row" className="px-3 py-2 text-slate-600 font-sans">Actual received (R)</th><td className="px-3 py-2">{breakdownItem.rCtn}</td><td className="px-3 py-2">{Number(breakdownItem.rCbm).toFixed(3)}</td><td className="px-3 py-2">{Number(breakdownItem.rWeight).toFixed(2)}</td></tr>
+                    <tr><th scope="row" className="px-3 py-2 text-slate-600 font-sans">Total loaded (L)</th><td className="px-3 py-2">{breakdownItem.lCtn}</td><td className="px-3 py-2">{Number(breakdownItem.lCbm).toFixed(3)}</td><td className="px-3 py-2">{Number(breakdownItem.lWeight).toFixed(2)}</td></tr>
+                    <tr className="bg-emerald-50"><th scope="row" className="px-3 py-2 text-emerald-800 font-sans">Available to load (R − L)</th><td className="px-3 py-2">{breakdownItem.whRemaining?.qty ?? 0}</td><td className="px-3 py-2">{Number(breakdownItem.whRemaining?.cbm ?? 0).toFixed(3)}</td><td className="px-3 py-2">{Number(breakdownItem.whRemaining?.weight ?? 0).toFixed(2)}</td></tr>
+                    <tr className="bg-amber-50"><th scope="row" className="px-3 py-2 text-amber-800 font-sans">Net variance (R − L − Available)</th><td className="px-3 py-2">{breakdownItem.bCtn}</td><td className="px-3 py-2">{Number(breakdownItem.bCbm).toFixed(3)}</td><td className="px-3 py-2">{Number(breakdownItem.bWeight).toFixed(2)}</td></tr>
+                  </tbody>
+                </table>
               </div>
 
               {/* Per-container loading plan table */}
               <div>
                 <div className="font-bold text-slate-800 mb-2 flex items-center justify-between">
-                  <span>Container-by-Container Loading Split ({breakdownItem.allocations?.length || 0} entries)</span>
+                  <span>Container-by-Container Loading Split ({breakdownItem.reconciliation?.containerBreakdown?.length || breakdownItem.allocations?.length || 0} entries)</span>
                   <span className="text-[11px] font-mono text-slate-500">Status: {breakdownItem.loadState || '—'}</span>
                 </div>
-                {Array.isArray(breakdownItem.allocations) && breakdownItem.allocations.length > 0 ? (
+                {((breakdownItem.reconciliation?.containerBreakdown?.length || 0) > 0 || (breakdownItem.allocations?.length || 0) > 0) ? (
                   <div className="border border-slate-200 rounded-xl overflow-hidden">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead className="bg-slate-100 text-slate-700 text-[10px] uppercase">
@@ -1913,7 +1899,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 font-mono">
-                        {breakdownItem.allocations.map((al: any, i: number) => (
+                        {(breakdownItem.reconciliation?.containerBreakdown?.length ? breakdownItem.reconciliation.containerBreakdown : breakdownItem.allocations || []).map((al: any, i: number) => (
                           <tr key={i} className="hover:bg-slate-50">
                             <td className="py-2 px-3 font-bold text-indigo-700">{al.container}</td>
                             <td className="py-2 px-3 text-slate-600">{al.containerNumber || '—'}</td>
@@ -1924,6 +1910,14 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                           </tr>
                         ))}
                       </tbody>
+                      <tfoot className="bg-indigo-50 border-t border-indigo-200 font-mono font-bold">
+                        <tr>
+                          <td className="py-2 px-3 text-indigo-800" colSpan={3}>Total loaded (sum of container rows)</td>
+                          <td className="py-2 px-3">{breakdownItem.reconciliation?.loaded?.ctn ?? breakdownItem.lCtn}</td>
+                          <td className="py-2 px-3">{Number(breakdownItem.reconciliation?.loaded?.cbm ?? breakdownItem.lCbm).toFixed(3)}</td>
+                          <td className="py-2 px-3">{Number(breakdownItem.reconciliation?.loaded?.weight ?? breakdownItem.lWeight).toFixed(2)}</td>
+                        </tr>
+                      </tfoot>
                     </table>
                   </div>
                 ) : (
@@ -2261,7 +2255,7 @@ export default function SalesExceptionReport({ currentUser }: SalesExceptionRepo
                 ) : (
                   <>
                     <Save className="w-3.5 h-3.5" />
-                    <span>Save & Alter Entry</span>
+                    <span>Save Correction &amp; Reconcile</span>
                   </>
                 )}
               </button>

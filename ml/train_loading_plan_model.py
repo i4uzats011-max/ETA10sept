@@ -299,6 +299,8 @@ def main():
                 "isLabblerGoods": 1,
                 "party": 1,
                 "uploadedAt": 1,
+                "hasMismatch": 1,
+                "salesDiscrepancy": 1,
             },
         )
     )
@@ -330,9 +332,12 @@ def main():
                 "type": 1,
                 "uploadedAt": 1,
                 "createdAt": 1,
+                "hasMismatch": 1,
+                "salesDiscrepancy": 1,
             },
         )
     )
+    exception_logs = list(db["inventoryexceptionlogs"].find({}, {"receipt": 1, "status": 1, "sku": 1, "party": 1, "warehouse": 1, "exceptionType": 1}))
     confirmed_preds = list(
         db["loadingplanpredictions"].find(
             {"feedbackMatch": {"$ne": None}},
@@ -369,6 +374,12 @@ def main():
     wr_by_key = {}
     wr_by_receipt = {}
     receipt_pool = []
+    unresolved_exception_receipts = {
+        str(log.get("receipt") or "").strip().upper()
+        for log in exception_logs
+        if log.get("status") == "UNRESOLVED"
+    }
+    historical_exception_receipts = {str(log.get("receipt") or "").strip().upper() for log in exception_logs}
     integrity_audit = {
         "missingReceiptDateRepaired": 0,
         "skippedPhantomReceipts": 0,
@@ -380,6 +391,10 @@ def main():
 
     for r in receipts:
         rec_no = str(r.get("receipt") or "").strip().upper()
+        discrepancy = r.get("salesDiscrepancy") or {}
+        if rec_no in unresolved_exception_receipts or (discrepancy.get("status") != "Approved" and (r.get("hasMismatch") or discrepancy.get("hasDiscrepancy"))):
+            unresolved_exception_receipts.add(rec_no)
+            continue
         wh_code = normalize_wh_code(r.get("warehouse"))
         wh_group = resolve_wh_group(wh_code)
         r_dt = parse_ymd(r.get("date"))
@@ -392,9 +407,10 @@ def main():
             integrity_audit["skippedPhantomReceipts"] += 1
             continue
 
-        raw_q = int(parse_num(r.get("quantity"), 0))
-        raw_wt = parse_num(r.get("weight"), 0.0)
-        raw_vol = parse_num(r.get("volume"), 0.0)
+        approved_actuals = discrepancy if discrepancy.get("status") == "Approved" else {}
+        raw_q = int(parse_num(approved_actuals.get("actualCtn", r.get("quantity")), 0))
+        raw_wt = parse_num(approved_actuals.get("actualWeight", r.get("weight")), 0.0)
+        raw_vol = parse_num(approved_actuals.get("actualCbm", r.get("volume")), 0.0)
         if raw_q <= 0 or raw_wt <= 0 or raw_vol <= 0:
             integrity_audit["repairedReceiptDims"] += 1
         qty = max(1, raw_q)
@@ -594,6 +610,8 @@ def main():
 
         for s in c_ships:
             rec_no = str(s.get("receipt") or "").strip().upper()
+            if rec_no in unresolved_exception_receipts:
+                continue
             rec_id = str(s.get("receiptId") or "")
             wr = wr_by_id.get(rec_id) or wr_by_key.get((wh_group, rec_no)) or wr_by_receipt.get(rec_no)
 
@@ -833,6 +851,8 @@ def main():
 
         for it in (cp.get("items") or []):
             rec_no = str(it.get("receipt") or "").upper()
+            if rec_no in unresolved_exception_receipts:
+                continue
             was_loaded = 0 if rec_no in extra_set else 1
             avail_q = max(1, int(it.get("availableQty") or 1))
             act_q = actual_split_map.get(rec_no, it.get("plannedQty") or avail_q)
@@ -900,6 +920,25 @@ def main():
     print(f"Data Integrity Audit Fixes: {json.dumps(integrity_audit)}", flush=True)
 
     df = pd.DataFrame(training_rows)
+    def historical_exception_rate(key_fn):
+        totals = {}
+        exception_counts = {}
+        for receipt_doc in receipts:
+            key = str(key_fn(receipt_doc) or "").strip().upper()
+            if not key:
+                continue
+            totals[key] = totals.get(key, 0) + 1
+            if str(receipt_doc.get("receipt") or "").strip().upper() in historical_exception_receipts:
+                exception_counts[key] = exception_counts.get(key, 0) + 1
+        return {key: exception_counts.get(key, 0) / max(1, count) for key, count in totals.items()}
+
+    party_drift_rate = historical_exception_rate(lambda r: r.get("party"))
+    warehouse_drift_rate = historical_exception_rate(lambda r: normalize_wh_code(r.get("warehouse")))
+    df["unit_drift_score"] = np.maximum(
+        df["party"].astype(str).str.upper().map(party_drift_rate).fillna(0.0),
+        df["wh_code"].astype(str).str.upper().map(warehouse_drift_rate).fillna(0.0),
+    )
+    df["packaging_variance_flag"] = (df["unit_drift_score"] >= 0.5).astype(int)
     print(f"Constructed {len(df)} historical warehouse-vs-plan training samples across 4 segments (loaded={int(df['was_loaded'].sum())}, deferred={int((1 - df['was_loaded']).sum())}).", flush=True)
 
     # Stationary Domain Physics & Scale-Invariant Queue Interactions (zero calendar memorization!)
@@ -928,7 +967,7 @@ def main():
 
     cat_cols = ["wh_group", "wh_code", "cargo_type", "item_category", "packaging"]
     num_cols = [
-        "risk_score", "is_labbler", "has_remarks", "fifo_age_days", "fifo_log_age",
+        "risk_score", "is_labbler", "has_remarks", "unit_drift_score", "packaging_variance_flag", "fifo_age_days", "fifo_log_age",
         "fifo_pct_pool", "fifo_vs_p25", "fifo_vs_med", "fifo_vs_p75", "fifo_ratio_max",
         "fifo_inv_rank", "is_top10_fifo", "days_since_last_c", "arrived_since_last_c",
         "pool_cnt", "pool_total_cbm", "pool_pressure_cbm", "cat_share_pool", "cbm_share_pool",
@@ -2008,6 +2047,30 @@ def main():
         for k in [1, 2, 3, 4]
     ]
 
+    def unit_drift_rates(key_fn):
+        buckets = {}
+        for receipt_doc in receipts:
+            key = str(key_fn(receipt_doc) or "").strip().upper()
+            if not key:
+                continue
+            bucket = buckets.setdefault(key, {"sampleCount": 0, "exceptionCount": 0})
+            bucket["sampleCount"] += 1
+            if str(receipt_doc.get("receipt") or "").strip().upper() in historical_exception_receipts:
+                bucket["exceptionCount"] += 1
+        return {
+            key: {
+                "rate": round(value["exceptionCount"] / max(1, value["sampleCount"]), 4),
+                **value,
+            }
+            for key, value in buckets.items()
+        }
+
+    unit_drift_risk = {
+        "bySku": unit_drift_rates(lambda r: r.get("english") or r.get("commodity")),
+        "byParty": unit_drift_rates(lambda r: r.get("party")),
+        "byWarehouse": unit_drift_rates(lambda r: normalize_wh_code(r.get("warehouse"))),
+    }
+
     model_summary = {
         "modelKey": "primary_loading_plan_model",
         "modelVersion": "lp-sklearn-rl-nlp-cluster-v3.0",
@@ -2085,6 +2148,7 @@ def main():
             "categoryLoadRates": summarize_bucket(cat_stats, 1),
             "warehouseLoadRates": summarize_bucket(wh_stats, 1),
             "markaLoadRates": summarize_bucket(marka_stats, 3),
+            "unitDriftRisk": unit_drift_risk,
         },
     }
 

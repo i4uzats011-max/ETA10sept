@@ -3,6 +3,7 @@ import { connectToDatabase } from '@/lib/mongodb';
 import Container from '@/models/Container';
 import Shipment from '@/models/Shipment';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
+import InventoryExceptionLog from '@/models/InventoryExceptionLog';
 import { isSalesPersonOrHeadAuthenticated, isStaffOrAdminAuthenticated } from '@/lib/auth';
 import { evaluateBalanceException, IBalanceExceptionEvaluation, resolveWarehouseActualMetrics } from '@/lib/exceptionReport';
 import {
@@ -15,6 +16,7 @@ import {
   extractCommodityCluster,
 } from '@/lib/exceptionReportMl';
 import { parseMetricNumber } from '@/lib/metricUtils';
+import { reconcileInventoryItem } from '@/lib/inventoryReconciliation';
 import { toCanonicalWarehouse } from '@/lib/chinaWarehouseClient';
 
 export const dynamic = 'force-dynamic';
@@ -334,6 +336,7 @@ export async function GET(req: NextRequest) {
     const allEvaluatedItems: any[] = [];
     const allMlItems: any[] = [];
     const auditRecords: IExceptionAuditRecord[] = [];
+    const inventoryExceptionLogOps: any[] = [];
     const markaStatsMap = new Map<string, {
       marka: string;
       subMarkas: Set<string>;
@@ -392,10 +395,62 @@ export async function GET(req: NextRequest) {
       const receivedCbm = resolvedWh.cbm;
       const receivedWeight = resolvedWh.weight;
 
+      const receivedMetrics = { ctn: receivedQty, cbm: receivedCbm, weight: receivedWeight };
+      const loadedMetrics = { ctn: item.loadedQty, cbm: item.loadedCbm, weight: item.loadedWeight };
+      const availableMetrics = {
+        ctn: Math.max(0, Number((receivedQty - item.loadedQty).toFixed(3))),
+        cbm: Math.max(0, Number((receivedCbm - item.loadedCbm).toFixed(3))),
+        weight: Math.max(0, Number((receivedWeight - item.loadedWeight).toFixed(3))),
+      };
+      const reconciliation = reconcileInventoryItem({
+        receipt: item.receipt,
+        itemName: item.commodity || wh?.english || wh?.commodity || '',
+        sku: wh?.sku || item.commodity || wh?.english || '',
+        warehouse: item.warehouse || wh?.warehouse || 'RS-21',
+        received: receivedMetrics,
+        loaded: loadedMetrics,
+        availableToLoad: availableMetrics,
+        containers: item.allocations.map((allocation) => ({
+          container: allocation.container,
+          containerNumber: allocation.containerNumber,
+          loadingDate: allocation.loadingDate,
+          ctn: allocation.qty,
+          cbm: allocation.cbm,
+          weight: allocation.weight,
+        })),
+      });
       const evalResult: IBalanceExceptionEvaluation = evaluateBalanceException(
-        { ctn: receivedQty, cbm: receivedCbm, weight: receivedWeight },
-        { ctn: item.loadedQty, cbm: item.loadedCbm, weight: item.loadedWeight }
+        receivedMetrics,
+        loadedMetrics,
+        reconciliation.availableToLoad
       );
+      if (evalResult.hasException) {
+        inventoryExceptionLogOps.push({
+          updateOne: {
+            filter: { recordKey: groupKey },
+            update: {
+              $set: {
+                receipt: item.receipt,
+                itemName: item.commodity || wh?.english || wh?.commodity || '',
+                sku: item.commodity || wh?.english || wh?.commodity || '',
+                warehouse: item.warehouse || wh?.warehouse || 'RS-21',
+                party: item.party || wh?.party || '',
+                exceptionType: evalResult.category,
+                received: receivedMetrics,
+                loaded: loadedMetrics,
+                availableToLoad: reconciliation.availableToLoad,
+                variance: reconciliation.variance,
+                containerBreakdown: reconciliation.containerBreakdown,
+                status: 'UNRESOLVED',
+                lastDetectedAt: new Date(),
+                resolvedAt: null,
+              },
+              $setOnInsert: { firstDetectedAt: new Date() },
+            },
+            upsert: true,
+          },
+        });
+      }
       const calculatedRemaining = {
         ctn: evalResult.ctn.remaining,
         cbm: evalResult.cbm.remaining,
@@ -594,6 +649,7 @@ export async function GET(req: NextRequest) {
         planStatus: cDoc?.planStatus || (cDoc?.containerNumber ? 'Finalized' : 'Planning'),
         receipt: item.receipt,
         warehouse: item.warehouse || wh?.warehouse || 'RS-21',
+        sku: wh?.sku || item.commodity || wh?.english || '',
         loadingDate: item.loadingDate || cDoc?.loadingDate || wh?.date || '',
         party: item.party || wh?.party || 'General Party',
         mainMarka: item.mainMarka || wh?.mainMarka || '—',
@@ -605,6 +661,7 @@ export async function GET(req: NextRequest) {
         loadState,
         allocations: item.allocations,
         whRemaining,
+        reconciliation,
         accountedTotal,
         whMetricSources: {
           ctn: resolvedWh.qtySource,
@@ -669,6 +726,11 @@ export async function GET(req: NextRequest) {
       allEvaluatedItems.push(builtItem);
     }
 
+      if (inventoryExceptionLogOps.length > 0) {
+        await InventoryExceptionLog.bulkWrite(inventoryExceptionLogOps, { ordered: false }).catch((logError) => {
+          console.error('[Sales Exception Report] Failed to persist inventory exception feedback:', logError);
+        });
+      }
       const verifiedAuditRecords = await runNightlyMLDoubleCheck(
         auditRecords,
         createExceptionMlBaselineProvider(mlModelState),

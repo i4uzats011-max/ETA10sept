@@ -23,6 +23,8 @@ export interface IPredictedLoadingItem {
   cargoType: 'normal' | 'custom' | 'copy' | 'battery';
   riskLevel: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
   riskScore: number;
+  unitDriftScore?: number;
+  packagingVarianceFlag?: boolean;
   indiaCustomsRule: string;
   chinaCustomsRule: string;
   availableQty: number;
