@@ -4303,6 +4303,31 @@ export default function BillerPortalPage() {
                 <Download className="w-4 h-4" />
                 <span>{isDownloadingContainer ? 'Preparing Excel...' : 'Download Container Excel'}</span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const selected = selectedDownloadContainer.trim();
+                  if (!selected) {
+                    alert('Please select a container first.');
+                    return;
+                  }
+                  const found = containersList.find(
+                    (c: any) =>
+                      c.container?.toLowerCase() === selected.toLowerCase() ||
+                      c.containerNumber?.toLowerCase() === selected.toLowerCase()
+                  );
+                  setDeliveryModalContainer(found?.container || selected);
+                  setDeliveryModalReceipt(found?.container || selected);
+                  setShowDeliveryModal(true);
+                }}
+                disabled={!selectedDownloadContainer.trim()}
+                className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black transition flex items-center justify-center space-x-1.5 shadow-lg shadow-emerald-500/20 disabled:opacity-50"
+                title="Mark the selected container as delivered"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Mark Delivered</span>
+              </button>
             </div>
           </div>
 

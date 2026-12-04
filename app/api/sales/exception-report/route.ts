@@ -3,7 +3,7 @@ import { connectToDatabase } from '@/lib/mongodb';
 import Container from '@/models/Container';
 import Shipment from '@/models/Shipment';
 import WarehouseReceipt from '@/models/WarehouseReceipt';
-import { isSalesPersonOrHeadAuthenticated, isAdminAuthenticated } from '@/lib/auth';
+import { isSalesPersonOrHeadAuthenticated, isStaffOrAdminAuthenticated } from '@/lib/auth';
 import { evaluateBalanceException, IBalanceExceptionEvaluation, resolveWarehouseActualMetrics } from '@/lib/exceptionReport';
 import {
   createExceptionMlBaselineProvider,
@@ -75,8 +75,9 @@ function getWarehouseAliasRegexes(rawWh: string): RegExp[] {
 }
 
 export async function GET(req: NextRequest) {
-  // Allow Sales Head, Developer Admin, or Super Admin
-  const isAuthorized = isSalesPersonOrHeadAuthenticated(req) || isAdminAuthenticated(req);
+  // Read access is available to Sales, Employee/Staff, Admin, and Operations Head users.
+  // Write/correction access remains protected by the correction route.
+  const isAuthorized = isSalesPersonOrHeadAuthenticated(req) || isStaffOrAdminAuthenticated(req);
   if (!isAuthorized) {
     return NextResponse.json({ error: 'Unauthorized. Sales Head or Admin access required.' }, { status: 401 });
   }

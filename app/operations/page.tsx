@@ -1214,6 +1214,10 @@ export default function OperationsPortalPage() {
               </button>
             </div>
 
+            <Link href="/exception-report" className="text-xs text-rose-100 hover:text-white px-2.5 py-1.5 bg-rose-900/70 hover:bg-rose-800 rounded-lg border border-rose-700 transition shrink-0">
+              <span>Exception Report</span>
+            </Link>
+
             {/* Developer link back to Admin if applicable */}
             {currentUser?.role === 'developer' && (
               <Link

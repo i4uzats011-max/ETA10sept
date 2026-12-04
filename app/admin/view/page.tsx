@@ -2079,6 +2079,11 @@ export default function InternalEmployeeViewPage() {
               <span>Operations</span>
             </Link>
 
+            <Link href="/exception-report" className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-900 border border-rose-300 text-xs font-bold transition flex items-center space-x-1">
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
+              <span>Exception Report</span>
+            </Link>
+
             {userRole === 'admin' && (
               <Link
                 href="/admin"

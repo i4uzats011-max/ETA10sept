@@ -1453,6 +1453,11 @@ export default function AdminDashboardPage() {
               <span>Receipt ETA Links</span>
             </Link>
 
+            <Link href="/exception-report" className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-bold border border-rose-300 transition flex items-center space-x-1" title="View Exception Report">
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
+              <span>Exception Report</span>
+            </Link>
+
             {currentUserRole === 'developer' && (
               <Link
                 href="/admin/visitors"
