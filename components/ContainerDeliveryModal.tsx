@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { PackageCheck, AlertCircle, X, CheckCircle2, Clock } from 'lucide-react';
 
 interface ContainerDeliveryModalProps {
@@ -20,22 +20,36 @@ export default function ContainerDeliveryModal({
 }: ContainerDeliveryModalProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [deliveryDate, setDeliveryDate] = useState(() => new Date().toISOString().slice(0, 10));
+
+  useEffect(() => {
+    if (isOpen) {
+      setDeliveryDate(new Date().toISOString().slice(0, 10));
+      setError(null);
+    }
+  }, [isOpen, container]);
 
   if (!isOpen || !container) return null;
 
   const handleConfirmDeliver = async () => {
+    if (!deliveryDate) {
+      setError('Delivery date is mandatory.');
+      return;
+    }
+
     setIsSubmitting(true);
     setError(null);
 
     try {
-      const todayIso = new Date().toISOString().slice(0, 10);
       const res = await fetch('/api/containers/deliver', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           container: container.trim(),
           isDelivered: true,
-          deliveryDate: todayIso,
+          deliveryDate,
+          // Biller is allowed to override ETA/status gates, but must provide the date above.
+          confirmBeforeEta: true,
         }),
       });
 
@@ -94,13 +108,25 @@ export default function ContainerDeliveryModal({
             </div>
             <p className="text-slate-300 leading-relaxed pl-6">
               Need to mark container <strong className="text-emerald-300">{container}</strong> as{' '}
-              <span className="font-bold text-white underline">Delivered</span> on today&apos;s date?
+              <span className="font-bold text-white underline">Delivered</span>?
               <br />
               <span className="text-[11px] text-amber-300 block mt-1">
                 ⚠️ Container must be marked as Delivered before creating bills.
               </span>
             </p>
           </div>
+
+          <label className="block space-y-1.5">
+            <span className="text-xs font-black uppercase tracking-wide text-amber-300">Delivery Date (Required)</span>
+            <input
+              type="date"
+              value={deliveryDate}
+              onChange={(event) => setDeliveryDate(event.target.value)}
+              required
+              className="w-full rounded-xl border border-amber-500/50 bg-slate-950 px-3 py-2.5 text-sm font-bold text-white outline-none focus:ring-2 focus:ring-amber-500"
+            />
+            <span className="block text-[10px] text-slate-400">Biller override is recorded using this delivery date.</span>
+          </label>
 
           <div className="flex items-center space-x-2 text-[11px] text-slate-400 bg-slate-950/60 p-2.5 rounded-xl border border-slate-800">
             <Clock className="w-4 h-4 text-amber-400 flex-shrink-0" />

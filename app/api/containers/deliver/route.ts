@@ -24,6 +24,7 @@ export async function POST(req: NextRequest) {
     await connectToDatabase();
     const body = await req.json();
     const { container, deliveryDate: rawDeliveryDate, isDelivered = true, excludedReceipts } = body;
+    const user = getAuthenticatedUser(req);
 
     if (!container) {
       return NextResponse.json(
@@ -159,7 +160,8 @@ export async function POST(req: NextRequest) {
     const etaYmd = String(existing?.eta || '').trim().slice(0, 10);
     const destYmd = String(existing?.destinationDate || '').trim().slice(0, 10);
     const effectiveEtaYmd = etaYmd > destYmd ? etaYmd : (etaYmd || destYmd);
-    if (effectiveEtaYmd && /^\d{4}-\d{2}-\d{2}$/.test(effectiveEtaYmd) && effectiveEtaYmd > todayIst && !body?.confirmBeforeEta) {
+    const billerOverride = user.role === 'biller' && body?.confirmBeforeEta === true;
+    if (effectiveEtaYmd && /^\d{4}-\d{2}-\d{2}$/.test(effectiveEtaYmd) && effectiveEtaYmd > todayIst && !billerOverride) {
       return NextResponse.json(
         {
           error: `Container ${cleanAlias} ETA (${effectiveEtaYmd}) has not arrived yet (Today IST: ${todayIst}). Status remains In Transit until Arrival.`,
@@ -217,7 +219,6 @@ export async function POST(req: NextRequest) {
 
     const isAllDelivered = toExcludeShipments.length === 0;
 
-    const user = getAuthenticatedUser(req);
     const modifiedBy = user?.username || 'admin';
     const modifiedByRole = user?.role || 'admin';
 
