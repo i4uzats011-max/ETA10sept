@@ -225,10 +225,10 @@ export function evaluateMetricsMismatch(
     cbm: round3(received.cbm - loaded.cbm),
     weight: round3(received.weight - loaded.weight),
   };
-  const receivedZero = checkZeroDiscrepancy(received.ctn, received.cbm, received.weight);
   const remainingZero = checkZeroDiscrepancy(remaining.ctn, remaining.cbm, remaining.weight);
-  const zeroException = receivedZero.hasZeroException || remainingZero.hasZeroException;
-  const details = receivedZero.hasZeroException ? receivedZero : remainingZero;
+  const hasLoadedCargo = Object.values(loaded).some((value) => value > ZERO_TOLERANCE);
+  const zeroException = hasLoadedCargo && remainingZero.hasZeroException;
+  const details = remainingZero;
   const metric = (r: number, l: number, b: number): IExceptionMetricComparison => ({
     received: r, loaded: l, diff: b, status: 'MATCHED', isMatched: true,
   });
@@ -244,7 +244,7 @@ export function evaluateMetricsMismatch(
     hasMismatch: zeroException,
     hasZeroException: zeroException,
     zeroExceptionDetails: zeroException ? {
-      side: receivedZero.hasZeroException && remainingZero.hasZeroException ? 'BOTH' : receivedZero.hasZeroException ? 'WAREHOUSE' : 'LOADING_PLAN',
+      side: 'LOADING_PLAN',
       type: details.type || 'ZERO_WEIGHT',
       label: details.label || 'Zero-unit mismatch',
       description: details.detail || 'One or more units are zero while another remains non-zero.',
@@ -451,17 +451,16 @@ export function evaluateReceiptException(rec: {
   loaded: { ctn: number; cbm: number; weight: number };
   availToLoad?: { ctn: number; cbm: number; weight: number };
 }) {
-  const remaining = {
+  const calculatedRemaining = {
     ctn: round3(rec.received.ctn - rec.loaded.ctn),
     cbm: round3(rec.received.cbm - rec.loaded.cbm),
     weight: round3(rec.received.weight - rec.loaded.weight),
   };
+  const remaining = rec.availToLoad || calculatedRemaining;
   const remainingZero = checkZeroDiscrepancy(remaining.ctn, remaining.cbm, remaining.weight);
-  // Exceptions describe the balance still available to load. The warehouse
-  // receipt's original totals may legitimately have missing metrics and must
-  // not be flagged when no cargo has been loaded yet.
   const zeroCheck = remainingZero;
-  const hasZeroSyncError = remainingZero.hasZeroException;
+  const hasLoadedCargo = Object.values(rec.loaded).some((value) => value > EPSILON);
+  const hasZeroSyncError = hasLoadedCargo && remainingZero.hasZeroException;
   if (!hasZeroSyncError) return null;
   return {
     ...rec,
@@ -536,7 +535,7 @@ export function auditReceiptRecord(record: any) {
 export function evaluateBalanceException(
   received: { ctn: number | string | undefined; cbm: number | string | undefined; weight: number | string | undefined },
   loaded: { ctn: number | string | undefined; cbm: number | string | undefined; weight: number | string | undefined },
-  _remaining?: { ctn: number | string | undefined; cbm: number | string | undefined; weight: number | string | undefined }
+  availableToLoad?: { ctn: number | string | undefined; cbm: number | string | undefined; weight: number | string | undefined }
 ): IBalanceExceptionEvaluation {
   const receivedMetrics = {
     ctn: parseMetricNumber(received.ctn), cbm: parseMetricNumber(received.cbm), weight: parseMetricNumber(received.weight),
@@ -544,37 +543,49 @@ export function evaluateBalanceException(
   const loadedMetrics = {
     ctn: parseMetricNumber(loaded.ctn), cbm: parseMetricNumber(loaded.cbm), weight: parseMetricNumber(loaded.weight),
   };
-  const remaining = {
+  const calculatedRemaining = {
     ctn: round3(receivedMetrics.ctn - loadedMetrics.ctn),
     cbm: round3(receivedMetrics.cbm - loadedMetrics.cbm),
     weight: round3(receivedMetrics.weight - loadedMetrics.weight),
   };
+  const remaining = availableToLoad ? {
+    ctn: parseMetricNumber(availableToLoad.ctn),
+    cbm: parseMetricNumber(availableToLoad.cbm),
+    weight: parseMetricNumber(availableToLoad.weight),
+  } : calculatedRemaining;
+  const reconciliationDiff = {
+    ctn: round3(receivedMetrics.ctn - loadedMetrics.ctn - remaining.ctn),
+    cbm: round3(receivedMetrics.cbm - loadedMetrics.cbm - remaining.cbm),
+    weight: round3(receivedMetrics.weight - loadedMetrics.weight - remaining.weight),
+  };
   const balanceZero = checkZeroDiscrepancy(remaining.ctn, remaining.cbm, remaining.weight);
-  // Only the remaining-to-load quantities define this exception. If no cargo
-  // has moved, remaining equals received and valid all-unit stock is not an
-  // exception; a partial-zero remaining balance is.
+  const hasLoadedCargo = Object.values(loadedMetrics).some((value) => value > EPSILON);
+  const hasMathMismatch = Object.values(reconciliationDiff).some((value) => !isZero(value));
   const zeroCheck = balanceZero;
-  const hasZeroException = balanceZero.hasZeroException;
+  // An untouched receipt and a fully loaded receipt are not zero-sync
+  // exceptions. Only a mixed-zero available balance after loading is.
+  const hasZeroException = hasLoadedCargo && balanceZero.hasZeroException;
   const metric = (key: keyof typeof remaining): IBalanceMetric => ({
     received: receivedMetrics[key], loaded: loadedMetrics[key], remaining: remaining[key], balance: remaining[key], isZero: isMetricZero(remaining[key]),
   });
   const allRemainingZero = isMetricZero(remaining.ctn) && isMetricZero(remaining.cbm) && isMetricZero(remaining.weight);
-  const category = zeroCheck.category || (allRemainingZero ? 'FULLY_BALANCED' : 'ALL_NON_ZERO_BALANCE');
-  const categoryLabel = hasZeroException ? (zeroCheck.label || 'Zero-unit mismatch') : allRemainingZero ? 'Fully Loaded' : 'Goods Available';
+  const category = hasZeroException ? (zeroCheck.category || 'ZERO_METRIC_EXCEPTION') : hasMathMismatch ? 'ALL_METRICS_MISMATCH' : allRemainingZero ? 'FULLY_BALANCED' : 'ALL_NON_ZERO_BALANCE';
+  const categoryLabel = hasZeroException ? (zeroCheck.label || 'Zero-unit mismatch') : hasMathMismatch ? 'Received − Loaded − Available mismatch' : allRemainingZero ? 'Fully Loaded' : 'Goods Available';
   const summary = hasZeroException
     ? zeroCheck.detail || 'One or more units are zero while another unit remains non-zero.'
+    : hasMathMismatch ? `Received − loaded − available must be zero for every unit (CTN ${reconciliationDiff.ctn}, CBM ${reconciliationDiff.cbm}, Weight ${reconciliationDiff.weight}).`
     : allRemainingZero ? 'All remaining units are zero; item is fully loaded.' : 'All remaining units are positive; item is available for loading.';
   return {
     ctn: metric('ctn'), cbm: metric('cbm'), weight: metric('weight'),
-    hasException: hasZeroException,
+    hasException: hasZeroException || hasMathMismatch,
     hasZeroException,
     hasOverloadException: false,
     hasShortage: false,
     hasExcessOverload: false,
-    isFullyBalanced: !hasZeroException,
+    isFullyBalanced: !hasZeroException && !hasMathMismatch,
     category,
     categoryLabel,
-    categoryGroup: hasZeroException ? 'Zero Metric Discrepancy' : category,
+    categoryGroup: hasZeroException ? 'Zero Metric Discrepancy' : hasMathMismatch ? 'Multi-Metric Mismatch' : category,
     summary,
   };
 }
