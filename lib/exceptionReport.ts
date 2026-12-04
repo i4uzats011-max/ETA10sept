@@ -456,10 +456,12 @@ export function evaluateReceiptException(rec: {
     cbm: round3(rec.received.cbm - rec.loaded.cbm),
     weight: round3(rec.received.weight - rec.loaded.weight),
   };
-  const receivedZero = checkZeroDiscrepancy(rec.received.ctn, rec.received.cbm, rec.received.weight);
   const remainingZero = checkZeroDiscrepancy(remaining.ctn, remaining.cbm, remaining.weight);
-  const zeroCheck = receivedZero.hasZeroException ? receivedZero : remainingZero;
-  const hasZeroSyncError = receivedZero.hasZeroException || remainingZero.hasZeroException;
+  // Exceptions describe the balance still available to load. The warehouse
+  // receipt's original totals may legitimately have missing metrics and must
+  // not be flagged when no cargo has been loaded yet.
+  const zeroCheck = remainingZero;
+  const hasZeroSyncError = remainingZero.hasZeroException;
   if (!hasZeroSyncError) return null;
   return {
     ...rec,
@@ -474,12 +476,12 @@ export function evaluateReceiptException(rec: {
     hasShortage: false,
     hasOverload: false,
     paramErrors: {
-      ctn: receivedZero.hasZeroException || remainingZero.hasZeroException,
-      cbm: receivedZero.hasZeroException || remainingZero.hasZeroException,
-      weight: receivedZero.hasZeroException || remainingZero.hasZeroException,
+      ctn: remainingZero.hasZeroException,
+      cbm: remainingZero.hasZeroException,
+      weight: remainingZero.hasZeroException,
     },
     zeroExceptionDetails: hasZeroSyncError ? {
-      side: receivedZero.hasZeroException && remainingZero.hasZeroException ? 'BOTH' : receivedZero.hasZeroException ? 'WAREHOUSE' : 'LOADING_PLAN',
+      side: 'LOADING_PLAN',
       type: zeroCheck.type || 'ZERO_WEIGHT',
       label: zeroCheck.label || 'Zero-unit mismatch',
       description: zeroCheck.detail || 'One or more units are zero while another remains non-zero.',
@@ -547,10 +549,12 @@ export function evaluateBalanceException(
     cbm: round3(receivedMetrics.cbm - loadedMetrics.cbm),
     weight: round3(receivedMetrics.weight - loadedMetrics.weight),
   };
-  const receivedZero = checkZeroDiscrepancy(receivedMetrics.ctn, receivedMetrics.cbm, receivedMetrics.weight);
   const balanceZero = checkZeroDiscrepancy(remaining.ctn, remaining.cbm, remaining.weight);
-  const zeroCheck = receivedZero.hasZeroException ? receivedZero : balanceZero;
-  const hasZeroException = receivedZero.hasZeroException || balanceZero.hasZeroException;
+  // Only the remaining-to-load quantities define this exception. If no cargo
+  // has moved, remaining equals received and valid all-unit stock is not an
+  // exception; a partial-zero remaining balance is.
+  const zeroCheck = balanceZero;
+  const hasZeroException = balanceZero.hasZeroException;
   const metric = (key: keyof typeof remaining): IBalanceMetric => ({
     received: receivedMetrics[key], loaded: loadedMetrics[key], remaining: remaining[key], balance: remaining[key], isZero: isMetricZero(remaining[key]),
   });
